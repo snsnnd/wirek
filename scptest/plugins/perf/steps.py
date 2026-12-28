@@ -60,7 +60,6 @@ class PerfHostMonitorStartStep(StepPlugin):
         ctx.snapshots[f"__perf_host_{name}"] = mon
         return StepResult(
             ok=True,
-            passed=True,
             actual=f"监控已启动 ({params.get('process_name') or info['pid']}, {mon.interval_s}s)",
             duration_ms=(time.perf_counter() - t0) * 1000,
             meta=info,
@@ -90,7 +89,7 @@ class PerfHostMonitorStopStep(StepPlugin):
         name = str(params.get("name") or "host_mon")
         mon = ctx.snapshots.pop(f"__perf_host_{name}", None)
         if not isinstance(mon, HostProcessMonitor):
-            return StepResult(ok=False, passed=False, error=f"未找到运行中的本机监控会话: {name!r}")
+            return StepResult(ok=False, error=f"未找到运行中的本机监控会话: {name!r}")
         rows = mon.stop()
         alive_rows = [r for r in rows if r.get("alive")]
         ts = [r["t_s"] for r in alive_rows]
@@ -151,8 +150,7 @@ class PerfHostMonitorStopStep(StepPlugin):
             Attachment(name=f"{name}_summary.json", content_type="application/json", content=json.dumps(summary, ensure_ascii=False, indent=2)),
         ]
         return StepResult(
-            ok=True,
-            passed=not errs,
+            ok=not errs,
             actual=f"n={len(alive_rows)} RSS={rss_st['avg']}/{rss_st['max']}MB CPU={cpu_st['avg']}/{cpu_st['max']}% hung={hung_cnt}",
             error="; ".join(errs),
             duration_ms=(time.perf_counter() - t0) * 1000,
@@ -205,7 +203,6 @@ class PerfSshMonitorStartStep(StepPlugin):
         ctx.snapshots[f"__perf_ssh_{name}"] = mon
         return StepResult(
             ok=True,
-            passed=True,
             actual=f"SSH 监控已启动 ({params['host']}, {mon.process_name}, {mon.interval_s}s)",
             duration_ms=(time.perf_counter() - t0) * 1000,
         )
@@ -234,7 +231,7 @@ class PerfSshMonitorStopStep(StepPlugin):
         name = str(params.get("name") or "dev_mon")
         mon = ctx.snapshots.pop(f"__perf_ssh_{name}", None)
         if not isinstance(mon, SshDeviceMonitor):
-            return StepResult(ok=False, passed=False, error=f"未找到运行中的 SSH 监控会话: {name!r}")
+            return StepResult(ok=False, error=f"未找到运行中的 SSH 监控会话: {name!r}")
         rows = mon.stop()
         ok_rows = [r for r in rows if r.get("ssh_ok")]
         ts = [r["t_s"] for r in ok_rows]
@@ -296,8 +293,7 @@ class PerfSshMonitorStopStep(StepPlugin):
             Attachment(name=f"{name}_ssh_summary.json", content_type="application/json", content=json.dumps(summary, ensure_ascii=False, indent=2)),
         ]
         return StepResult(
-            ok=True,
-            passed=not errs,
+            ok=not errs,
             actual=f"ok={len(ok_rows)}/{len(rows)} RSS={rss_st['avg']}MB restarts={mon.restarts} disk={disk_max}%",
             error="; ".join(errs),
             duration_ms=(time.perf_counter() - t0) * 1000,
@@ -336,7 +332,7 @@ class PerfDecodeBenchmarkStep(StepPlugin):
         host = str(params.get("host") or "").strip()
         port = int(params.get("data_port") or 0)
         if not (1 <= port <= 65535):
-            return StepResult(ok=False, passed=False, error="缺少有效 data_port 参数")
+            return StepResult(ok=False, error="缺少有效 data_port 参数")
         src_ip = str(params.get("source_ip") or "")
         tx = bytes.fromhex(str(params.get("tx_hex") or "").replace(" ", ""))
         count = max(1, int(params.get("count", 30)))
@@ -353,7 +349,7 @@ class PerfDecodeBenchmarkStep(StepPlugin):
                 if sample_params and param_res is None and hasattr(obj, "client") and hasattr(obj, "resolve"):
                     param_res = obj
         if not host:
-            return StepResult(ok=False, passed=False, error="未指定 host 且无已连接资源提供 host")
+            return StepResult(ok=False, error="未指定 host 且无已连接资源提供 host")
 
         rows: list[dict[str, Any]] = []
         lat_ok: list[float] = []
@@ -494,8 +490,7 @@ class PerfDecodeBenchmarkStep(StepPlugin):
             Attachment(name="decode_benchmark.json", content_type="application/json", content=json.dumps(summary, ensure_ascii=False, indent=2)),
         ]
         return StepResult(
-            ok=True,
-            passed=not errs,
+            ok=not errs,
             actual=f"OK {ok_cnt}/{total_done} ({ok_rate}%) · P95={lat_st['p95']}ms · {throughput_fps}fps · 漏拍={missed_ticks}",
             error="; ".join(errs),
             duration_ms=(time.perf_counter() - t0) * 1000,
@@ -534,11 +529,11 @@ class PerfCompareBaselineStep(StepPlugin):
         t0 = time.perf_counter()
         bp = Path(str(params["baseline_file"]))
         if not bp.is_file():
-            return StepResult(ok=False, passed=False, error=f"基线文件不存在: {bp}")
+            return StepResult(ok=False, error=f"基线文件不存在: {bp}")
         base_data = json.loads(bp.read_text(encoding="utf-8"))
         cur = params["current"]
         if not isinstance(cur, dict):
-            return StepResult(ok=False, passed=False, error="current 必须是指标字典 dict")
+            return StepResult(ok=False, error="current 必须是指标字典 dict")
         res = compare_metrics(
             base_data,
             cur,
@@ -547,11 +542,10 @@ class PerfCompareBaselineStep(StepPlugin):
             keys=list(params["keys"]) if params.get("keys") else None,
         )
         err = ""
-        if not res["passed"]:
+        if not res["ok"]:
             err = "KPI 退化超限: " + ", ".join(f"{r['key']} ({r['baseline']}→{r['current']}, {r['delta_pct']:+.1f}%)" for r in res["regressions"])
         return StepResult(
-            ok=True,
-            passed=res["passed"],
+            ok=res["ok"],
             actual=f"对比 {len(res['items'])} 项 · 退化 {len(res['regressions'])} 项",
             error=err,
             duration_ms=(time.perf_counter() - t0) * 1000,
@@ -602,7 +596,6 @@ class PerfRecordSeriesStep(StepPlugin):
             }]
         return StepResult(
             ok=True,
-            passed=True,
             actual=f"{name}[{len(buf['y'])}]={y}",
             duration_ms=(time.perf_counter() - t0) * 1000,
             measurements=[Metric(name=name, value=y, unit=str(params.get("unit") or ""))],

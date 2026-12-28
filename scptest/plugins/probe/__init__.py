@@ -105,7 +105,7 @@ def _probe_http(cfg: dict[str, Any], default_host: str, timeout_s: float) -> dic
     if not url:
         host = str(cfg.get("host") or default_host).strip()
         if not host:
-            return {"ok": False, "passed": False, "error": "缺少 host 或 url", "latency_ms": 0.0}
+            return {"ok": False, "error": "缺少 host 或 url", "latency_ms": 0.0}
         port = int(cfg.get("port") or (443 if proto == "https" else 80))
         path = str(cfg.get("path") or "/")
         if not path.startswith("/"):
@@ -159,7 +159,6 @@ def _probe_http(cfg: dict[str, Any], default_host: str, timeout_s: float) -> dic
     if err:
         return {
             "ok": False,
-            "passed": False,
             "protocol": proto,
             "target": url,
             "method": method,
@@ -179,8 +178,7 @@ def _probe_http(cfg: dict[str, Any], default_host: str, timeout_s: float) -> dic
             passed = False
             err = op_msg
     return {
-        "ok": True,
-        "passed": passed,
+        "ok": passed,
         "protocol": proto,
         "target": url,
         "method": method,
@@ -195,10 +193,10 @@ def _probe_http(cfg: dict[str, Any], default_host: str, timeout_s: float) -> dic
 def _probe_tcp(cfg: dict[str, Any], default_host: str, default_src_ip: str, timeout_s: float) -> dict[str, Any]:
     host = str(cfg.get("host") or default_host).strip()
     if not host:
-        return {"ok": False, "passed": False, "protocol": "tcp", "error": "缺少 host", "latency_ms": 0.0}
+        return {"ok": False, "protocol": "tcp", "error": "缺少 host", "latency_ms": 0.0}
     port = int(cfg.get("port") or 0)
     if not (1 <= port <= 65535):
-        return {"ok": False, "passed": False, "protocol": "tcp", "error": f"非法端口: {port}", "latency_ms": 0.0}
+        return {"ok": False, "protocol": "tcp", "error": f"非法端口: {port}", "latency_ms": 0.0}
     src_ip = str(cfg.get("source_ip") or default_src_ip).strip()
     fmt = str(cfg.get("format") or "text")
     encoding = str(cfg.get("encoding") or "utf-8")
@@ -238,7 +236,6 @@ def _probe_tcp(cfg: dict[str, Any], default_host: str, default_src_ip: str, time
     if not connected:
         return {
             "ok": False,
-            "passed": False,
             "protocol": "tcp",
             "target": f"tcp://{host}:{port}",
             "bytes_len": 0,
@@ -260,8 +257,7 @@ def _probe_tcp(cfg: dict[str, Any], default_host: str, default_src_ip: str, time
                 passed = False
                 err = op_msg
     return {
-        "ok": True,
-        "passed": passed,
+        "ok": passed,
         "protocol": "tcp",
         "target": f"tcp://{host}:{port}",
         "bytes_len": len(rx),
@@ -274,10 +270,10 @@ def _probe_tcp(cfg: dict[str, Any], default_host: str, default_src_ip: str, time
 def _probe_udp(cfg: dict[str, Any], default_host: str, default_src_ip: str, timeout_s: float) -> dict[str, Any]:
     host = str(cfg.get("host") or default_host).strip()
     if not host:
-        return {"ok": False, "passed": False, "protocol": "udp", "error": "缺少 host", "latency_ms": 0.0}
+        return {"ok": False, "protocol": "udp", "error": "缺少 host", "latency_ms": 0.0}
     port = int(cfg.get("port") or 0)
     if not (1 <= port <= 65535):
-        return {"ok": False, "passed": False, "protocol": "udp", "error": f"非法端口: {port}", "latency_ms": 0.0}
+        return {"ok": False, "protocol": "udp", "error": f"非法端口: {port}", "latency_ms": 0.0}
     src_ip = str(cfg.get("source_ip") or default_src_ip).strip()
     fmt = str(cfg.get("format") or "text")
     encoding = str(cfg.get("encoding") or "utf-8")
@@ -319,8 +315,7 @@ def _probe_udp(cfg: dict[str, Any], default_host: str, default_src_ip: str, time
                 passed = False
                 err = op_msg
     return {
-        "ok": not (err and "超时" not in err and not expect_no_reply),
-        "passed": passed,
+        "ok": passed,
         "protocol": "udp",
         "target": f"udp://{host}:{port}",
         "bytes_len": len(rx),
@@ -333,7 +328,7 @@ def _probe_udp(cfg: dict[str, Any], default_host: str, default_src_ip: str, time
 def _probe_modbus_tcp(cfg: dict[str, Any], default_host: str, default_src_ip: str, timeout_s: float) -> dict[str, Any]:
     host = str(cfg.get("host") or default_host).strip()
     if not host:
-        return {"ok": False, "passed": False, "protocol": "modbus_tcp", "error": "缺少 host", "latency_ms": 0.0}
+        return {"ok": False, "protocol": "modbus_tcp", "error": "缺少 host", "latency_ms": 0.0}
     port = int(cfg.get("port") or 502)
     src_ip = str(cfg.get("source_ip") or default_src_ip).strip()
     unit_id = int(cfg.get("unit_id", 1)) & 0xFF
@@ -364,7 +359,6 @@ def _probe_modbus_tcp(cfg: dict[str, Any], default_host: str, default_src_ip: st
     if err or len(rx) < 9:
         return {
             "ok": False,
-            "passed": False,
             "protocol": "modbus_tcp",
             "target": f"modbus://{host}:{port}/u{unit_id}/fc{fc}@{addr}",
             "bytes_len": len(rx),
@@ -376,8 +370,7 @@ def _probe_modbus_tcp(cfg: dict[str, Any], default_host: str, default_src_ip: st
     if rx_fc == (fc | 0x80):
         exc_code = rx[8]
         return {
-            "ok": True,
-            "passed": False,
+            "ok": False,
             "protocol": "modbus_tcp",
             "target": f"modbus://{host}:{port}/u{unit_id}/fc{fc}@{addr}",
             "bytes_len": len(rx),
@@ -393,8 +386,7 @@ def _probe_modbus_tcp(cfg: dict[str, Any], default_host: str, default_src_ip: st
             passed = False
             err = op_msg
     return {
-        "ok": True,
-        "passed": passed,
+        "ok": passed,
         "protocol": "modbus_tcp",
         "target": f"modbus://{host}:{port}/u{unit_id}/fc{fc}@{addr}",
         "bytes_len": len(rx),
@@ -411,7 +403,7 @@ def run_single_probe(cfg: dict[str, Any], default_host: str = "", default_src_ip
     if not proto:
         proto = "tcp"
     if proto not in SUPPORTED_PROTOCOLS:
-        return {"ok": False, "passed": False, "protocol": proto, "error": f"不支持的协议: {proto}（支持: {', '.join(SUPPORTED_PROTOCOLS)}）", "latency_ms": 0.0}
+        return {"ok": False, "protocol": proto, "error": f"不支持的协议: {proto}（支持: {', '.join(SUPPORTED_PROTOCOLS)}）", "latency_ms": 0.0}
     timeout_s = max(0.1, float(cfg.get("timeout_s", default_timeout_s)))
     if proto in ("http", "https"):
         return _probe_http({**cfg, "protocol": proto}, default_host=default_host, timeout_s=timeout_s)
@@ -469,7 +461,6 @@ class ProbeEndpointStep(StepPlugin):
             actual += f" · {res['preview'][:80]}"
         return StepResult(
             ok=bool(res.get("ok")),
-            passed=bool(res.get("passed")),
             actual=actual,
             error=str(res.get("error") or ""),
             duration_ms=float(res.get("latency_ms", 0.0)),
@@ -507,10 +498,10 @@ class ProbePortScanStep(StepPlugin):
         t0 = time.perf_counter()
         host, src_ip = _conn_defaults(ctx, params)
         if not host:
-            return StepResult(ok=False, passed=False, error="未指定 host 且默认资源无 host")
+            return StepResult(ok=False, error="未指定 host 且默认资源无 host")
         ports = _parse_ports(params.get("ports"))
         if not ports:
-            return StepResult(ok=False, passed=False, error="端口列表为空或格式非法")
+            return StepResult(ok=False, error="端口列表为空或格式非法")
         proto = str(params.get("protocol") or "tcp").lower()
         timeout_s = max(0.1, float(params.get("timeout_s", 1.0)))
         workers = max(1, min(64, int(params.get("concurrency", 8))))
@@ -529,7 +520,7 @@ class ProbePortScanStep(StepPlugin):
                 "timeout_s": timeout_s,
             }
             r = run_single_probe(cfg, default_host=host, default_src_ip=src_ip, default_timeout_s=timeout_s)
-            is_open = bool(r.get("ok")) if proto == "tcp" else bool(r.get("passed"))
+            is_open = bool(r.get("ok"))
             return {
                 "port": port,
                 "protocol": proto,
@@ -550,8 +541,7 @@ class ProbePortScanStep(StepPlugin):
         dur = round((time.perf_counter() - t0) * 1000.0, 2)
         payload = {"host": host, "protocol": proto, "scanned": len(ports), "open_ports": open_ports, "results": results}
         return StepResult(
-            ok=True,
-            passed=passed,
+            ok=passed,
             actual=f"{host} 扫描 {len(ports)} 端口，开放 {len(open_ports)} 个: {open_ports[:20]}",
             error=f"期望开放端口未连通: {missing}" if missing else "",
             duration_ms=dur,
@@ -613,7 +603,7 @@ class ProbeScanExportStep(StepPlugin):
                 raw_targets.append(t)
 
         if not raw_targets:
-            return StepResult(ok=False, passed=False, error="未配置任何探测目标（请填写 targets 或 base_url + paths）")
+            return StepResult(ok=False, error="未配置任何探测目标（请填写 targets 或 base_url + paths）")
 
         items: list[dict[str, Any]] = []
         details: list[dict[str, Any]] = []
@@ -623,7 +613,7 @@ class ProbeScanExportStep(StepPlugin):
                 break
             merged = {"protocol": d_proto, "host": d_host, "source_ip": d_src, "timeout_s": d_timeout, **tcfg}
             res = run_single_probe(merged, default_host=d_host, default_src_ip=d_src, default_timeout_s=d_timeout)
-            passed_i = bool(res.get("passed"))
+            passed_i = bool(res.get("ok"))
             if passed_i:
                 ok_cnt += 1
             proto = str(res.get("protocol") or d_proto)
@@ -650,7 +640,7 @@ class ProbeScanExportStep(StepPlugin):
             "imported_at": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "protocol": d_proto,
             "count": len(items),
-            "passed_count": ok_cnt,
+            "ok_count": ok_cnt,
             "items": items,
             "details": details,
         }
@@ -675,13 +665,12 @@ class ProbeScanExportStep(StepPlugin):
         if out_path_str:
             actual += f" -> {Path(out_path_str).name}"
         return StepResult(
-            ok=True,
-            passed=passed,
+            ok=passed,
             actual=actual,
             error="" if passed else f"存在未通过探测项: {total - ok_cnt}/{total}",
             duration_ms=dur,
-            output_var={"count": total, "passed_count": ok_cnt, "path": out_path_str, "items": items, "details": details},
-            metrics={"probe_total": total, "probe_passed": ok_cnt},
+            output_var={"count": total, "ok_count": ok_cnt, "path": out_path_str, "items": items, "details": details},
+            metrics={"probe_total": total, "probe_ok_count": ok_cnt},
             attachments=[Attachment(name=f"{save_name}.json", content_type="application/json", content=json.dumps(payload, ensure_ascii=False, indent=2))],
         )
 
@@ -749,13 +738,13 @@ class ProbeUpdateInterfaceStep(StepPlugin):
         if_name = str(params.get("interface_name") or "").strip()
         source = str(params.get("source") or "root").strip() or "root"
         if not pid or not if_name:
-            return StepResult(ok=False, passed=False, error="缺少 project_id 或 interface_name")
+            return StepResult(ok=False, error="缺少 project_id 或 interface_name")
 
         root = default_root_dir()
         try:
             loaded = load_project_interface(root, pid, if_name, source=source)
             if loaded.get("kind") == "openapi":
-                return StepResult(ok=False, passed=False, error="OpenAPI 规范文件不支持条目回写，请使用独立 JSON 接口集")
+                return StepResult(ok=False, error="OpenAPI 规范文件不支持条目回写，请使用独立 JSON 接口集")
             items: list[dict[str, Any]] = [dict(x) for x in (loaded.get("items") or []) if isinstance(x, dict)]
         except FileNotFoundError:
             items = []
@@ -868,8 +857,7 @@ class ProbeUpdateInterfaceStep(StepPlugin):
         dur = round((time.perf_counter() - t0) * 1000.0, 2)
         total_touched = updated_cnt + added_cnt
         return StepResult(
-            ok=True,
-            passed=total_touched > 0,
+            ok=total_touched > 0,
             actual=f"更新 {updated_cnt} 条 / 新增 {added_cnt} 条 / 跳过 {skipped_cnt} 条 -> {saved.get('filename', if_name)}",
             error="" if total_touched > 0 else "未匹配到任何可更新或新增的接口条目",
             duration_ms=dur,

@@ -234,8 +234,7 @@ class RunContext:
                 self._sub_step_stack[-1].append({
                     "action": act,
                     "params": redact_sensitive(merged),
-                    "ok": res.is_ok,
-                    "passed": res.is_ok,
+                    "ok": res.ok,
                     "actual": redact_sensitive(res.actual),
                     "error": redact_sensitive(res.error) if res.error else "",
                     "duration_ms": round(float(res.duration_ms), 2),
@@ -340,7 +339,7 @@ class RunContext:
                         "action": record.get("action"),
                         "label": record.get("label", ""),
                         "branch": record.get("branch", ""),
-                        "passed": record.get("passed"),
+                        "ok": record.get("ok"),
                         "skipped": bool(isinstance(meta, dict) and meta.get("skipped")),
                         "duration_ms": record.get("duration_ms"),
                         "actual": str(record.get("actual", ""))[:300],

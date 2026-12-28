@@ -102,8 +102,7 @@ class BrowserGotoStep(StepPlugin):
         code = resp.status if resp else 0
         title = res.page.title()
         return StepResult(
-            ok=True,
-            passed=200 <= code < 400 or code == 0,
+            ok=200 <= code < 400 or code == 0,
             actual=f"{code} {title}",
             duration_ms=(time.perf_counter() - t0) * 1000.0,
             output_var=title,
@@ -130,7 +129,7 @@ class BrowserFillStep(StepPlugin):
     def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
         res: BrowserResource = ctx.get_resource(params.get("resource"))
         res.page.fill(str(params["selector"]), str(params["value"]))
-        return StepResult(ok=True, passed=True, actual=f"filled {params['selector']}")
+        return StepResult(ok=True, actual=f"filled {params['selector']}")
 
 
 class BrowserClickStep(StepPlugin):
@@ -149,7 +148,7 @@ class BrowserClickStep(StepPlugin):
     def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
         res: BrowserResource = ctx.get_resource(params.get("resource"))
         res.page.click(str(params["selector"]))
-        return StepResult(ok=True, passed=True, actual=f"clicked {params['selector']}")
+        return StepResult(ok=True, actual=f"clicked {params['selector']}")
 
 
 class BrowserAssertTextStep(StepPlugin):
@@ -175,8 +174,7 @@ class BrowserAssertTextStep(StepPlugin):
         txt = res.page.inner_text(sel)
         ok = exp in txt
         return StepResult(
-            ok=True,
-            passed=ok,
+            ok=ok,
             actual=txt[:160],
             error="" if ok else f"元素 '{sel}' 文本未包含 '{exp}'",
             output_var=txt,
@@ -204,7 +202,6 @@ class BrowserScreenshotStep(StepPlugin):
         name = str(params.get("name") or "page.png")
         return StepResult(
             ok=True,
-            passed=True,
             actual=f"screenshot {len(png)} B",
             attachments=[Attachment(name=name, content_type="image/png", content=png)],
             metrics={"screenshot_bytes": len(png)},

@@ -28,9 +28,9 @@ class SetVarStep(StepPlugin):
         name = str(params.get("name") or "").strip()
         val = params.get("value", "")
         if not name:
-            return StepResult(ok=False, passed=False, error="变量名不能为空")
+            return StepResult(ok=False, error="变量名不能为空")
         ctx.vars[name] = val
-        return StepResult(ok=True, passed=True, actual=val, output_var=val)
+        return StepResult(ok=True, actual=val, output_var=val)
 
 
 class SleepStep(StepPlugin):
@@ -49,8 +49,8 @@ class SleepStep(StepPlugin):
     def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
         ms = max(0, int(params.get("ms", 100)))
         if ctx.cancel_token.wait(ms / 1000.0):
-            return StepResult(ok=False, passed=False, actual="cancelled", error=f"等待被取消: {ctx.cancel_token.reason}")
-        return StepResult(ok=True, passed=True, actual=f"{ms}ms")
+            return StepResult(ok=False, actual="cancelled", error=f"等待被取消: {ctx.cancel_token.reason}")
+        return StepResult(ok=True, actual=f"{ms}ms")
 
 
 class BranchStep(StepPlugin):
@@ -88,7 +88,6 @@ class BranchStep(StepPlugin):
         matched, _ = eval_condition(op, expected, actual, ok=True, strip=strip)
         return StepResult(
             ok=True,
-            passed=True,
             actual=actual if isinstance(actual, (int, float, bool)) else str(actual),
             next_port="true" if matched else "false",
         )
@@ -114,7 +113,7 @@ class SnapshotStep(StepPlugin):
         res = ctx.get_resource(params.get("resource"))
         snap = res.snapshot()
         ctx.snapshots[snap_name] = snap
-        return StepResult(ok=True, passed=True, actual=f"captured {len(snap)} keys")
+        return StepResult(ok=True, actual=f"captured {len(snap)} keys")
 
 
 class RestoreSnapshotStep(StepPlugin):
@@ -136,11 +135,11 @@ class RestoreSnapshotStep(StepPlugin):
         snap_name = str(params.get("name") or "base")
         snap = ctx.snapshots.get(snap_name)
         if not isinstance(snap, dict):
-            return StepResult(ok=False, passed=False, actual="", error=f"未找到快照: {snap_name!r}")
+            return StepResult(ok=False, actual="", error=f"未找到快照: {snap_name!r}")
         res = ctx.get_resource(params.get("resource"))
         out = res.restore(snap)
         if out.get("unsupported"):
-            return StepResult(ok=False, passed=False, actual="unsupported", error="当前资源插件未实现 restore() 回滚接口")
+            return StepResult(ok=False, actual="unsupported", error="当前资源插件未实现 restore() 回滚接口")
         failed = list(out.get("failed") or [])
         restored = int(out.get("restored") or 0)
         skipped = list(out.get("skipped") or [])
@@ -148,8 +147,7 @@ class RestoreSnapshotStep(StepPlugin):
         actual = f"已回滚 {restored} 项" + (f"（跳过动态/脉冲 {len(skipped)} 项）" if skipped else "")
         err = "" if passed else f"回滚失败 {len(failed)} 项: {', '.join(failed[:5])}"
         return StepResult(
-            ok=True,
-            passed=passed,
+            ok=passed,
             actual=actual,
             error=err,
             metrics={"restored_count": restored, "restore_failed_count": len(failed)},
@@ -176,13 +174,13 @@ class CollectStep(StepPlugin):
     def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
         name = str(params.get("name") or "").strip()
         if not name:
-            return StepResult(ok=False, passed=False, error="变量名不能为空")
+            return StepResult(ok=False, error="变量名不能为空")
         buf = ctx.vars.get(name)
         if not isinstance(buf, list):
             buf = []
             ctx.vars[name] = buf
         buf.append(params.get("value"))
-        return StepResult(ok=True, passed=True, actual=f"{name}[{len(buf)}]={params.get('value')}")
+        return StepResult(ok=True, actual=f"{name}[{len(buf)}]={params.get('value')}")
 
 
 PACK_META = {

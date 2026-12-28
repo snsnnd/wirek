@@ -88,7 +88,7 @@ def compare_metrics(
         if regressed:
             regressions.append(row)
     return {
-        "passed": len(regressions) == 0,
+        "ok": len(regressions) == 0,
         "regressions": regressions,
         "items": items,
         "chart": {

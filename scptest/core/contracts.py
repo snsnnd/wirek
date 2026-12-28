@@ -14,28 +14,23 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import asdict, dataclass, field
+from dataclasses import InitVar, asdict, dataclass, field
 from typing import Any
 
 
 def record_ok(rec: dict[str, Any]) -> bool:
-    """判断单条执行记录是否成功（兼容中性字段 ok 与测试插件字段 passed）。"""
-    return bool(rec.get("ok", True)) and bool(rec.get("passed", True))
+    """判断单条执行记录是否成功。"""
+    return bool(rec.get("ok", True))
 
 
 def classify_execution_status(summary: dict[str, Any] | None) -> str:
-    """通用中性执行状态归类（ok / warn / error），供底座 API 与非测试插件使用。"""
+    """通用执行状态归类（ok / warn / error）。"""
     s = summary or {}
-    td_err = bool(s.get("teardown_error") or s.get("teardown_failed"))
-    if s.get("ok") is True and not td_err:
+    if bool(s.get("teardown_error") or s.get("teardown_failed")):
+        return "error"
+    if s.get("ok") is True:
         return "ok"
-    if "ok" not in s and s.get("overall_passed") is True and not td_err:
-        return "ok"
-    st = str(
-        s.get("exec_status")
-        or s.get("status")
-        or ("completed" if s.get("ok") or s.get("overall_passed") else "error")
-    ).lower()
+    st = str(s.get("exec_status") or "error").lower()
     if st in ("cancelled", "aborted", "truncated"):
         return "warn"
     return "error"
@@ -93,9 +88,8 @@ class Attachment:
 
 @dataclass
 class StepResult:
-    """统一原子步骤执行结果（中性字段为 ok；passed 为测试插件兼容字段，未显式传值时默认等于 ok）。"""
+    """统一原子步骤执行结果（唯一成功字段 ok）。"""
     ok: bool = True
-    passed: bool | None = None
     actual: Any = ""
     error: str = ""
     duration_ms: float = 0.0
@@ -106,15 +100,18 @@ class StepResult:
     attachments: list[Attachment] = field(default_factory=list)
     meta: dict[str, Any] = field(default_factory=dict)
     sub_steps: list[dict[str, Any]] = field(default_factory=list)
+    # 仅作入参兼容：旧外部插件仍可传 passed=，合并到唯一字段 ok，不存储第二个字段
+    passed: InitVar[bool | None] = None
 
-    def __post_init__(self) -> None:
-        if self.passed is None:
-            self.passed = bool(self.ok)
+    def __post_init__(self, passed: bool | None) -> None:
+        if passed is not None:
+            self.ok = bool(self.ok) and bool(passed)
+        self.ok = bool(self.ok)
 
     @property
     def is_ok(self) -> bool:
-        """规范执行成功判定：中性 ok 与测试兼容字段 passed 均须为真。"""
-        return bool(self.ok) and bool(self.passed)
+        """执行成功判定。"""
+        return self.ok
 
     def to_record(
         self,
@@ -133,7 +130,6 @@ class StepResult:
             "branch": branch,
             "params": params,
             "ok": self.ok,
-            "passed": self.passed,
             "actual": self.actual,
             "error": self.error,
             "duration_ms": round(self.duration_ms, 2),

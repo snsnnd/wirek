@@ -65,17 +65,17 @@ class TestPerfAndCharts(unittest.TestCase):
             {"p95_ms": 130.0, "ok_rate_pct": 98.0},
             max_regress_pct=15.0,
         )
-        self.assertFalse(cmp_res["passed"])
+        self.assertFalse(cmp_res["ok"])
         self.assertEqual(len(cmp_res["regressions"]), 1)
         self.assertEqual(cmp_res["regressions"][0]["key"], "p95_ms")
 
     def test_host_monitor_live_current_process(self) -> None:
         ctx = RunContext(run_id="pm1", resources={}, cancel_token=CancelToken())
         r1 = PerfHostMonitorStartStep().execute(ctx, {"name": "self", "process_name": "", "pid": os.getpid(), "interval_s": 0.15})
-        self.assertTrue(r1.passed)
+        self.assertTrue(r1.ok)
         time.sleep(0.45)
         r2 = PerfHostMonitorStopStep().execute(ctx, {"name": "self", "max_hung_count": 0})
-        self.assertTrue(r2.passed)
+        self.assertTrue(r2.ok)
         self.assertGreaterEqual(r2.output_var["samples"], 1)
         self.assertTrue(r2.meta.get("charts"))
         self.assertEqual(len(r2.attachments), 2)
@@ -84,14 +84,14 @@ class TestPerfAndCharts(unittest.TestCase):
         ctx = RunContext(run_id="ps1", resources={}, cancel_token=CancelToken())
         for i in range(4):
             sr = PerfRecordSeriesStep().execute(ctx, {"name": "lat_ms", "value": 100 + i * 10, "unit": "ms", "flush": i == 3})
-            self.assertTrue(sr.passed)
+            self.assertTrue(sr.ok)
         self.assertEqual(len(sr.meta["charts"]), 1)
 
         with tempfile.TemporaryDirectory() as tmp:
             bf = Path(tmp) / "base.json"
             bf.write_text(json.dumps({"p95_ms": 500.0, "ok_rate_pct": 99.0}), encoding="utf-8")
             cr = PerfCompareBaselineStep().execute(ctx, {"baseline_file": str(bf), "current": {"p95_ms": 520.0, "ok_rate_pct": 99.0}})
-            self.assertTrue(cr.passed)
+            self.assertTrue(cr.ok)
             self.assertEqual(cr.meta["charts"][0]["type"], "bar")
 
     def test_svg_charts_and_html_report_embedding(self) -> None:
@@ -117,7 +117,7 @@ class TestPerfAndCharts(unittest.TestCase):
             for m in metrics:
                 from scptest.core.contracts import Metric
                 lis.on_metric("r1", Metric(name=m["name"], value=m["value"], unit=m["unit"], limit_max=m["limit_max"]), m["step_no"])
-            out = lis.on_run_end("r1", {"overall_passed": True, "status": "passed", "passed": 7, "total": 7, "pass_rate": 100, "duration_ms": 1200}, [])
+            out = lis.on_run_end("r1", {"ok": True, "exec_status": "completed", "ok_count": 7, "total": 7, "pass_rate": 100, "duration_ms": 1200}, [])
             html_text = Path(out["report_html"]).read_text(encoding="utf-8")
             self.assertIn("性能与趋势图表", html_text)
             self.assertIn("<svg", html_text)

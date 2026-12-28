@@ -257,7 +257,7 @@ class HttpRequestStep(StepPlugin):
             allow_ext = bool(getattr(res, "allow_external_save", False))
             candidate = raw_t.resolve() if raw_t.is_absolute() else (sandbox / raw_t).resolve()
             if not allow_ext and (candidate == sandbox or not candidate.is_relative_to(sandbox)):
-                return StepResult(ok=False, passed=False, error=f"非法 save_body_to 路径（超出沙箱目录 {sandbox}）: {save_body_to!r}")
+                return StepResult(ok=False, error=f"非法 save_body_to 路径（超出沙箱目录 {sandbox}）: {save_body_to!r}")
             save_target = candidate
 
         if multipart_cfg is not None:
@@ -265,7 +265,7 @@ class HttpRequestStep(StepPlugin):
         else:
             out = res.request(method, path, body=body, headers=params.get("headers"))
         if not out.get("ok"):
-            return StepResult(ok=False, passed=False, error=str(out.get("error", "请求失败")), duration_ms=out["duration_ms"])
+            return StepResult(ok=False, error=str(out.get("error", "请求失败")), duration_ms=out["duration_ms"])
 
         status = int(out["status"])
         raw_bytes: bytes = out.get("raw_bytes") or b""
@@ -452,8 +452,7 @@ class HttpRequestStep(StepPlugin):
             output_val = resp_body
 
         return StepResult(
-            ok=True,
-            passed=passed,
+            ok=passed,
             actual=actual_val,
             error=err,
             duration_ms=float(out["duration_ms"]),

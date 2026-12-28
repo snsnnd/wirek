@@ -264,10 +264,9 @@ class HumanMoveStep(StepPlugin):
         ov = bool(params["overshoot"]) if "overshoot" in params else None
         n_pts, est_ms, cancelled = _glide_to(ctx, hres, tx, ty, prof, overshoot=ov)
         if cancelled:
-            return StepResult(ok=False, passed=False, error="拟人移动被取消")
+            return StepResult(ok=False, error="拟人移动被取消")
         return StepResult(
             ok=True,
-            passed=True,
             actual=f"({tx},{ty}) · {n_pts} pts",
             duration_ms=(time.perf_counter() - t0) * 1000,
             meta={"target": [tx, ty], "points": n_pts, "est_ms": est_ms, "profile": prof["label"]},
@@ -302,13 +301,12 @@ class HumanHoverStep(StepPlugin):
         tx, ty, _ = _resolve_target_xy(hres, params)
         n_pts, _, cancelled = _glide_to(ctx, hres, tx, ty, prof)
         if cancelled:
-            return StepResult(ok=False, passed=False, error="拟人悬停被取消")
+            return StepResult(ok=False, error="拟人悬停被取消")
         dwell = float(params.get("dwell_ms", 600)) * hres.rng.uniform(0.88, 1.18)
         if _sleep_cancelable(ctx, dwell):
-            return StepResult(ok=False, passed=False, error="拟人悬停被取消")
+            return StepResult(ok=False, error="拟人悬停被取消")
         return StepResult(
             ok=True,
-            passed=True,
             actual=f"hover({tx},{ty}) {dwell:.0f}ms",
             duration_ms=(time.perf_counter() - t0) * 1000,
             meta={"target": [tx, ty], "points": n_pts, "dwell_ms": round(dwell, 1)},
@@ -346,7 +344,7 @@ class HumanClickStep(StepPlugin):
         tx, ty = _add_jitter_xy(tx, ty, hres, max(0, int(params.get("jitter_px", 2))))
         n_pts, _, cancelled = _glide_to(ctx, hres, tx, ty, prof)
         if cancelled or _sleep_cancelable(ctx, sample_dwell_ms(hres.rng, prof)):
-            return StepResult(ok=False, passed=False, error="拟人点击被取消")
+            return StepResult(ok=False, error="拟人点击被取消")
 
         btn = str(params.get("button") or "left")
         hold_ms = sample_click_hold_ms(hres.rng, prof)
@@ -374,7 +372,6 @@ class HumanClickStep(StepPlugin):
 
         return StepResult(
             ok=True,
-            passed=True,
             actual=f"{btn}@({tx},{ty}) hold={hold_ms:.0f}ms",
             duration_ms=(time.perf_counter() - t0) * 1000,
             meta={"target": [tx, ty], "button": btn, "points": n_pts, "hold_ms": hold_ms, "post_think_ms": think_ms},
@@ -411,11 +408,11 @@ class HumanDragStep(StepPlugin):
         ex, ey, _ = _resolve_target_xy(hres, params, "to_x", "to_y", focus=False)
         _, _, cancelled = _glide_to(ctx, hres, sx, sy, prof, overshoot=False)
         if cancelled or _sleep_cancelable(ctx, sample_dwell_ms(hres.rng, prof)):
-            return StepResult(ok=False, passed=False, error="拟人拖拽被取消")
+            return StepResult(ok=False, error="拟人拖拽被取消")
         _mouse_event_flag(_MOUSEEVENTF_LEFTDOWN)
         try:
             if _sleep_cancelable(ctx, hres.rng.uniform(90.0, 180.0)):
-                return StepResult(ok=False, passed=False, error="拟人拖拽被取消")
+                return StepResult(ok=False, error="拟人拖拽被取消")
             # 拖拽比空手移动稍慢一些
             drag_prof = dict(prof)
             drag_prof["move_base_ms"] = float(prof["move_base_ms"]) * 1.45
@@ -425,10 +422,9 @@ class HumanDragStep(StepPlugin):
         finally:
             _mouse_event_flag(_MOUSEEVENTF_LEFTUP)
         if cancelled:
-            return StepResult(ok=False, passed=False, error="拟人拖拽被取消")
+            return StepResult(ok=False, error="拟人拖拽被取消")
         return StepResult(
             ok=True,
-            passed=True,
             actual=f"drag ({sx},{sy})->({ex},{ey}) · {n_pts} pts",
             duration_ms=(time.perf_counter() - t0) * 1000,
             meta={"from": [sx, sy], "to": [ex, ey], "points": n_pts},
@@ -476,7 +472,7 @@ class HumanTypeStep(StepPlugin):
                 _sleep_cancelable(ctx, hres.rng.uniform(90.0, 210.0))
             _send_unicode_units(_utf16_units(ch))
             if _sleep_cancelable(ctx, d_ms):
-                return StepResult(ok=False, passed=False, error="拟人输入被取消")
+                return StepResult(ok=False, error="拟人输入被取消")
         if bool(params.get("press_enter", False)):
             _sleep_cancelable(ctx, hres.rng.uniform(110.0, 280.0))
             _send_vk(_VK_MAP["enter"], False)
@@ -484,7 +480,6 @@ class HumanTypeStep(StepPlugin):
             _send_vk(_VK_MAP["enter"], True)
         return StepResult(
             ok=True,
-            passed=True,
             actual=f"{len(text)} 字 (模拟错字修正 {typos} 次)",
             duration_ms=(time.perf_counter() - t0) * 1000,
             meta={"length": len(text), "typos_fixed": typos},
@@ -520,7 +515,7 @@ class HumanHotkeyStep(StepPlugin):
             elif len(p) == 1 and p.isalnum():
                 vks.append(ord(p.upper()))
             else:
-                return StepResult(ok=False, passed=False, error=f"不支持的按键: {p!r}")
+                return StepResult(ok=False, error=f"不支持的按键: {p!r}")
         for idx, vk in enumerate(vks):
             _send_vk(vk, False)
             if idx + 1 < len(vks):
@@ -529,7 +524,7 @@ class HumanHotkeyStep(StepPlugin):
         for vk in reversed(vks):
             _send_vk(vk, True)
             _sleep_cancelable(ctx, hres.rng.uniform(25.0, 75.0))
-        return StepResult(ok=True, passed=True, actual=str(params["keys"]), duration_ms=(time.perf_counter() - t0) * 1000)
+        return StepResult(ok=True, actual=str(params["keys"]), duration_ms=(time.perf_counter() - t0) * 1000)
 
 
 class HumanScrollStep(StepPlugin):
@@ -558,8 +553,8 @@ class HumanScrollStep(StepPlugin):
             _mouse_event_flag(_MOUSEEVENTF_WHEEL, mouse_data=(direction * _WHEEL_DELTA) & 0xFFFFFFFF)
             if i + 1 < abs(notches):
                 if _sleep_cancelable(ctx, hres.rng.uniform(75.0, 210.0)):
-                    return StepResult(ok=False, passed=False, error="拟人滚轮被取消")
-        return StepResult(ok=True, passed=True, actual=f"scroll {notches} notches", duration_ms=(time.perf_counter() - t0) * 1000)
+                    return StepResult(ok=False, error="拟人滚轮被取消")
+        return StepResult(ok=True, actual=f"scroll {notches} notches", duration_ms=(time.perf_counter() - t0) * 1000)
 
 
 class HumanThinkStep(StepPlugin):
@@ -587,11 +582,10 @@ class HumanThinkStep(StepPlugin):
         hi = float(params["max_ms"]) if params.get("max_ms") not in (None, "") else None
         wait_ms = sample_think_ms(hres.rng, prof, lo, hi)
         if _sleep_cancelable(ctx, wait_ms):
-            return StepResult(ok=False, passed=False, error="拟人停顿被取消")
+            return StepResult(ok=False, error="拟人停顿被取消")
         reason = str(params.get("reason") or "")
         return StepResult(
             ok=True,
-            passed=True,
             actual=f"think {wait_ms:.0f}ms" + (f" ({reason})" if reason else ""),
             duration_ms=(time.perf_counter() - t0) * 1000,
             meta={"wait_ms": wait_ms, "reason": reason, "profile": prof["label"]},

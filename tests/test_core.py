@@ -28,8 +28,8 @@ class _FlakyStep(StepPlugin):
     def execute(self, ctx, params):
         self.calls += 1
         if self.calls < 2:
-            return StepResult(ok=False, passed=False, error="transient")
-        return StepResult(ok=True, passed=True, actual="recovered")
+            return StepResult(ok=False, error="transient")
+        return StepResult(ok=True, actual="recovered")
 
 
 class _SlowStep(StepPlugin):
@@ -37,7 +37,7 @@ class _SlowStep(StepPlugin):
 
     def execute(self, ctx, params):
         time.sleep(0.25)
-        return StepResult(ok=True, passed=True, actual="done")
+        return StepResult(ok=True, actual="done")
 
 
 class CoreEngineTests(unittest.TestCase):
@@ -64,7 +64,7 @@ class CoreEngineTests(unittest.TestCase):
             ],
         }
         res = self.engine.run(plan)
-        self.assertTrue(res["summary"]["overall_passed"])
+        self.assertTrue(res["summary"]["ok"])
         self.assertEqual(res["steps"][0]["meta"]["attempts"], 2)
 
     def test_timeout_and_on_error_stop(self) -> None:
@@ -77,7 +77,7 @@ class CoreEngineTests(unittest.TestCase):
             ],
         }
         res = self.engine.run(plan)
-        self.assertFalse(res["summary"]["overall_passed"])
+        self.assertFalse(res["summary"]["ok"])
         self.assertTrue(res["extra"]["aborted"])
         self.assertEqual(len(res["steps"]), 1)
 
@@ -87,7 +87,7 @@ class CoreEngineTests(unittest.TestCase):
             "steps": [{"id": "s1", "action": "control.set_var", "params": {"value": "no_name"}}],
         }
         res = self.engine.run(plan)
-        self.assertFalse(res["summary"]["overall_passed"])
+        self.assertFalse(res["summary"]["ok"])
         self.assertIn("缺少必填参数", res["steps"][0]["error"])
 
     def test_setup_teardown_and_subflow(self) -> None:
@@ -177,7 +177,7 @@ class CoreEngineTests(unittest.TestCase):
                 ],
             }
             res = self.engine.run(plan, initial_vars=merged_vars)
-            self.assertTrue(res["summary"]["overall_passed"])
+            self.assertTrue(res["summary"]["ok"])
             self.assertEqual(res["summary"]["total"], 2)
 
     def test_storage_and_mcp(self) -> None:
@@ -212,7 +212,7 @@ class KernelRegressionTests(unittest.TestCase):
             "id": "reg_timeout_nonblock",
             "steps": [{"id": "s1", "action": "unit.slow", "timeout_s": 0.05}],
         })
-        self.assertFalse(res["summary"]["overall_passed"])
+        self.assertFalse(res["summary"]["ok"])
         self.assertLess(time.perf_counter() - t0, 0.18)
 
     def test_diamond_order_and_loop_join(self) -> None:
@@ -232,7 +232,7 @@ class KernelRegressionTests(unittest.TestCase):
                 {"from": "b2", "to": "j", "port": "out"},
             ],
         })
-        self.assertTrue(res["summary"]["overall_passed"])
+        self.assertTrue(res["summary"]["ok"])
         self.assertEqual(sum(1 for s in res["steps"] if s["node_id"] == "j"), 1)
 
         # 循环体内的 join 节点每一轮都应执行一次
@@ -251,7 +251,7 @@ class KernelRegressionTests(unittest.TestCase):
                 {"from": "b2", "to": "j", "port": "out"},
             ],
         })
-        self.assertTrue(res_lp["summary"]["overall_passed"])
+        self.assertTrue(res_lp["summary"]["ok"])
         self.assertEqual(sum(1 for s in res_lp["steps"] if s["node_id"] == "j"), 3)
 
     def test_empty_string_and_dataset_isolation(self) -> None:
@@ -262,7 +262,7 @@ class KernelRegressionTests(unittest.TestCase):
                 {"id": "s2", "action": "testing.assert", "params": {"actual": "{{emp}}", "op": "eq", "expected": ""}},
             ],
         })
-        self.assertTrue(res["summary"]["overall_passed"])
+        self.assertTrue(res["summary"]["ok"])
 
         res_ds = self.engine.run({
             "id": "reg_ds_iso",
@@ -307,7 +307,7 @@ class KernelRegressionTests(unittest.TestCase):
             listeners=[spy],
         )
         self.assertTrue(spy.ended)
-        self.assertTrue(res["summary"]["overall_passed"])
+        self.assertTrue(res["summary"]["ok"])
 
     def test_storage_hash_and_path_guards(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -334,7 +334,7 @@ class KernelRegressionTests(unittest.TestCase):
 
         eng = GenericEngine(self.reg, flow_loader=_boom)
         res = eng.run({"id": "reg_cf_err", "steps": [{"action": "control.call_flow", "params": {"flow_id": "x"}}]})
-        self.assertFalse(res["summary"]["overall_passed"])
+        self.assertFalse(res["summary"]["ok"])
         self.assertIn("loader boom", res["steps"][0]["error"])
 
     def test_preflight_cycle_dup_and_bad_configs(self) -> None:
@@ -358,8 +358,8 @@ class KernelRegressionTests(unittest.TestCase):
             },
             listeners=[_EndSpy()],
         )
-        self.assertEqual(res_cyc["summary"]["status"], "error")
-        self.assertFalse(res_cyc["summary"]["overall_passed"])
+        self.assertEqual(res_cyc["summary"]["exec_status"], "error")
+        self.assertFalse(res_cyc["summary"]["ok"])
         self.assertTrue(spy_end["called"])
 
         # 重复 node_id / 非法 retry / 缺失 action / 非法 loop.count
@@ -377,8 +377,8 @@ class KernelRegressionTests(unittest.TestCase):
             {"id": "bad_loop", "nodes": [{"id": "lp", "action": "control.loop", "params": {"count": "abc"}}], "edges": []},
         ):
             r = self.engine.run(bad_plan)
-            self.assertEqual(r["summary"]["status"], "error", bad_plan["id"])
-            self.assertFalse(r["summary"]["overall_passed"], bad_plan["id"])
+            self.assertEqual(r["summary"]["exec_status"], "error", bad_plan["id"])
+            self.assertFalse(r["summary"]["ok"], bad_plan["id"])
 
     def test_loop_cap_and_converging_join_once(self) -> None:
         # 超上限不能静默通过
@@ -391,7 +391,7 @@ class KernelRegressionTests(unittest.TestCase):
             "edges": [{"from": "lp", "to": "x", "port": "body"}],
         })
         self.assertTrue(res_cap["extra"]["truncated"])
-        self.assertFalse(res_cap["summary"]["overall_passed"])
+        self.assertFalse(res_cap["summary"]["ok"])
 
         # 多分支汇合到 control.loop 只执行一次
         res_jlp = self.engine.run({
@@ -439,7 +439,7 @@ class KernelRegressionTests(unittest.TestCase):
             },
             "steps": [{"id": "cf", "action": "control.call_flow", "params": {"flow_id": "sub"}}],
         })
-        self.assertTrue(res_sub["summary"]["overall_passed"])
+        self.assertTrue(res_sub["summary"]["ok"])
         nids = [s["node_id"] for s in res_sub["steps"]]
         self.assertEqual(nids, ["su", "b", "b", "td", "cf"])
 
@@ -462,7 +462,7 @@ class KernelRegressionTests(unittest.TestCase):
                     ],
                 },
             })
-            self.assertTrue(out["summary"]["overall_passed"])
+            self.assertTrue(out["summary"]["ok"])
             run_dir = root / "projects" / "proj_x" / "runs" / out["run_id"]
             self.assertTrue((run_dir / "manifest.json").is_file())
             self.assertTrue((run_dir / "report.html").is_file(), "HTML 报告必须落在项目自身目录")
@@ -483,7 +483,7 @@ class KernelRegressionTests(unittest.TestCase):
             "extract": {"second_id": "[1].id"},
             "expect_json_where": [{"path": "", "min_len": 2, "any": {"id": "b2"}}],
         })
-        self.assertTrue(r_flow.passed, r_flow.error)
+        self.assertTrue(r_flow.ok, r_flow.error)
         self.assertEqual(ctx.vars["second_id"], "b2")
 
     def test_desktop_input_lock_filter_decisions_and_job_start_phase(self) -> None:
@@ -544,7 +544,7 @@ class KernelRegressionTests(unittest.TestCase):
                 ctx.vars["leaked"] = "BAD"
                 with lock:
                     events.append("end")
-                return StepResult(ok=True, passed=True, actual="late")
+                return StepResult(ok=True, actual="late")
 
         self.reg.register_step(_SlowMutate())
         res = self.engine.run({
@@ -568,7 +568,7 @@ class KernelRegressionTests(unittest.TestCase):
             def execute(self, ctx, params):
                 calls["n"] += 1
                 tok.cancel("stop")
-                return StepResult(ok=False, passed=False, error="fail")
+                return StepResult(ok=False, error="fail")
 
         self.reg.register_step(_FailCancel())
         t0 = time.perf_counter()
@@ -610,9 +610,9 @@ class KernelRegressionTests(unittest.TestCase):
                 {"id": "s3", "action": "testing.assert", "params": {"actual": "false", "op": "fail"}},
             ],
         })
-        self.assertFalse(res_eq["steps"][0]["passed"])
-        self.assertTrue(res_eq["steps"][1]["passed"])
-        self.assertTrue(res_eq["steps"][2]["passed"])
+        self.assertFalse(res_eq["steps"][0]["ok"])
+        self.assertTrue(res_eq["steps"][1]["ok"])
+        self.assertTrue(res_eq["steps"][2]["ok"])
 
         # dataset 行间步骤产生的变量完全隔离
         res_ds = self.engine.run({
@@ -695,13 +695,13 @@ class KernelRegressionTests(unittest.TestCase):
             {"id": "reg_strict", "steps": [{"id": "s1", "action": "control.set_var", "params": {"name": "x", "value": "{{nope}}"}}]},
             strict_vars=True,
         )
-        self.assertFalse(res_strict["summary"]["overall_passed"])
+        self.assertFalse(res_strict["summary"]["ok"])
         self.assertIn("未定义变量", res_strict["steps"][0]["error"])
 
-        # 空计划状态为 empty 且 overall_passed=False
+        # 空计划状态为 empty 且 ok=False
         res_empty = self.engine.run({"id": "reg_empty", "steps": []})
-        self.assertEqual(res_empty["summary"]["status"], "empty")
-        self.assertFalse(res_empty["summary"]["overall_passed"])
+        self.assertEqual(res_empty["summary"]["exec_status"], "empty")
+        self.assertFalse(res_empty["summary"]["ok"])
 
         # missing dataset_file 仍触发 on_run_end 并返回 error 状态
         res_dsm = self.engine.run({
@@ -710,7 +710,7 @@ class KernelRegressionTests(unittest.TestCase):
             "dataset_file": "definitely_missing_xyz.csv",
             "steps": [{"id": "s1", "action": "control.set_var", "params": {"name": "a", "value": "1"}}],
         })
-        self.assertEqual(res_dsm["summary"]["status"], "error")
+        self.assertEqual(res_dsm["summary"]["exec_status"], "error")
 
     def test_schema_types_and_no_mock_in_registry(self) -> None:
         from scptest.plugins import http as http_api
@@ -755,7 +755,7 @@ class KernelRegressionTests(unittest.TestCase):
             },
             initial_vars={"items": [10, 20, 30]},
         )
-        self.assertTrue(res["summary"]["overall_passed"])
+        self.assertTrue(res["summary"]["ok"])
         self.assertEqual(res["steps"][0]["actual"], 61)
 
     def test_for_each_and_while(self) -> None:
@@ -777,7 +777,7 @@ class KernelRegressionTests(unittest.TestCase):
             },
             initial_vars={"nums": [10, 20, 30]},
         )
-        self.assertTrue(res_fe["summary"]["overall_passed"])
+        self.assertTrue(res_fe["summary"]["ok"])
 
         res_fe_json = self.engine.run({
             "id": "reg_fe_json",
@@ -787,7 +787,7 @@ class KernelRegressionTests(unittest.TestCase):
             ],
             "edges": [{"from": "fe", "to": "b", "port": "body"}],
         })
-        self.assertTrue(res_fe_json["summary"]["overall_passed"])
+        self.assertTrue(res_fe_json["summary"]["ok"])
         self.assertEqual(res_fe_json["steps"][-1]["actual"], 3)
 
         res_fe_cap = self.engine.run({
@@ -799,14 +799,14 @@ class KernelRegressionTests(unittest.TestCase):
             "edges": [{"from": "fe", "to": "b", "port": "body"}],
         })
         self.assertTrue(res_fe_cap["extra"]["truncated"])
-        self.assertFalse(res_fe_cap["summary"]["overall_passed"])
+        self.assertFalse(res_fe_cap["summary"]["ok"])
 
         res_fe_bad = self.engine.run({
             "id": "reg_fe_bad",
             "nodes": [{"id": "fe", "action": "control.for_each", "params": {"items": "not-json"}}],
             "edges": [],
         })
-        self.assertFalse(res_fe_bad["summary"]["overall_passed"])
+        self.assertFalse(res_fe_bad["summary"]["ok"])
 
         # while（动态表达式轮询 + max_iters 截断 + 语法预检）
         res_w = self.engine.run({
@@ -823,7 +823,7 @@ class KernelRegressionTests(unittest.TestCase):
                 {"from": "w", "to": "ck", "port": "done"},
             ],
         })
-        self.assertTrue(res_w["summary"]["overall_passed"])
+        self.assertTrue(res_w["summary"]["ok"])
         self.assertEqual(sum(1 for s in res_w["steps"] if s["node_id"] == "inc"), 3)
 
         res_w_cap = self.engine.run({
@@ -835,7 +835,7 @@ class KernelRegressionTests(unittest.TestCase):
             "edges": [{"from": "w", "to": "b", "port": "body"}],
         })
         self.assertTrue(res_w_cap["extra"]["truncated"])
-        self.assertFalse(res_w_cap["summary"]["overall_passed"])
+        self.assertFalse(res_w_cap["summary"]["ok"])
 
         chk_bad_w = self.engine.validate_plan({
             "id": "reg_while_syntax",
@@ -859,7 +859,7 @@ class KernelRegressionTests(unittest.TestCase):
             def execute(self, ctx, params):
                 time.sleep(0.12)
                 ctx.vars[params["key"]] = params["val"]
-                return StepResult(ok=True, passed=True, actual=params["val"])
+                return StepResult(ok=True, actual=params["val"])
 
         self.reg.register_step(_SleepTag())
 
@@ -886,7 +886,7 @@ class KernelRegressionTests(unittest.TestCase):
             listeners=[_LogSpy()],
         )
         dt = time.perf_counter() - t0
-        self.assertTrue(res["summary"]["overall_passed"])
+        self.assertTrue(res["summary"]["ok"])
         self.assertEqual(sum(1 for st in res["steps"] if st["node_id"] == "j"), 1)
         # 3 个 120ms 分支并行耗时应显著低于串行的 360ms
         self.assertLess(dt, 0.28)
@@ -910,7 +910,7 @@ class KernelRegressionTests(unittest.TestCase):
             },
             listeners=[_LogSpy()],
         )
-        self.assertTrue(res_c["summary"]["overall_passed"])
+        self.assertTrue(res_c["summary"]["ok"])
         self.assertTrue(any("并行分支变量冲突" in msg for _, msg in logs))
 
     def test_regressions_openapi_expr_dos_and_branch_deepcopy(self) -> None:
@@ -935,7 +935,7 @@ class KernelRegressionTests(unittest.TestCase):
 
             def execute(self, ctx, params):
                 ctx.vars["bag"].append(params["val"])
-                return StepResult(ok=True, passed=True, actual=list(ctx.vars["bag"]))
+                return StepResult(ok=True, actual=list(ctx.vars["bag"]))
 
         self.reg.register_step(_MutBag())
         res = self.engine.run(
@@ -962,7 +962,6 @@ class KernelRegressionTests(unittest.TestCase):
             def execute(self, ctx, params):
                 return StepResult(
                     ok=True,
-                    passed=True,
                     actual='200 {"access_token":"abc123SECRET","user":"test"}',
                     meta={"note": "Authorization: Bearer super_long_secret_token_value"},
                 )
@@ -1028,11 +1027,11 @@ class KernelRegressionTests(unittest.TestCase):
         step = HttpRequestStep()
         # 缺失 JSON 字段应失败而非静默跳过
         r_bad = step.execute(ctx, {"method": "POST", "path": "/x", "expect_status": 201, "extract": {"uid": "id"}})
-        self.assertFalse(r_bad.passed)
+        self.assertFalse(r_bad.ok)
         self.assertIn("提取 JSON 字段失败", r_bad.error)
         # 正常提取 JSON + 响应头
         r_ok = step.execute(ctx, {"method": "POST", "path": "/x", "expect_status": 201, "extract": {"uid": "upload_id"}, "extract_headers": {"etag": "etag"}})
-        self.assertTrue(r_ok.passed)
+        self.assertTrue(r_ok.ok)
         self.assertEqual(ctx.vars["uid"], "u1")
         self.assertEqual(ctx.vars["etag"], '"v1"')
 
@@ -1049,7 +1048,7 @@ class KernelRegressionTests(unittest.TestCase):
                 {"id": "td2", "action": "testing.assert", "params": {"actual": "{{after_skip}}", "op": "eq", "expected": "YES"}, "skip_if_undefined": ["after_skip"]},
             ],
         })
-        self.assertTrue(res["summary"]["overall_passed"])
+        self.assertTrue(res["summary"]["ok"])
         self.assertEqual(res["summary"]["skipped"], 2)
         self.assertFalse(res["summary"].get("teardown_failed", False))
 
@@ -1076,10 +1075,10 @@ class KernelRegressionTests(unittest.TestCase):
         ctx = RunContext(run_id="t_sha", resources={"default": _BinHttp()})
         sha = hashlib.sha256(payload_bytes).hexdigest()
         r_ok = HttpRequestStep().execute(ctx, {"path": "/bin", "binary": True, "expect_sha256": sha, "extract_sha256": "got_sha"})
-        self.assertTrue(r_ok.passed)
+        self.assertTrue(r_ok.ok)
         self.assertEqual(ctx.vars["got_sha"], sha)
         r_bad = HttpRequestStep().execute(ctx, {"path": "/bin", "binary": True, "expect_sha256": "0" * 64})
-        self.assertFalse(r_bad.passed)
+        self.assertFalse(r_bad.ok)
 
         # OpenAPI 草稿生成（含 Bearer / If-Match / ETag 提取）
         spec = b'{"openapi":"3.0.3","info":{"title":"Demo"},"security":[{"BearerAuth":[]}],"components":{"securitySchemes":{"BearerAuth":{"type":"http","scheme":"bearer"}}},"paths":{"/items/{id}":{"patch":{"parameters":[{"name":"If-Match","in":"header","required":true,"schema":{"type":"string"}}],"requestBody":{"content":{"application/json":{"schema":{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}}}},"responses":{"200":{"headers":{"ETag":{"schema":{"type":"string"}}}}}}}}}'
@@ -1110,7 +1109,7 @@ class KernelRegressionTests(unittest.TestCase):
         events = list(jm.iter_events(job["job_id"], heartbeat_s=1.0))
         self.assertTrue(any(ev == "step" for ev, _ in events))
         self.assertEqual(events[-1][0], "done")
-        self.assertEqual(events[-1][1]["status"], "passed")
+        self.assertEqual(events[-1][1]["status"], "completed")
 
         # 异步取消
         job2 = jm.start(self.engine, {
@@ -1138,7 +1137,7 @@ class KernelRegressionTests(unittest.TestCase):
             def execute(self, ctx, params):
                 started.set()
                 gate.wait(3.0)
-                return StepResult(ok=True, passed=True, actual="gate-open")
+                return StepResult(ok=True, actual="gate-open")
 
         self.reg.register_step(_GateStep())
         jm = JobManager()
@@ -1169,7 +1168,7 @@ class KernelRegressionTests(unittest.TestCase):
         snap = jm.wait(job["job_id"], timeout_s=5.0)
         self.assertIsNotNone(snap)
         self.assertTrue(snap["done"])
-        self.assertEqual(snap["status"], "passed")
+        self.assertEqual(snap["status"], "completed")
 
         # 从断点续传：不重复已消费事件，done 恰好一次且位于末尾
         resumed = list(jm.iter_events(job["job_id"], from_index=cursor, include_id=True, heartbeat_s=0.2))
@@ -1182,7 +1181,7 @@ class KernelRegressionTests(unittest.TestCase):
         done_events = [ev for name, ev, _ in resumed if name == "done"]
         self.assertEqual(len(done_events), 1)
         self.assertEqual(resumed[-1][0], "done")
-        self.assertEqual(done_events[0]["status"], "passed")
+        self.assertEqual(done_events[0]["status"], "completed")
         self.assertEqual(done_events[0]["project_id"], "proj_alpha")
         self.assertIn("/api/runs/", done_events[0]["report_html_url"])
         self.assertIn("project_id=proj_alpha", done_events[0]["report_html_url"])
@@ -1235,7 +1234,7 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertTrue(jm.cancel(job["job_id"], reason="late"))
         after = jm.get(job["job_id"], include_result=False)
         self.assertEqual(after["event_count"], before)
-        self.assertEqual(after["status"], "passed")
+        self.assertEqual(after["status"], "completed")
 
     def test_job_sse_endpoint_ids_and_last_event_id(self) -> None:
         import json as _json
@@ -1356,8 +1355,8 @@ class KernelRegressionTests(unittest.TestCase):
             def execute(self, ctx, params):
                 ctx.vars["bag"]["items"].append(params["val"])
                 if params.get("fail"):
-                    return StepResult(ok=False, passed=False, error="branch-failed", actual="failed-but-reported")
-                return StepResult(ok=True, passed=True, actual="ok")
+                    return StepResult(ok=False, error="branch-failed", actual="failed-but-reported")
+                return StepResult(ok=True, actual="ok")
 
         self.reg.register_step(_NestedMut())
         nested = self.engine.run(
@@ -1379,12 +1378,12 @@ class KernelRegressionTests(unittest.TestCase):
             initial_vars={"bag": {"items": []}},
         )
         # 失败分支仍参与确定性合并，嵌套修改被隔离在各自分支上下文
-        self.assertFalse(nested["summary"]["overall_passed"])
+        self.assertFalse(nested["summary"]["ok"])
         self.assertEqual(len(nested["extra"]["parallel_conflicts"]), 1)
         self.assertTrue(any("bag" in msg for msg in nested["extra"]["parallel_conflicts"]))
         join_steps = [st for st in nested["steps"] if st["node_id"] == "j"]
         self.assertEqual(len(join_steps), 1)
-        self.assertTrue(join_steps[0]["passed"])
+        self.assertTrue(join_steps[0]["ok"])
         self.assertEqual(join_steps[0]["actual"], "['B']")
 
     def test_resource_disconnect_on_pass_fail_cancel_timeout_and_errors(self) -> None:
@@ -1423,7 +1422,7 @@ class KernelRegressionTests(unittest.TestCase):
 
         log.clear()
         res = self.engine.run(_plan("r_pass", "pass"))
-        self.assertTrue(res["summary"]["overall_passed"])
+        self.assertTrue(res["summary"]["ok"])
         self.assertEqual(log, [("pass", "connect"), ("pass", "disconnect")])
 
         log.clear()
@@ -1432,7 +1431,7 @@ class KernelRegressionTests(unittest.TestCase):
             "resources": {"default": {"type": "spy_res", "tag": "fail"}},
             "steps": [{"id": "s1", "action": "testing.assert", "params": {"actual": "1", "op": "eq", "expected": "2"}}],
         })
-        self.assertFalse(res["summary"]["overall_passed"])
+        self.assertFalse(res["summary"]["ok"])
         self.assertEqual(log, [("fail", "connect"), ("fail", "disconnect")])
 
         log.clear()
@@ -1441,7 +1440,7 @@ class KernelRegressionTests(unittest.TestCase):
         res = self.engine.run(_plan("r_cancel", "cancel", steps=[
             {"id": "s1", "action": "control.sleep", "params": {"ms": 500}},
         ]), cancel_token=tok)
-        self.assertEqual(res["summary"]["status"], "cancelled")
+        self.assertEqual(res["summary"]["exec_status"], "cancelled")
         self.assertEqual(log, [("cancel", "connect"), ("cancel", "disconnect")])
 
         log.clear()
@@ -1450,7 +1449,7 @@ class KernelRegressionTests(unittest.TestCase):
             "resources": {"default": {"type": "spy_res", "tag": "timeout"}},
             "steps": [{"id": "s1", "action": "unit.slow", "timeout_s": 0.03}],
         })
-        self.assertFalse(res["summary"]["overall_passed"])
+        self.assertFalse(res["summary"]["ok"])
         self.assertEqual(log, [("timeout", "connect"), ("timeout", "disconnect")])
 
         log.clear()
@@ -1462,7 +1461,7 @@ class KernelRegressionTests(unittest.TestCase):
             },
             "steps": [{"id": "s1", "action": "control.set_var", "params": {"name": "x", "value": 1}}],
         })
-        self.assertEqual(res["summary"]["status"], "error")
+        self.assertEqual(res["summary"]["exec_status"], "error")
         self.assertEqual(log, [("first", "connect"), ("second", "connect"), ("first", "disconnect")])
 
         log.clear()
@@ -1474,7 +1473,7 @@ class KernelRegressionTests(unittest.TestCase):
             },
             "steps": [{"id": "s1", "action": "control.set_var", "params": {"name": "x", "value": 1}}],
         })
-        self.assertTrue(res["summary"]["overall_passed"])
+        self.assertTrue(res["summary"]["ok"])
         self.assertIn(("bad_disc", "disconnect"), log)
         self.assertIn(("good_disc", "disconnect"), log)
 
@@ -1575,7 +1574,7 @@ class KernelRegressionTests(unittest.TestCase):
                 time.sleep(0.08)
                 with guard:
                     state["active"] -= 1
-                return StepResult(ok=True, passed=True, actual="ok")
+                return StepResult(ok=True, actual="ok")
 
         reg = PluginRegistry()
         from scptest.plugins import control
@@ -1601,7 +1600,7 @@ class KernelRegressionTests(unittest.TestCase):
             ],
         }
         r_ex = eng.run(plan_ex)
-        self.assertTrue(r_ex["summary"]["overall_passed"])
+        self.assertTrue(r_ex["summary"]["ok"])
         self.assertEqual(state["max_active"], 1)
 
         # 非 exclusive 资源允许真并发重叠
@@ -1609,7 +1608,7 @@ class KernelRegressionTests(unittest.TestCase):
         state["max_active"] = 0
         plan_sh = {**plan_ex, "id": "reg_sh_unlock", "resources": {"default": {"type": "sh_dummy"}}}
         r_sh = eng.run(plan_sh)
-        self.assertTrue(r_sh["summary"]["overall_passed"])
+        self.assertTrue(r_sh["summary"]["ok"])
         self.assertGreaterEqual(state["max_active"], 2)
 
     def test_retry_exponential_backoff_and_status_filter(self) -> None:
@@ -1623,7 +1622,7 @@ class KernelRegressionTests(unittest.TestCase):
                 seq = params["seq"]
                 st = seq[min(calls["n"] - 1, len(seq) - 1)]
                 passed = (st == 200)
-                return StepResult(ok=True, passed=passed, actual=str(st), error="" if passed else f"http {st}", meta={"status_code": st})
+                return StepResult(ok=passed, actual=str(st), error="" if passed else f"http {st}", meta={"status_code": st})
 
         self.reg.register_step(_FlakyStatusStep())
 
@@ -1642,7 +1641,7 @@ class KernelRegressionTests(unittest.TestCase):
                 "params": {"seq": [503, 503, 200]},
             }],
         })
-        self.assertTrue(r_ok["summary"]["overall_passed"])
+        self.assertTrue(r_ok["summary"]["ok"])
         self.assertEqual(calls["n"], 3)
         self.assertEqual(r_ok["steps"][0]["meta"]["retry_delays_ms"], [20, 30])
 
@@ -1660,7 +1659,7 @@ class KernelRegressionTests(unittest.TestCase):
                 "params": {"seq": [400, 200]},
             }],
         })
-        self.assertFalse(r_skip["summary"]["overall_passed"])
+        self.assertFalse(r_skip["summary"]["ok"])
         self.assertEqual(calls["n"], 1)
 
         # validate_plan 拒绝非法 retry_backoff / retry_max_delay_ms
@@ -1697,7 +1696,7 @@ class KernelRegressionTests(unittest.TestCase):
 
             # 沙箱拒绝越界路径
             r_esc = HttpRequestStep().execute(ctx, {"path": "/audit", "save_body_to": "../escape.bin"})
-            self.assertFalse(r_esc.passed)
+            self.assertFalse(r_esc.ok)
             self.assertIn("沙箱", r_esc.error)
 
             # 沙箱允许目录内落盘 + schema + where + extract_status
@@ -1736,19 +1735,19 @@ class KernelRegressionTests(unittest.TestCase):
                     }
                 ],
             })
-            self.assertTrue(r_ok.passed, r_ok.error)
+            self.assertTrue(r_ok.ok, r_ok.error)
             self.assertEqual(ctx.vars["audit_st"], 200)
             self.assertTrue((Path(td) / "sub" / "audit.json").exists())
 
             # schema 失败
             bad_schema = {**schema, "properties": {"items": {"type": "array", "items": {"type": "object", "required": ["missing_field"]}}}}
             r_sbad = HttpRequestStep().execute(ctx, {"path": "/audit", "expect_json_schema": bad_schema})
-            self.assertFalse(r_sbad.passed)
+            self.assertFalse(r_sbad.ok)
             self.assertIn("missing_field", r_sbad.error)
 
             # where 失败（any 不匹配）
             r_wbad = HttpRequestStep().execute(ctx, {"path": "/audit", "expect_json_where": [{"path": "items", "any": {"action": "NoSuchAction"}}]})
-            self.assertFalse(r_wbad.passed)
+            self.assertFalse(r_wbad.ok)
             self.assertIn("未找到满足", r_wbad.error)
 
             # strictly_increasing 失败
@@ -1760,7 +1759,7 @@ class KernelRegressionTests(unittest.TestCase):
 
             ctx2 = RunContext(run_id="t_inc", resources={"default": _BadIncHttp()})
             r_ibad = HttpRequestStep().execute(ctx2, {"path": "/audit", "expect_json_where": [{"path": "items", "strictly_increasing": "sequence"}]})
-            self.assertFalse(r_ibad.passed)
+            self.assertFalse(r_ibad.ok)
             self.assertIn("非严格递增", r_ibad.error)
 
     def test_projects_envs_plugin_packs_and_interfaces(self) -> None:
@@ -1858,7 +1857,7 @@ class KernelRegressionTests(unittest.TestCase):
             "ignore_keys": ["tmp"],
             "track_keys": ["s4.处理时间_us", "s6.*"],
         })
-        self.assertTrue(r.passed)
+        self.assertTrue(r.ok)
         self.assertEqual(r.actual, 0)
         self.assertEqual(r.metrics["tracked_diff_count"], 2)
         self.assertEqual(r.metrics["ignored_diff_count"], 1)
@@ -1869,7 +1868,7 @@ class KernelRegressionTests(unittest.TestCase):
             get_resource=lambda _: _FakeRes({"cfg": "B", "s4.处理时间_us": "120"}),
         )
         r2 = step.execute(ctx_dirty, {"name": "base", "expect_changes": 0, "track_keys": ["s4.处理时间_us"]})
-        self.assertFalse(r2.passed)
+        self.assertFalse(r2.ok)
         self.assertEqual(r2.actual, 1)
 
     def test_shell_result_contract_and_builtin_vars(self) -> None:
@@ -1884,9 +1883,9 @@ class KernelRegressionTests(unittest.TestCase):
             sc_fail.write_text(
                 "import json, os\n"
                 "rf = os.environ['SCPTEST_RESULT_FILE']\n"
-                "json.dump({'passed': True, 'summary': '1/2 ok', 'cases': ["
-                "{'id': 'c1', 'label': '正常项', 'passed': True, 'actual': 'OK'},"
-                "{'id': 'c2', 'label': '失败项', 'passed': False, 'actual': 'NR', 'expected': '01,'}"
+                "json.dump({'ok': True, 'summary': '1/2 ok', 'cases': ["
+                "{'id': 'c1', 'label': '正常项', 'ok': True, 'actual': 'OK'},"
+                "{'id': 'c2', 'label': '失败项', 'ok': False, 'actual': 'NR', 'expected': '01,'}"
                 "], 'metrics': {'ok_rate': 50.0}}, open(rf, 'w', encoding='utf-8'), ensure_ascii=False)\n"
                 "print('中文输出OK')\n",
                 encoding="utf-8",
@@ -1907,18 +1906,18 @@ class KernelRegressionTests(unittest.TestCase):
                 },
                 root_dir=Path(td),
             )
-            self.assertFalse(res["summary"]["overall_passed"])
+            self.assertFalse(res["summary"]["ok"])
             node_ids = [s["node_id"] for s in res["steps"]]
             self.assertEqual(node_ids, ["s1", "s1.c1", "s1.c2"])
-            self.assertTrue(res["steps"][1]["passed"])
-            self.assertFalse(res["steps"][2]["passed"])
+            self.assertTrue(res["steps"][1]["ok"])
+            self.assertFalse(res["steps"][2]["ok"])
             self.assertIn("期望", res["steps"][2]["error"])
 
             # 2) require_cases=True 时 cases=[] 必须判失败（防空跑误判）
             sc_empty = Path(td) / "sub_empty.py"
             sc_empty.write_text(
                 "import json, os\n"
-                "json.dump({'passed': True, 'cases': []}, open(os.environ['SCPTEST_RESULT_FILE'], 'w'))\n",
+                "json.dump({'ok': True, 'cases': []}, open(os.environ['SCPTEST_RESULT_FILE'], 'w'))\n",
                 encoding="utf-8",
             )
             res_empty = eng.run(
@@ -1932,7 +1931,7 @@ class KernelRegressionTests(unittest.TestCase):
                 },
                 root_dir=Path(td),
             )
-            self.assertFalse(res_empty["summary"]["overall_passed"])
+            self.assertFalse(res_empty["summary"]["ok"])
             self.assertIn("为空", res_empty["steps"][0]["error"])
 
             # 3) Built-in runtime vars + missing result_file fails
@@ -1948,7 +1947,7 @@ class KernelRegressionTests(unittest.TestCase):
                 root_dir=Path(td),
             )
             self.assertTrue(str(res_miss["steps"][0]["actual"]).endswith("proj_x"))
-            self.assertFalse(res_miss["summary"]["overall_passed"])
+            self.assertFalse(res_miss["summary"]["ok"])
             self.assertIn("未生成", res_miss["steps"][1]["error"])
 
     def test_control_restore_snapshot_and_desktop_registry(self) -> None:
@@ -1988,7 +1987,7 @@ class KernelRegressionTests(unittest.TestCase):
 
             def execute(self, ctx, params):
                 state["a"] = "999"
-                return StepResult(ok=True, passed=True, actual="mutated")
+                return StepResult(ok=True, actual="mutated")
 
         self.reg.register_resource(_RestorableRes)
         self.reg.register_step(_MutateStep())
@@ -2005,7 +2004,7 @@ class KernelRegressionTests(unittest.TestCase):
                 ],
             }
         )
-        self.assertTrue(res["summary"]["overall_passed"])
+        self.assertTrue(res["summary"]["ok"])
         self.assertEqual(state["a"], "1")
         self.assertIn("已回滚 1 项", res["steps"][-1]["actual"])
 
@@ -2022,7 +2021,7 @@ class KernelRegressionTests(unittest.TestCase):
                 "edges": [{"from": "lp", "to": "noop", "port": "body"}],
             }
         )
-        self.assertTrue(res["summary"]["overall_passed"])
+        self.assertTrue(res["summary"]["ok"])
         self.assertEqual(sum(1 for s in res["steps"] if s["node_id"] == "noop"), 210)
 
     def test_desktop_visual_helpers_and_steps(self) -> None:
@@ -2119,11 +2118,11 @@ class KernelRegressionTests(unittest.TestCase):
             res_ok = DesktopAssertRegionChangedStep().execute(
                 ctx, {"name": "base", "expect_changed": True, "min_diff_ratio": 0.01, "annotate_window": False}
             )
-        self.assertTrue(res_ok.passed)
+        self.assertTrue(res_ok.ok)
         self.assertEqual(res_ok.meta["changed_bbox"], [2, 1, 3, 1])
         with patch.object(dmod, "capture_region_rgb", return_value=(w + 1, h, bytes((w + 1) * h * 3))):
             res_sz = DesktopAssertRegionChangedStep().execute(ctx, {"name": "base", "annotate_window": False})
-        self.assertFalse(res_sz.passed)
+        self.assertFalse(res_sz.ok)
         self.assertIn("尺寸变化", res_sz.error)
 
         # wait_region_stable：初始帧 + 1 次变化帧 + 1 次稳定帧
@@ -2140,7 +2139,7 @@ class KernelRegressionTests(unittest.TestCase):
                 "x": 0, "y": 0, "width": w, "height": h,
                 "max_diff_ratio": 0.01, "interval_ms": 50, "timeout_s": 1.0,
             })
-        self.assertTrue(res_wait.passed)
+        self.assertTrue(res_wait.ok)
         self.assertEqual(res_wait.metrics["polls"], 2)
 
         # stable_frames=3：连续 3 次稳定才通过
@@ -2158,7 +2157,7 @@ class KernelRegressionTests(unittest.TestCase):
                 "max_diff_ratio": 0.01, "interval_ms": 50, "timeout_s": 1.5,
                 "stable_frames": 3,
             })
-        self.assertTrue(res_wait2.passed)
+        self.assertTrue(res_wait2.ok)
         self.assertEqual(res_wait2.metrics["polls"], 6)
 
     def test_modbus_standard_fc04_fc06_fc16_codec(self) -> None:
@@ -2240,7 +2239,7 @@ class KernelRegressionTests(unittest.TestCase):
             }],
         })
         th.join(timeout=2)
-        self.assertTrue(res["summary"]["overall_passed"], res)
+        self.assertTrue(res["summary"]["ok"], res)
         self.assertEqual(observed[0], bytes.fromhex("000100000009011000000001020000"))
 
     def test_net_plugin_and_control_aggregation_and_html_tree(self) -> None:
@@ -2315,7 +2314,7 @@ class KernelRegressionTests(unittest.TestCase):
                 root_dir=Path(td),
             )
             th.join(timeout=2)
-            self.assertTrue(res["summary"]["overall_passed"])
+            self.assertTrue(res["summary"]["ok"])
             self.assertEqual(res["summary"]["skipped"], 0)
             rep_html = Path(res["report_html"]).read_text(encoding="utf-8")
             self.assertIn("child-row", rep_html)
@@ -2352,14 +2351,6 @@ class KernelRegressionTests(unittest.TestCase):
                 self.assertEqual(loaded["nodes"][0]["timeout_s"], 5)
                 self.assertEqual(loaded["nodes"][1]["when"], "True")
                 self.assertEqual(loaded["nodes"][1]["on_error"], "continue")
-
-                # 旧节点图里的 port: always 也会规范化为 out
-                from scptest.core import normalize_graph
-                _, legacy_edges = normalize_graph({
-                    "nodes": [{"id": "a", "action": "control.set_var"}, {"id": "b", "action": "control.set_var"}],
-                    "edges": [{"from": "a", "to": "b", "port": "always"}],
-                })
-                self.assertEqual(legacy_edges[0]["port"], "out")
 
                 # 磁盘原文件在仅读取时不被修改
                 on_disk_before = yaml.safe_load(fpath.read_text(encoding="utf-8"))
@@ -2443,7 +2434,7 @@ class KernelRegressionTests(unittest.TestCase):
             action = "custom_xyz.ping"
             group = "自定义拓展"
             def execute(self, ctx, params):
-                return StepResult(ok=True, passed=True, actual="ok")
+                return StepResult(ok=True, actual="ok")
 
         dyn_reg = PluginRegistry()
         dyn_reg._invoke_register("custom_xyz", lambda r: r.register_step(_DummyStep()), None)
@@ -2472,20 +2463,20 @@ class KernelRegressionTests(unittest.TestCase):
         )
 
         # 统一状态分类
-        self.assertEqual(classify_run_status({"overall_passed": True, "teardown_failed": False}), "pass")
-        self.assertEqual(classify_run_status({"overall_passed": True, "teardown_failed": True}), "fail")
-        self.assertEqual(classify_run_status({"overall_passed": False, "status": "cancelled"}), "warn")
-        self.assertEqual(classify_run_status({"overall_passed": False, "status": "aborted"}), "warn")
-        self.assertEqual(classify_run_status({"overall_passed": False, "status": "failed"}), "fail")
+        self.assertEqual(classify_run_status({"ok": True, "teardown_failed": False}), "pass")
+        self.assertEqual(classify_run_status({"ok": True, "teardown_failed": True}), "fail")
+        self.assertEqual(classify_run_status({"ok": False, "exec_status": "cancelled"}), "warn")
+        self.assertEqual(classify_run_status({"ok": False, "exec_status": "aborted"}), "warn")
+        self.assertEqual(classify_run_status({"ok": False, "exec_status": "error"}), "fail")
 
     def test_cli_exit_code_uses_unified_status(self) -> None:
         from scptest.cli import _exit_code
 
-        self.assertEqual(_exit_code({"summary": {"overall_passed": True, "teardown_failed": False}}), 0)
-        self.assertEqual(_exit_code({"summary": {"overall_passed": True, "teardown_failed": True}}), 1)
-        self.assertEqual(_exit_code({"summary": {"overall_passed": False, "status": "cancelled"}}), 1)
-        self.assertEqual(_exit_code({"summary": {"failed": 0}}), 0)
-        self.assertEqual(_exit_code({"summary": {"failed": 2}}), 1)
+        self.assertEqual(_exit_code({"summary": {"ok": True, "teardown_failed": False}}), 0)
+        self.assertEqual(_exit_code({"summary": {"ok": True, "teardown_failed": True}}), 1)
+        self.assertEqual(_exit_code({"summary": {"ok": False, "exec_status": "cancelled"}}), 1)
+        self.assertEqual(_exit_code({"summary": {"error_count": 0}}), 0)
+        self.assertEqual(_exit_code({"summary": {"error_count": 2}}), 1)
 
     def test_flow_store_auto_order_increment_and_decrement(self) -> None:
         from unittest.mock import patch
@@ -2677,7 +2668,7 @@ class KernelRegressionTests(unittest.TestCase):
 
 
 
-    def test_neutral_kernel_semantics_and_compat_aliases(self) -> None:
+    def test_neutral_kernel_semantics(self) -> None:
         from scptest.core import (
             GenericEngine,
             PluginRegistry,
@@ -2688,18 +2679,18 @@ class KernelRegressionTests(unittest.TestCase):
             record_ok,
         )
 
-        # 1. StepResult 仅传 ok 时自动派生 passed，测试插件传 ok=True, passed=False 时 is_ok 为 False
+        # 1. StepResult 只保留单一成功字段 ok；记录与摘要不再输出 passed / overall_passed / status 别名字段
         r_ok = StepResult(ok=True, actual="done")
-        self.assertTrue(r_ok.passed)
+        self.assertTrue(r_ok.ok)
         self.assertTrue(r_ok.is_ok)
+        rec_ok = r_ok.to_record(1, "n1", "a", "l", {})
+        self.assertIn("ok", rec_ok)
+        self.assertNotIn("passed", rec_ok)
 
         r_err = StepResult(ok=False, error="boom")
-        self.assertFalse(r_err.passed)
+        self.assertFalse(r_err.ok)
         self.assertFalse(r_err.is_ok)
-
-        r_assert_fail = StepResult(ok=True, passed=False, error="mismatch")
-        self.assertFalse(r_assert_fail.is_ok)
-        self.assertFalse(record_ok(r_assert_fail.to_record(1, "n1", "a", "l", {})))
+        self.assertFalse(record_ok(r_err.to_record(1, "n1", "a", "l", {})))
 
         # 2. classify_execution_status 中性归类 + classify_run_status 测试域适配
         self.assertEqual(classify_execution_status({"ok": True, "exec_status": "completed"}), "ok")
@@ -2707,7 +2698,7 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertEqual(classify_execution_status({"ok": True, "teardown_error": True}), "error")
         self.assertEqual(classify_execution_status({"ok": False, "exec_status": "cancelled"}), "warn")
 
-        # 3. 引擎输出中性字段（exec_status / ok / ok_count / error_count）并保持兼容别名
+        # 3. 引擎输出单一成功字段（exec_status / ok / ok_count / error_count）
         class _NeutralOkStep(StepPlugin):
             action = "demo.ok"
             def execute(self, ctx, params):
@@ -2728,14 +2719,17 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertEqual(res_ok["summary"]["exec_status"], "completed")
         self.assertEqual(res_ok["summary"]["ok_count"], 1)
         self.assertEqual(res_ok["summary"]["error_count"], 0)
-        self.assertTrue(res_ok["summary"]["overall_passed"])
+        self.assertNotIn("passed", res_ok["summary"])
+        self.assertNotIn("overall_passed", res_ok["summary"])
+        self.assertNotIn("status", res_ok["summary"])
+        self.assertNotIn("passed", res_ok["steps"][0])
         self.assertTrue(res_ok["node_status"]["s1"]["ok"])
+        self.assertNotIn("passed", res_ok["node_status"]["s1"])
 
         res_bad = eng.run({"id": "p_bad", "steps": [{"id": "s1", "action": "demo.fail"}]})
         self.assertFalse(res_bad["summary"]["ok"])
         self.assertEqual(res_bad["summary"]["exec_status"], "error")
         self.assertEqual(res_bad["summary"]["error_count"], 1)
-        self.assertFalse(res_bad["summary"]["overall_passed"])
         self.assertFalse(res_bad["node_status"]["s1"]["ok"])
 
 

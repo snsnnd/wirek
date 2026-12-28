@@ -89,8 +89,8 @@ def register_reporters_cli(subparsers: Any, cli_ctx: dict[str, Any]) -> None:
                     "env": env_name,
                     "status_class": classify_run_status(s),
                     "started_at": str(m.get("started_at") or ""),
-                    "passed": s.get("passed", 0),
-                    "failed": s.get("failed", 0),
+                    "ok_count": s.get("ok_count", 0),
+                    "error_count": s.get("error_count", 0),
                     "total": s.get("total", 0),
                     "pass_rate": s.get("pass_rate", 0),
                 })

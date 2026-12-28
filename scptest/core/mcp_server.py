@@ -219,7 +219,7 @@ def _compact_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "action": st.get("action"),
             "label": st.get("label"),
             "branch": st.get("branch", ""),
-            "ok": st.get("ok", st.get("passed", True)),
+            "ok": st.get("ok", True),
             "actual": st.get("actual"),
             "error": st.get("error", ""),
             "duration_ms": st.get("duration_ms"),
@@ -446,7 +446,7 @@ class TestHubMCPServer:
                 for line in sp.read_text(encoding="utf-8").splitlines():
                     if line.strip():
                         steps.append(json.loads(line))
-            failed_steps = [s for s in steps if not s.get("ok", s.get("passed", True))]
+            failed_steps = [s for s in steps if not s.get("ok", True)]
             return {
                 "run_id": run_id,
                 "manifest": _rj("manifest.json", {}),

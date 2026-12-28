@@ -103,7 +103,7 @@ example = "testhub_plugin_example:register"
   ok, msg = eval_condition(op, expected, actual)
   ```
 - **`RunContext` 构造函数没有 `plan_id` / `mode`**，单测构造只需 `RunContext(run_id="test_1")`（可按需传 `resources=...`、`cancel_token=...`、`env=...`）。
-- **严格 Fail-Closed**：未明确验证通过的结果，一律 `passed=False` 并填写清晰 `error`；禁止捕获异常后默认返回 `passed=True`。
+- **严格 Fail-Closed**：未明确验证通过的结果，一律 `ok=False` 并填写清晰 `error`；禁止捕获异常后默认返回 `ok=True`。
 - **真实耗时**：记录真实墙钟 `duration_ms`，不要人为扣减 OS 调度“平均误差”。
 
 ---
@@ -112,7 +112,7 @@ example = "testhub_plugin_example:register"
 
 1. **禁止硬编码业务常量**
    - 不写死设备 IP、端口、进程名、默认账号密码、组件名或 `s1.xxx` 类旧别名。
-   - 连接目标优先顺序：`params` 显式值 → 已连接资源 `ctx.resources` 属性 → 缺失时返回明确 `StepResult(ok=False, passed=False, error="...")`。
+   - 连接目标优先顺序：`params` 显式值 → 已连接资源 `ctx.resources` 属性 → 缺失时返回明确 `StepResult(ok=False, error="...")`。
 2. **必须支持取消（`ctx.cancel_token`）**
    - 任何循环、扫描、批量请求、长等待、多轮参数快照，每次迭代前都检查：
      ```python
@@ -144,7 +144,7 @@ example = "testhub_plugin_example:register"
 - [ ] **动态发现零报错**：`PluginRegistry` 加载后 `load_errors == []`，出现在 `/api/plugins` 的 `packs` 与 `steps` 中。
 - [ ] **Schema 完整**：每个参数与资源字段都有准确中文 `title`、`type` 与合理 `default`/`enum`。
 - [ ] **取消响应**：循环/长操作已检查 `ctx.cancel_token.cancelled`。
-- [ ] **结构化输出 + Fail-Closed**：`output_var` 可供下游 `control.branch` 直接引用；正反对照组都能正确判 `passed=True/False`。
+- [ ] **结构化输出 + Fail-Closed**：`output_var` 可供下游 `control.branch` 直接引用；正反对照组都能正确判 `ok=True/False`。
 - [ ] **单元测试齐全**：
   - 使用本地回环模拟服务（HTTP / TCP / UDP / Modbus Mock）验证真实收发，不只测空函数；
   - 覆盖正向通过、反向失败（状态码/内容不符/非法输入）以及 `cancel_token` 中断；

@@ -64,7 +64,7 @@ export const OutputPanel: React.FC<OutputPanelProps> = ({
     .filter(Boolean) as Array<{ key: string; idx: number; step: any }>;
 
   const renderStepCard = (st: any, key: string, isPinnedMode: boolean) => {
-    const isOk = st.ok ?? st.passed ?? true;
+    const isOk = st.ok ?? true;
     const isPinned = pinnedKeys.includes(key);
     const val = st.meta?.body_json ?? st.actual ?? st.output ?? {};
     return (
@@ -254,7 +254,7 @@ export const OutputPanel: React.FC<OutputPanelProps> = ({
                   </div>
                 )}
                 {steps.map((st, idx) => {
-                  const isOk = st.ok ?? st.passed ?? true;
+                  const isOk = st.ok ?? true;
                   const active = idx === selectedIdx;
                   const pKey = stepPinKey(st, idx);
                   const isPinned = pinnedKeys.includes(pKey);

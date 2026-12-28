@@ -175,12 +175,12 @@ def _aggregate_project_data(
             steps = _read_flow_steps(runs_dir, latest["run_id"])
             for srow in steps:
                 meta = srow.get("meta") if isinstance(srow.get("meta"), dict) else {}
-                skipped = srow.get("passed") is True and meta.get("skipped") is True
-                passed = srow.get("passed")
+                skipped = srow.get("ok") is True and meta.get("skipped") is True
+                ok_row = srow.get("ok")
                 if skipped:
                     case_skip += 1
                     cst = "skip"
-                elif passed:
+                elif ok_row:
                     case_pass += 1
                     cst = "pass"
                 else:
@@ -456,7 +456,7 @@ def build_project_summary_html(
             f"<div><b>{html.escape(rec['name'])}</b> <span class='tag'>{html.escape(rec['category'])}</span>"
             f"{dtag}"
             f"<span class='trend {rec['trend_cls']}'>{html.escape(rec['trend_lbl'])}</span></div>"
-            f"<div class='meta'>{s.get('passed', 0)}/{s.get('total', 0)} 通过 · {html.escape(when)} · <a href='{rpt_href}' target='_blank'>单次报告 ↗</a></div>"
+            f"<div class='meta'>{s.get('ok_count', 0)}/{s.get('total', 0)} 通过 · {html.escape(when)} · <a href='{rpt_href}' target='_blank'>单次报告 ↗</a></div>"
             f"</div><ul class='err-list'>{err_li}</ul></div>"
         )
 
@@ -469,7 +469,7 @@ def build_project_summary_html(
             "warn": "<span class='badge warn'>异常</span>",
             "fail": "<span class='badge fail'>失败</span>",
         }.get(rec["status"], "<span class='badge none'>未执行</span>")
-        ratio = f"{s.get('passed', 0)}/{s.get('total', 0)}" if lat else "—"
+        ratio = f"{s.get('ok_count', 0)}/{s.get('total', 0)}" if lat else "—"
         dur = f"{s.get('duration_ms', 0)}ms" if lat and s.get("duration_ms") is not None else "—"
         when = lat["ts"].replace("T", " ")[:16] if lat else "—"
         dots = "".join(
@@ -504,7 +504,7 @@ def build_project_summary_html(
             "status": r["status"],
             "trend_lbl": r["trend_lbl"],
             "trend_cls": r["trend_cls"],
-            "passed": s.get("passed", 0) if lat else 0,
+            "ok_count": s.get("ok_count", 0) if lat else 0,
             "total": s.get("total", 0) if lat else 0,
             "duration_ms": s.get("duration_ms", 0) if lat else 0,
             "when": lat["ts"].replace("T", " ")[:16] if lat else "",
@@ -906,7 +906,7 @@ function exportFlowsCsv() {{
   const header = ['序号','分类','流程名称','风险隔离','最新状态','较上次变化','步骤通过','步骤总数','耗时(ms)','最近运行时间'];
   const lines = [header.map(qcsv).join(',')];
   FLOWS.forEach((f, idx) => {{
-    lines.push([idx+1, f.category, f.name, f.destructive ? '是' : '否', stMap[f.status] || f.status, f.trend_lbl, f.passed, f.total, f.duration_ms, f.when].map(qcsv).join(','));
+    lines.push([idx+1, f.category, f.name, f.destructive ? '是' : '否', stMap[f.status] || f.status, f.trend_lbl, f.ok_count, f.total, f.duration_ms, f.when].map(qcsv).join(','));
   }});
   const blob = new Blob(['\\ufeff' + lines.join('\\r\\n')], {{ type: 'text/csv;charset=utf-8;' }});
   const a = document.createElement('a');
@@ -1024,7 +1024,7 @@ function renderGrouped() {{
           ${{trendHtml}}
         </div>
         <div class="fg-meta">
-          <span class="mono">${{allSteps.length ? `${{f.passed}}/${{f.total}} 通过` : '未执行'}}</span>
+          <span class="mono">${{allSteps.length ? `${{f.ok_count}}/${{f.total}} 通过` : '未执行'}}</span>
           <span class="mono">${{allSteps.length ? `${{f.duration_ms}}ms` : ''}}</span>
           <span class="muted mono">${{esc(f.when)}}</span>
           ${{linkHtml}}

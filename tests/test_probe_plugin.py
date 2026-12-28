@@ -74,7 +74,7 @@ class TestProbePlugin(unittest.TestCase):
                 "expected": "ok",
             })
             self.assertTrue(ok_res.ok)
-            self.assertTrue(ok_res.passed)
+            self.assertTrue(ok_res.ok)
 
             bad_res = step.execute(self._ctx(), {
                 "protocol": "http",
@@ -83,8 +83,7 @@ class TestProbePlugin(unittest.TestCase):
                 "path": "/missing",
                 "expect_status": 200,
             })
-            self.assertTrue(bad_res.ok)
-            self.assertFalse(bad_res.passed)
+            self.assertFalse(bad_res.ok)
         finally:
             srv.shutdown()
             srv.server_close()
@@ -142,20 +141,20 @@ class TestProbePlugin(unittest.TestCase):
                 "protocol": "tcp", "host": "127.0.0.1", "port": tcp_port,
                 "payload": "HI", "expect_op": "eq", "expected": "ECHO:HI",
             })
-            self.assertTrue(r_tcp.passed)
+            self.assertTrue(r_tcp.ok)
 
             r_udp = step.execute(self._ctx(), {
                 "protocol": "udp", "host": "127.0.0.1", "port": udp_port,
                 "payload": "PING", "expect_op": "eq", "expected": "UDP:PING",
             })
-            self.assertTrue(r_udp.passed)
+            self.assertTrue(r_udp.ok)
 
             r_mb = step.execute(self._ctx(), {
                 "protocol": "modbus_tcp", "host": "127.0.0.1", "port": mb_port,
                 "unit_id": 1, "function_code": 3, "address": 0, "quantity": 1,
                 "expect_op": "contains", "expected": "1234",
             })
-            self.assertTrue(r_mb.passed)
+            self.assertTrue(r_mb.ok)
 
             # Port scan detects open tcp_port and rejects missing closed port
             closed_port = _free_tcp_port()
@@ -165,7 +164,7 @@ class TestProbePlugin(unittest.TestCase):
                 "protocol": "tcp", "payload": "X", "timeout_s": 0.4,
                 "expect_open_ports": [tcp_port],
             })
-            self.assertTrue(sr.passed)
+            self.assertTrue(sr.ok)
             self.assertIn(tcp_port, sr.output_var["open_ports"])
             self.assertNotIn(closed_port, sr.output_var["open_ports"])
         finally:
@@ -189,11 +188,11 @@ class TestProbePlugin(unittest.TestCase):
                     "save_name": "demo_probe",
                 })
                 self.assertTrue(res.ok)
-                self.assertTrue(res.passed)
+                self.assertTrue(res.ok)
                 self.assertTrue(out_file.is_file())
                 data = json.loads(out_file.read_text(encoding="utf-8"))
                 self.assertEqual(data["count"], 2)
-                self.assertEqual(data["passed_count"], 1)
+                self.assertEqual(data["ok_count"], 1)
                 self.assertEqual(data["items"][0]["type"], "http")
 
                 # Cancel token immediately stops batch export
@@ -240,7 +239,7 @@ class TestProbePlugin(unittest.TestCase):
                     ],
                 })
             self.assertTrue(r.ok)
-            self.assertTrue(r.passed)
+            self.assertTrue(r.ok)
             self.assertEqual(r.output_var["updated"], 2)
             self.assertEqual(r.output_var["added"], 1)
 

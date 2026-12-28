@@ -75,7 +75,7 @@ class TestHumanPlugin(unittest.TestCase):
         res.connect({"profile": "fast", "seed": 123})
         ctx = RunContext(run_id="h1", resources={"default": res}, cancel_token=CancelToken())
         sr = HumanThinkStep().execute(ctx, {"min_ms": 20, "max_ms": 40, "reason": "单元测试"})
-        self.assertTrue(sr.passed)
+        self.assertTrue(sr.ok)
         self.assertGreaterEqual(sr.meta["wait_ms"], 20.0)
         self.assertLessEqual(sr.meta["wait_ms"], 40.0)
 

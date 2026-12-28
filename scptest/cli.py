@@ -46,9 +46,9 @@ def _cmdline() -> str:
 
 def _exit_code(res: dict[str, Any]) -> int:
     s = res.get("summary", {})
-    if "overall_passed" in s or "status" in s:
+    if "ok" in s or "exec_status" in s:
         return 0 if classify_run_status(s) == "pass" else 1
-    return 0 if s.get("failed", 0) == 0 else 1
+    return 0 if s.get("error_count", 0) == 0 else 1
 
 
 def build_parser(registry: Any | None = None) -> argparse.ArgumentParser:

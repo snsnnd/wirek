@@ -178,9 +178,7 @@ export interface RunSummaryItem {
   };
   summary?: {
     ok?: boolean;
-    overall_passed?: boolean;
     exec_status?: string;
-    status?: string;
     total?: number;
     ok_count?: number;
     error_count?: number;
@@ -203,7 +201,6 @@ export interface LiveRunOutput {
     label?: string;
     branch?: string;
     ok?: boolean;
-    passed?: boolean;
     duration_ms?: number;
     error?: string;
     output?: any;

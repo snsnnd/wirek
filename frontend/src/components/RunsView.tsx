@@ -130,7 +130,7 @@ export function RunsView({ projectId, refreshTick }: RunsViewProps) {
                 <div>
                   <div className="text-[10px] text-zinc-400">步骤</div>
                   <div className="font-mono text-sm font-semibold text-zinc-900">
-                    {detail.summary?.ok_count ?? detail.summary?.passed ?? 0}/{detail.summary?.total ?? 0}
+                    {detail.summary?.ok_count ?? 0}/{detail.summary?.total ?? 0}
                   </div>
                 </div>
                 <div>
@@ -149,7 +149,7 @@ export function RunsView({ projectId, refreshTick }: RunsViewProps) {
               </div>
               <div className="divide-y divide-zinc-100">
                 {(detail.steps || []).map((st: any, idx: number) => {
-                  const ok = st.ok !== false && st.passed !== false;
+                  const ok = st.ok !== false;
                   return (
                     <div key={idx} className="px-4 py-3">
                       <div className="flex items-center justify-between gap-2">

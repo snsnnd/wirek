@@ -51,7 +51,7 @@ class _JobState:
     plan_name: str
     project_id: str
     cancel_token: CancelToken = field(default_factory=CancelToken)
-    status: str = "queued"  # queued | running | completed | passed | failed | error | aborted | cancelled | truncated | empty
+    status: str = "queued"  # queued | running | completed | error | aborted | cancelled | truncated | empty
     created_at: float = field(default_factory=time.time)
     started_at: float | None = None
     finished_at: float | None = None
@@ -176,7 +176,7 @@ class JobManager:
             try:
                 res = engine.run(plan, **run_kwargs)
                 s_map = res.get("summary") or {}
-                final_status = str(s_map.get("status") or s_map.get("exec_status") or ("completed" if s_map.get("ok") or s_map.get("overall_passed") else "error"))
+                final_status = str(s_map.get("exec_status") or ("completed" if s_map.get("ok") else "error"))
                 with st.cond:
                     st.result = res
                     st.status = final_status

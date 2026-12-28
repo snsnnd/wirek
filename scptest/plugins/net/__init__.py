@@ -78,7 +78,7 @@ class NetTcpExchangeStep(StepPlugin):
     def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
         host, src_ip = _conn_defaults(ctx, params)
         if not host:
-            return StepResult(ok=False, passed=False, error="未指定 host 且默认资源无 host")
+            return StepResult(ok=False, error="未指定 host 且默认资源无 host")
         port = int(params["port"])
         fmt = str(params.get("format") or "hex")
         tx = _encode_payload(str(params.get("payload") or ""), fmt)
@@ -101,7 +101,6 @@ class NetTcpExchangeStep(StepPlugin):
                 dt = (time.perf_counter() - t0) * 1000.0
                 return StepResult(
                     ok=True,
-                    passed=True,
                     actual=f"sent {len(tx)*repeat}B & closed",
                     duration_ms=dt,
                     metrics={"tx_bytes": len(tx) * repeat, "latency_ms": round(dt, 2)},
@@ -121,7 +120,7 @@ class NetTcpExchangeStep(StepPlugin):
             raw = b"".join(chunks)
         except Exception as exc:
             dt = (time.perf_counter() - t0) * 1000.0
-            return StepResult(ok=False, passed=False, error=f"TCP {host}:{port} 失败: {type(exc).__name__}: {exc}", duration_ms=dt)
+            return StepResult(ok=False, error=f"TCP {host}:{port} 失败: {type(exc).__name__}: {exc}", duration_ms=dt)
         finally:
             if sock is not None:
                 try:
@@ -158,8 +157,7 @@ class NetTcpExchangeStep(StepPlugin):
 
         passed = not errs
         return StepResult(
-            ok=True,
-            passed=passed,
+            ok=passed,
             actual=txt if raw else "(无返回)",
             error="; ".join(errs),
             duration_ms=dt,
@@ -196,7 +194,7 @@ class NetUdpExchangeStep(StepPlugin):
     def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
         host, src_ip = _conn_defaults(ctx, params)
         if not host:
-            return StepResult(ok=False, passed=False, error="未指定 host 且默认资源无 host")
+            return StepResult(ok=False, error="未指定 host 且默认资源无 host")
         port = int(params["port"])
         local_port = int(params.get("local_port", 0))
         tx = _encode_payload(str(params.get("payload") or ""), str(params.get("format") or "hex"))
@@ -211,7 +209,7 @@ class NetUdpExchangeStep(StepPlugin):
                 us.sendto(tx, (host, port))
             if wait_s <= 0:
                 dt = (time.perf_counter() - t0) * 1000.0
-                return StepResult(ok=True, passed=True, actual=f"sent {len(tx)}B", duration_ms=dt)
+                return StepResult(ok=True, actual=f"sent {len(tx)}B", duration_ms=dt)
             us.settimeout(wait_s)
             try:
                 raw, _ = us.recvfrom(4096)
@@ -221,8 +219,7 @@ class NetUdpExchangeStep(StepPlugin):
             txt = raw.decode("gb18030", errors="replace").rstrip("\r\n")
             c_ok, c_err = eval_condition(str(params.get("expect_op") or "not_empty"), params.get("expected", ""), txt, ok=True)
             return StepResult(
-                ok=True,
-                passed=c_ok,
+                ok=c_ok,
                 actual=txt if raw else "(超时无应答)",
                 error="" if c_ok else c_err,
                 duration_ms=dt,
@@ -231,7 +228,7 @@ class NetUdpExchangeStep(StepPlugin):
                 meta={"tx_hex": tx.hex(), "rx_hex": raw.hex()},
             )
         except Exception as exc:
-            return StepResult(ok=False, passed=False, error=f"UDP 失败: {type(exc).__name__}: {exc}", duration_ms=(time.perf_counter() - t0) * 1000.0)
+            return StepResult(ok=False, error=f"UDP 失败: {type(exc).__name__}: {exc}", duration_ms=(time.perf_counter() - t0) * 1000.0)
         finally:
             us.close()
 
@@ -404,7 +401,7 @@ class NetModbusExchangeStep(StepPlugin):
     def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
         host, src_ip = _conn_defaults(ctx, params)
         if not host:
-            return StepResult(ok=False, passed=False, error="未指定 host 且默认资源无 host")
+            return StepResult(ok=False, error="未指定 host 且默认资源无 host")
         port = int(params.get("port", 502))
         uid = int(params.get("unit_id", 1))
         fc = int(params["fc"])
@@ -430,7 +427,7 @@ class NetModbusExchangeStep(StepPlugin):
                 raise ValueError(f"unit_id 超出范围: {uid}")
             frame = struct.pack(">HHHB", tid, 0, len(pdu) + 1, uid) + pdu
         except (ValueError, TypeError) as exc:
-            return StepResult(ok=False, passed=False, error=f"Modbus 请求参数错误: {exc}")
+            return StepResult(ok=False, error=f"Modbus 请求参数错误: {exc}")
 
         wait_s = float(params.get("wait_s", 3.0))
         t0 = time.perf_counter()
@@ -446,7 +443,7 @@ class NetModbusExchangeStep(StepPlugin):
                 raise ValueError(f"MBAP length 非法: {declared_len}")
             resp = mbap + _recv_exact(s, declared_len - 1)
         except Exception as exc:
-            return StepResult(ok=False, passed=False, error=f"Modbus {host}:{port} 失败: {type(exc).__name__}: {exc}", duration_ms=(time.perf_counter() - t0) * 1000.0, meta={"tx_hex": frame.hex()})
+            return StepResult(ok=False, error=f"Modbus {host}:{port} 失败: {type(exc).__name__}: {exc}", duration_ms=(time.perf_counter() - t0) * 1000.0, meta={"tx_hex": frame.hex()})
         finally:
             if s is not None:
                 try:
@@ -490,8 +487,7 @@ class NetModbusExchangeStep(StepPlugin):
         elif parsed.get("registers"):
             actual += f" registers={parsed['registers']}"
         return StepResult(
-            ok=True,
-            passed=not errs,
+            ok=not errs,
             actual=actual,
             error="; ".join(errs),
             duration_ms=dt,

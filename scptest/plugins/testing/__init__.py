@@ -53,8 +53,7 @@ class AssertStep(StepPlugin):
         strip = bool(params.get("strip", False))
         passed, err = eval_condition(op, expected, actual, ok=True, strip=strip)
         return StepResult(
-            ok=True,
-            passed=passed,
+            ok=passed,
             actual=actual if isinstance(actual, (int, float, bool)) else str(actual),
             error=err,
             next_port="pass" if passed else "fail",
@@ -109,8 +108,7 @@ class DiffCheckStep(StepPlugin):
         if changes:
             meta["changed_keys"] = changes
         return StepResult(
-            ok=True,
-            passed=passed,
+            ok=passed,
             actual=actual_text,
             error=err,
             metrics={
@@ -141,15 +139,14 @@ class AllEqualStep(StepPlugin):
     def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
         vals = list(params.get("values") or [])
         if len(vals) < 2:
-            return StepResult(ok=False, passed=False, actual=str(vals), error="至少需要 2 个值才能做一致性对比")
+            return StepResult(ok=False, actual=str(vals), error="至少需要 2 个值才能做一致性对比")
         norm = [str(v) for v in vals]
         if bool(params.get("require_non_empty", True)) and any(v == "" for v in norm):
-            return StepResult(ok=True, passed=False, actual=str(norm), error="存在空值，无法确认多路一致性")
+            return StepResult(ok=False, actual=str(norm), error="存在空值，无法确认多路一致性")
         uniq = list(dict.fromkeys(norm))
         passed = len(uniq) == 1
         return StepResult(
-            ok=True,
-            passed=passed,
+            ok=passed,
             actual=f"{len(norm)} 路一致: {uniq[0][:80]}" if passed else f"存在 {len(uniq)} 种不同值: {uniq[:3]}",
             error="" if passed else f"多值不一致（共 {len(uniq)} 种）",
             metrics={"value_count": len(norm), "unique_count": len(uniq)},
@@ -180,7 +177,7 @@ class AggregateStep(StepPlugin):
         name = str(params.get("name") or "").strip()
         raw = ctx.vars.get(name)
         if not isinstance(raw, list) or not raw:
-            return StepResult(ok=True, passed=False, actual="0 samples", error=f"列表变量 {name!r} 为空")
+            return StepResult(ok=False, actual="0 samples", error=f"列表变量 {name!r} 为空")
         errs: list[str] = []
         metrics: dict[str, float | int | str | bool] = {"count": len(raw)}
         if params.get("min_count") not in (None, "") and len(raw) < int(params["min_count"]):
@@ -210,8 +207,7 @@ class AggregateStep(StepPlugin):
                 errs.append(f"MAX={mx} > 阈值 {params['max_value']}")
             actual = f"n={len(nums)} avg={avg} p50={p50} p95={p95} max={mx}"
         return StepResult(
-            ok=True,
-            passed=not errs,
+            ok=not errs,
             actual=actual,
             error="; ".join(errs),
             output_var=metrics,
@@ -240,7 +236,7 @@ class CompareLedgersStep(StepPlugin):
     def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
         ledgers = params.get("ledgers") or {}
         if not isinstance(ledgers, dict) or not ledgers:
-            return StepResult(ok=False, passed=False, error="ledgers 必须为非空字典")
+            return StepResult(ok=False, error="ledgers 必须为非空字典")
         sub_steps: list[dict[str, Any]] = []
         errs: list[str] = []
         for k, spec in ledgers.items():
@@ -254,14 +250,13 @@ class CompareLedgersStep(StepPlugin):
             sub_steps.append({
                 "id": str(k),
                 "label": f"对账：{k}",
-                "passed": ok,
+                "ok": ok,
                 "actual": act,
                 "expected": exp,
             })
-        ok_cnt = sum(1 for s in sub_steps if s["passed"])
+        ok_cnt = sum(1 for s in sub_steps if s["ok"])
         return StepResult(
-            ok=True,
-            passed=not errs,
+            ok=not errs,
             actual=f"对账一致 {ok_cnt}/{len(sub_steps)}",
             error="; ".join(errs),
             metrics={"ledgers_total": len(sub_steps), "ledgers_matched": ok_cnt},

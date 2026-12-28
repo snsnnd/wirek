@@ -103,7 +103,6 @@ class SubprocessStepPlugin(StepPlugin):
         ok_flag = bool(data.get("ok", True))
         return StepResult(
             ok=ok_flag,
-            passed=data.get("passed", ok_flag),
             actual=actual,
             output_var=output_var,
             error=str(data.get("error") or ""),

@@ -37,8 +37,7 @@ class ManualCheckStep(StepPlugin):
         if auto_result in ("pass", "fail"):
             passed = auto_result == "pass"
             return StepResult(
-                ok=True,
-                passed=passed,
+                ok=passed,
                 actual=f"auto:{auto_result}",
                 error="" if passed else f"人工检查预设未通过: {prompt}",
                 next_port="pass" if passed else "fail",
@@ -47,8 +46,7 @@ class ManualCheckStep(StepPlugin):
 
         if not sys.stdin.isatty():
             return StepResult(
-                ok=True,
-                passed=False,
+                ok=False,
                 actual="non-interactive",
                 error=f"需要人工确认但当前为非交互环境: {prompt}",
                 next_port="fail",
@@ -58,8 +56,7 @@ class ManualCheckStep(StepPlugin):
         ans = input(f"[人工确认] {prompt} (y/n): ").strip().lower()
         passed = ans in ("y", "yes", "ok", "1", "pass")
         return StepResult(
-            ok=True,
-            passed=passed,
+            ok=passed,
             actual=ans,
             error="" if passed else "人工判定未通过",
             next_port="pass" if passed else "fail",

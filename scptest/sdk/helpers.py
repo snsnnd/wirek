@@ -66,7 +66,6 @@ def ok(
     out_val = actual if output_var is None else output_var
     return StepResult(
         ok=True,
-        passed=True,
         actual=actual,
         output_var=out_val,
         next_port=str(next_port or "out"),
@@ -95,7 +94,6 @@ def err(
         merged_meta["charts"] = list(charts)
     return StepResult(
         ok=False,
-        passed=False,
         actual=actual,
         error=str(message or "步骤执行失败"),
         next_port=str(next_port or "fail"),

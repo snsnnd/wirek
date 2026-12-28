@@ -87,18 +87,9 @@ def _is_template(val: Any) -> bool:
 
 
 def normalize_graph(plan: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
-    """统一将线性 steps 转换为 nodes + edges（容错缺失 action/id，由 validate_plan 报错）。
-
-    兼容旧流程中的默认端口写法 port: always -> out，使图结构与画布 out 端口一致。
-    """
+    """统一将线性 steps 转换为 nodes + edges（容错缺失 action/id，由 validate_plan 报错）。"""
     if plan.get("nodes"):
-        nodes = list(plan["nodes"])
-        edges: list[dict[str, str]] = []
-        for e in plan.get("edges") or []:
-            if isinstance(e, dict) and str(e.get("port") or "out") == "always":
-                e = {**e, "port": "out"}
-            edges.append(e)
-        return nodes, edges
+        return list(plan["nodes"]), list(plan.get("edges") or [])
     steps = plan.get("steps") or []
     nodes: list[dict[str, Any]] = []
     edges: list[dict[str, str]] = []
@@ -257,7 +248,6 @@ def _exec_with_timeout(
         return (
             StepResult(
                 ok=False,
-                passed=False,
                 error=f"步骤执行超时 (>{timeout_s}s)",
                 meta={"timed_out": True},
             ),
@@ -562,7 +552,7 @@ class GenericEngine:
                 err_msg = "; ".join(preflight["errors"])
                 extra["error"] = err_msg
                 extra["aborted"] = True
-                rec = StepResult(ok=False, passed=False, error=f"计划预检失败: {err_msg}").to_record(
+                rec = StepResult(ok=False, error=f"计划预检失败: {err_msg}").to_record(
                     1, "__preflight__", "kernel.preflight", "计划预检", {}, branch="preflight"
                 )
                 records.append(rec)
@@ -682,7 +672,7 @@ class GenericEngine:
             err_msg = f"{type(exc).__name__}: {exc}"
             extra["error"] = err_msg
             extra["aborted"] = True
-            rec = StepResult(ok=False, passed=False, error=err_msg).to_record(
+            rec = StepResult(ok=False, error=err_msg).to_record(
                 len(records) + 1, "__kernel__", "kernel.error", "内核异常", {}, branch="kernel"
             )
             records.append(rec)
@@ -702,18 +692,14 @@ class GenericEngine:
             st = node_status.setdefault(nid, {
                 "count": 0,
                 "ok_count": 0, "error_count": 0, "ok": True,
-                "passed_count": 0, "failed_count": 0, "passed": True,
                 "last_actual": "", "total_ms": 0.0,
             })
             st["count"] += 1
             if record_ok(rec):
                 st["ok_count"] += 1
-                st["passed_count"] += 1
             else:
                 st["error_count"] += 1
-                st["failed_count"] += 1
                 st["ok"] = False
-                st["passed"] = False
             st["last_actual"] = str(rec.get("actual", ""))[:160]
             st["total_ms"] = round(st["total_ms"] + float(rec.get("duration_ms", 0.0)), 2)
 
@@ -723,43 +709,30 @@ class GenericEngine:
         total = len(records)
         if extra["error"]:
             exec_status = "error"
-            status = "error"
         elif extra["cancelled"]:
             exec_status = "cancelled"
-            status = "cancelled"
         elif extra["truncated"]:
             exec_status = "truncated"
-            status = "truncated"
         elif extra["aborted"]:
             exec_status = "aborted"
-            status = "aborted"
         elif error_count > 0:
             exec_status = "error"
-            status = "failed"
         elif total == 0:
             exec_status = "empty"
-            status = "empty"
         else:
             exec_status = "completed"
-            status = "passed"
 
         overall_ok = (exec_status == "completed")
         summary: dict[str, Any] = {
-            # 中性执行语义字段（底座规范）
             "exec_status": exec_status,
             "ok": overall_ok,
             "total": total,
             "ok_count": ok_count,
             "error_count": error_count,
             "skipped": skipped,
+            "pass_rate": round(ok_count / total * 100, 1) if total else 0.0,
             "duration_ms": round((time.perf_counter() - t_all) * 1000, 2),
             "config_changed_count": len(diff),
-            # 测试域兼容字段（待 testing 插件独立接管后逐步淘汰）
-            "status": status,
-            "passed": ok_count,
-            "failed": error_count,
-            "pass_rate": round(ok_count / total * 100, 1) if total else 0.0,
-            "overall_passed": overall_ok,
         }
         if extra["cancelled"]:
             summary["cancelled"] = True
@@ -1221,7 +1194,7 @@ class GenericEngine:
                 else:
                     hit_depth = False
             if hit_depth:
-                _emit_rec(v_ctx, nid, "kernel.guard", "深度保护", {}, StepResult(ok=False, passed=False, error=err), cur_branch)
+                _emit_rec(v_ctx, nid, "kernel.guard", "深度保护", {}, StepResult(ok=False, error=err), cur_branch)
                 return
             if _is_cancelled():
                 with state_lock:
@@ -1292,7 +1265,7 @@ class GenericEngine:
                     action,
                     label,
                     raw_params,
-                    StepResult(ok=True, passed=True, actual=f"skipped ({skip_reason})", meta={"skipped": True, "reason": skip_reason}),
+                    StepResult(ok=True, actual=f"skipped ({skip_reason})", meta={"skipped": True, "reason": skip_reason}),
                     cur_branch,
                 )
                 edge_map = out_edges.get(nid, {})
@@ -1310,7 +1283,7 @@ class GenericEngine:
             try:
                 params = v_ctx.interpolate(raw_params)
             except Exception as exc:
-                res = StepResult(ok=False, passed=False, error=f"参数插值失败: {exc}")
+                res = StepResult(ok=False, error=f"参数插值失败: {exc}")
                 v_ctx.last_ok = False
                 _emit_rec(v_ctx, nid, action, label, raw_params, res, cur_branch)
                 if str(node.get("on_error") or default_on_error) == "stop":
@@ -1331,7 +1304,7 @@ class GenericEngine:
                 try:
                     raw_cnt = int(params.get("count", 1))
                 except (TypeError, ValueError):
-                    res = StepResult(ok=False, passed=False, error=f"循环次数非法: {params.get('count')!r}")
+                    res = StepResult(ok=False, error=f"循环次数非法: {params.get('count')!r}")
                     v_ctx.last_ok = False
                     _emit_rec(v_ctx, nid, action, label, params, res, cur_branch)
                     if on_error == "stop":
@@ -1350,7 +1323,6 @@ class GenericEngine:
                 var_name = str(params.get("var") or "i")
                 loop_res = StepResult(
                     ok=not capped,
-                    passed=not capped,
                     actual=f"{count} 次",
                     error=f"循环次数 {raw_cnt} 超过上限 {loop_cap}，已截断" if capped else "",
                 )
@@ -1395,7 +1367,7 @@ class GenericEngine:
                     except Exception:
                         items_list = None
                 if items_list is None:
-                    res = StepResult(ok=False, passed=False, error=f"for_each 的 items 必须为列表或 JSON 数组，实际: {type(raw_items).__name__}")
+                    res = StepResult(ok=False, error=f"for_each 的 items 必须为列表或 JSON 数组，实际: {type(raw_items).__name__}")
                     v_ctx.last_ok = False
                     _emit_rec(v_ctx, nid, action, label, params, res, cur_branch)
                     if on_error == "stop":
@@ -1415,7 +1387,6 @@ class GenericEngine:
                 idx_var = str(params.get("index_var") or "index")
                 fe_res = StepResult(
                     ok=not capped,
-                    passed=not capped,
                     actual=f"{len(run_items)}/{len(items_list)} 项",
                     error=f"集合长度 {len(items_list)} 超过上限 {max_items}，已截断" if capped else "",
                 )
@@ -1457,7 +1428,7 @@ class GenericEngine:
                     max_iters = max(1, min(int(params.get("max_iters", 50)), w_cap))
                     interval_ms = max(0, int(params.get("interval_ms", 0)))
                 except (TypeError, ValueError) as exc:
-                    res = StepResult(ok=False, passed=False, error=f"while 参数非法: {exc}")
+                    res = StepResult(ok=False, error=f"while 参数非法: {exc}")
                     v_ctx.last_ok = False
                     _emit_rec(v_ctx, nid, action, label, params, res, cur_branch)
                     if on_error == "stop":
@@ -1475,7 +1446,7 @@ class GenericEngine:
                     action,
                     label,
                     params,
-                    StepResult(ok=True, passed=True, actual=f"condition: {cond_expr} (max={max_iters})"),
+                    StepResult(ok=True, actual=f"condition: {cond_expr} (max={max_iters})"),
                     cur_branch,
                 )
 
@@ -1530,7 +1501,7 @@ class GenericEngine:
                         action,
                         f"{label} (异常退出)",
                         params,
-                        StepResult(ok=False, passed=False, actual=f"{iters} 轮", error=err_w),
+                        StepResult(ok=False, actual=f"{iters} 轮", error=err_w),
                         cur_branch,
                     )
                     if on_error == "stop":
@@ -1552,7 +1523,7 @@ class GenericEngine:
                 label = str(node.get("label") or f"调用子流程 {fid}")
                 v_ctx.emit_step_start(nid, action, label, cur_branch)
                 if call_depth >= DEFAULT_MAX_CALL_DEPTH:
-                    res = StepResult(ok=False, passed=False, error=f"子流程递归深度超过上限 ({DEFAULT_MAX_CALL_DEPTH})")
+                    res = StepResult(ok=False, error=f"子流程递归深度超过上限 ({DEFAULT_MAX_CALL_DEPTH})")
                 else:
                     sub_plan = (subflows or {}).get(fid)
                     load_err = ""
@@ -1562,9 +1533,9 @@ class GenericEngine:
                         except Exception as exc:
                             load_err = f"加载子流程失败 ({fid}): {exc}"
                     if load_err:
-                        res = StepResult(ok=False, passed=False, error=load_err)
+                        res = StepResult(ok=False, error=load_err)
                     elif sub_plan is None:
-                        res = StepResult(ok=False, passed=False, error=f"未找到子流程: {fid}")
+                        res = StepResult(ok=False, error=f"未找到子流程: {fid}")
                     else:
                         sub_branch = f"{cur_branch}/{fid}" if cur_branch else f"sub:{fid}"
                         with state_lock:
@@ -1616,9 +1587,8 @@ class GenericEngine:
                                 state["parallel_conflicts"].extend(sub_conflicts)
                         ok_sub = all(record_ok(r) for r in sub_recs) and not sub_stop and not sub_trunc and not sub_cancel
                         res = StepResult(
-                            ok=True,
-                            passed=ok_sub,
-                            actual=f"{sum(1 for r in sub_recs if r['passed'])}/{len(sub_recs)} passed",
+                            ok=ok_sub,
+                            actual=f"{sum(1 for r in sub_recs if r['ok'])}/{len(sub_recs)} ok",
                             next_port="pass" if ok_sub else "fail",
                         )
                 v_ctx.last_ok = res.is_ok
@@ -1641,7 +1611,7 @@ class GenericEngine:
 
             # ---- 普通插件步骤 ----
             t0 = time.perf_counter()
-            res = StepResult(ok=False, passed=False, error="未执行")
+            res = StepResult(ok=False, error="未执行")
             attempts = 0
             retry_delays_ms: list[int] = []
             explicit_ports = False
@@ -1667,7 +1637,7 @@ class GenericEngine:
                 v_ctx.emit_step_start(nid, action, label, cur_branch)
                 val_err = validate_params(plugin.params_schema, params)
                 if val_err:
-                    res = StepResult(ok=False, passed=False, error=val_err)
+                    res = StepResult(ok=False, error=val_err)
                 else:
                     res_key = ""
                     req_name = str(params.get("resource") or "").strip()
@@ -1741,7 +1711,7 @@ class GenericEngine:
                                 if ignore_cancel:
                                     time.sleep(delay_ms_int / 1000.0)
             except Exception as exc:
-                res = StepResult(ok=False, passed=False, error=str(exc))
+                res = StepResult(ok=False, error=str(exc))
 
             if res.duration_ms <= 0:
                 res.duration_ms = (time.perf_counter() - t0) * 1000.0
@@ -1767,11 +1737,10 @@ class GenericEngine:
                         continue
                     s_id = str(sub.get("id") or f"c{s_idx}")
                     s_label = str(sub.get("label") or sub.get("name") or s_id)
-                    s_passed = bool(sub.get("ok", True)) and bool(sub.get("passed", True)) if ("ok" in sub or "passed" in sub) else False
-                    s_ok = bool(sub.get("ok", True))
+                    s_ok = bool(sub.get("ok", False))
                     s_actual = sub.get("actual", "")
                     s_err = str(sub.get("error") or "")
-                    if not s_passed and not s_err and sub.get("expected") not in (None, ""):
+                    if not s_ok and not s_err and sub.get("expected") not in (None, ""):
                         s_err = f"期望 {sub.get('expected')!r}，实际 {s_actual!r}"
                     s_dur = 0.0
                     try:
@@ -1780,7 +1749,6 @@ class GenericEngine:
                         pass
                     s_res = StepResult(
                         ok=s_ok,
-                        passed=s_passed,
                         actual=s_actual,
                         error=s_err,
                         duration_ms=s_dur,

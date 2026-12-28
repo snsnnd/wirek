@@ -415,7 +415,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
           };
         });
         const rfEdges: Edge[] = (doc.edges || []).map((e, i) => {
-          const port = !e.port || e.port === "always" ? "out" : e.port;
+          const port = e.port || "out";
           const lbl = curPortLabels[port] ? curPortLabels[port] : undefined;
           return {
             id: `e_${e.from}_${e.to}_${port}_${i}`,
@@ -772,7 +772,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     edges: edges.map((e) => ({
       from: e.source,
       to: e.target,
-      port: !e.sourceHandle || e.sourceHandle === "always" ? "out" : e.sourceHandle,
+      port: e.sourceHandle || "out",
     })),
   });
 
@@ -817,7 +817,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       steps.forEach((st) => {
         const sid = st.node_id || st.id;
         if (sid) {
-          stepStatus.set(sid, (st.ok ?? st.passed ?? true) ? "ok" : "error");
+          stepStatus.set(sid, (st.ok ?? true) ? "ok" : "error");
           outputsByNode[sid] = st;
         }
       });
@@ -834,9 +834,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       );
 
       const summary = result.summary || {};
-      const isOk = Boolean(
-        summary.ok ?? result.ok ?? result.overall_passed ?? job?.status === "completed"
-      );
+      const isOk = Boolean(summary.ok ?? result.ok ?? job?.status === "completed");
       showToast(isOk ? "运行完成（双击节点查看输出）" : "运行失败（双击节点查看报错）");
       onRunOutput({
         flow_id: flowId,
@@ -1699,17 +1697,17 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                       <div className="flex items-center gap-1.5">
                         <span
                           className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                            (inspectedStepOutput.ok ?? inspectedStepOutput.passed ?? true)
+                            (inspectedStepOutput.ok ?? true)
                               ? "bg-emerald-50 text-emerald-700"
                               : "bg-rose-50 text-rose-700"
                           }`}
                         >
-                          {(inspectedStepOutput.ok ?? inspectedStepOutput.passed ?? true) ? (
+                          {(inspectedStepOutput.ok ?? true) ? (
                             <CheckCircle2 className="w-3 h-3" />
                           ) : (
                             <XCircle className="w-3 h-3" />
                           )}
-                          {(inspectedStepOutput.ok ?? inspectedStepOutput.passed ?? true)
+                          {(inspectedStepOutput.ok ?? true)
                             ? "完成"
                             : "失败"}
                         </span>
@@ -1823,7 +1821,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                 {pinnedNodeIds.map((nid) => {
                   const nodeObj = nodes.find((n) => n.id === nid);
                   const stepOut = nodeOutputs[nid];
-                  const isOk = stepOut ? (stepOut.ok ?? stepOut.passed ?? true) : null;
+                  const isOk = stepOut ? (stepOut.ok ?? true) : null;
                   return (
                     <div
                       key={nid}

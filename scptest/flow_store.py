@@ -249,7 +249,7 @@ def list_flows(q: str = "", project_id: str = "hub", root_dir: Path | None = Non
         edges = d.get("edges") or []
         node_count = len(nodes) if nodes else len(steps)
         edge_count = len(edges) if nodes else max(0, len(steps) - 1)
-        has_branch = any(e.get("port") not in ("", "out", "always", None) for e in edges)
+        has_branch = any(e.get("port") not in ("", "out", None) for e in edges)
         is_destructive = any(str(t).lower() in ("destructive", "danger") for t in tags) or category == "破坏性隔离"
         out.append({
             "id": fid,
@@ -288,15 +288,11 @@ def load_flow(fid: str, project_id: str = "hub", root_dir: Path | None = None) -
     d.setdefault("mode", "once")
     d.setdefault("resources", {})
     was_linear = not d.get("nodes") and bool(d.get("steps"))
-    had_legacy_port = any(
-        isinstance(e, dict) and str(e.get("port") or "out") == "always"
-        for e in (d.get("edges") or [])
-    )
     nodes, edges = normalize_graph(d)
     d["nodes"] = nodes
     d["edges"] = edges
     d.pop("steps", None)
-    if was_linear or had_legacy_port:
+    if was_linear:
         d["_linear"] = True
     return d
 

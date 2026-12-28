@@ -165,8 +165,8 @@ class HtmlReportListener(ResultListener):
     ) -> dict[str, Any] | None:
         if not self._run_dir:
             return None
-        ok = bool(summary.get("overall_passed"))
-        status_label = str(summary.get("status") or ("passed" if ok else "failed")).upper()
+        ok = bool(summary.get("ok"))
+        status_label = str(summary.get("exec_status") or ("completed" if ok else "error")).upper()
         badge = "pass" if ok else "fail"
 
         def _extract_expected(s: dict[str, Any]) -> str:
@@ -263,7 +263,7 @@ class HtmlReportListener(ResultListener):
                 f"<td>{role_html}</td>"
                 f"<td class='mono'>{html.escape(exp_text[:100])}</td>"
                 f"<td class='mono'>{html.escape(str(s.get('actual', ''))[:160])}</td>"
-                f"<td><span class='{'pass' if s['passed'] else 'fail'}'>{'PASS' if s['passed'] else 'FAIL'}</span></td>"
+                f"<td><span class='{'pass' if s['ok'] else 'fail'}'>{'PASS' if s['ok'] else 'FAIL'}</span></td>"
                 f"<td class='mono'>{s['duration_ms']}ms</td>"
                 f"<td style='color:#b91c1c'>{html.escape(s.get('error', ''))}</td></tr>"
             )
@@ -323,7 +323,7 @@ th{{color:#64748b;font-weight:500;font-size:11.5px}}.mono{{font-family:Consolas,
 .chart-svg{{width:100%;height:auto;display:block}}.chart-summary{{margin-top:6px;font-size:11px;color:#475569;background:#f8fafc;padding:5px 8px;border-radius:4px}}
 </style></head><body><div class="wrap">
 <div class="card"><h1 style="margin:0 0 6px;font-size:18px">{html.escape(str(self._manifest.get('plan_name', run_id)))} <span class="{badge}">{html.escape(status_label)}</span></h1>
-<div class="muted">模式：{html.escape(str(self._manifest.get('mode', 'once')))} · 通过 {summary.get('passed', 0)}/{summary.get('total', 0)} ({summary.get('pass_rate', 0)}%) · {ctrl_note} · 耗时 {summary.get('duration_ms', 0)}ms · 项目 {html.escape(str(self._manifest.get('project_id', 'default')))}</div></div>
+<div class="muted">模式：{html.escape(str(self._manifest.get('mode', 'once')))} · 通过 {summary.get('ok_count', 0)}/{summary.get('total', 0)} ({summary.get('pass_rate', 0)}%) · {ctrl_note} · 耗时 {summary.get('duration_ms', 0)}ms · 项目 {html.escape(str(self._manifest.get('project_id', 'default')))}</div></div>
 {td_banner}
 {charts_block}
 <div class="card"><h3 style="margin:0 0 8px;font-size:14px">步骤与子用例明细</h3><table><thead><tr><th>#</th><th>步骤 / 子用例</th><th>对照</th><th>期望</th><th>实际输出</th><th>结果</th><th>耗时</th><th>错误</th></tr></thead><tbody>{step_rows}</tbody></table></div>

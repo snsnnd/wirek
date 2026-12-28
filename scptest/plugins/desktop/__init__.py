@@ -780,7 +780,6 @@ class DesktopListWindowsStep(StepPlugin):
         wins = list_visible_windows(str(params.get("filter") or ""))
         return StepResult(
             ok=True,
-            passed=True,
             actual=f"{len(wins)} 个窗口",
             duration_ms=(time.perf_counter() - t0) * 1000,
             output_var=wins,
@@ -811,7 +810,7 @@ class DesktopLaunchAppStep(StepPlugin):
         t0 = time.perf_counter()
         exe = Path(str(params["exe_path"]))
         if not exe.is_file():
-            return StepResult(ok=False, passed=False, error=f"程序不存在: {exe}")
+            return StepResult(ok=False, error=f"程序不存在: {exe}")
         wait_title = str(params.get("wait_title") or "")
         if wait_title and bool(params.get("reuse_if_running", True)):
             existing = find_window(wait_title)
@@ -819,7 +818,6 @@ class DesktopLaunchAppStep(StepPlugin):
                 focus_window_by_hwnd(int(existing["hwnd"]))
                 return StepResult(
                     ok=True,
-                    passed=True,
                     actual=f"复用已运行窗口 · {existing['title']}",
                     duration_ms=(time.perf_counter() - t0) * 1000,
                     output_var=int(existing["hwnd"]),
@@ -836,10 +834,9 @@ class DesktopLaunchAppStep(StepPlugin):
                     break
                 time.sleep(0.3)
             if not win:
-                return StepResult(ok=False, passed=False, error=f"等待窗口 {wait_title!r} 超时", duration_ms=(time.perf_counter() - t0) * 1000)
+                return StepResult(ok=False, error=f"等待窗口 {wait_title!r} 超时", duration_ms=(time.perf_counter() - t0) * 1000)
         return StepResult(
             ok=True,
-            passed=True,
             actual=f"PID={proc.pid}" + (f" · {win['title']}" if win else ""),
             duration_ms=(time.perf_counter() - t0) * 1000,
             output_var={"pid": proc.pid, "window": win},
@@ -872,9 +869,9 @@ class DesktopFocusWindowStep(StepPlugin):
                 break
             time.sleep(0.25)
         if not win:
-            return StepResult(ok=False, passed=False, error=f"未找到窗口: {title!r}", duration_ms=(time.perf_counter() - t0) * 1000)
+            return StepResult(ok=False, error=f"未找到窗口: {title!r}", duration_ms=(time.perf_counter() - t0) * 1000)
         focus_window_by_hwnd(int(win["hwnd"]))
-        return StepResult(ok=True, passed=True, actual=win["title"], duration_ms=(time.perf_counter() - t0) * 1000, output_var=win)
+        return StepResult(ok=True, actual=win["title"], duration_ms=(time.perf_counter() - t0) * 1000, output_var=win)
 
 
 class DesktopClickStep(StepPlugin):
@@ -905,7 +902,7 @@ class DesktopClickStep(StepPlugin):
             res_obj = ctx.resources.get(str(params.get("resource") or "default"))
             has_title = bool(wt_q) or (isinstance(res_obj, DesktopResource) and bool(res_obj.window_title or res_obj.active_hwnd))
             if has_title:
-                return StepResult(ok=False, passed=False, error=f"未找到相对窗口: {wt_q or res_obj.window_title!r}")
+                return StepResult(ok=False, error=f"未找到相对窗口: {wt_q or res_obj.window_title!r}")
         if win is not None:
             hwnd = int(win["hwnd"])
             focus_window_by_hwnd(hwnd)
@@ -933,7 +930,6 @@ class DesktopClickStep(StepPlugin):
             _send_mouse_button(_MOUSEEVENTF_LEFTDOWN, _MOUSEEVENTF_LEFTUP)
         return StepResult(
             ok=True,
-            passed=True,
             actual=f"{btn}@({tx},{ty})",
             duration_ms=(time.perf_counter() - t0) * 1000,
             meta={"x": tx, "y": ty, "button": btn, "window": win},
@@ -972,7 +968,6 @@ class DesktopTypeTextStep(StepPlugin):
             _send_vk(_VK_MAP["enter"], True)
         return StepResult(
             ok=True,
-            passed=True,
             actual=f"{len(text)} 字符",
             duration_ms=(time.perf_counter() - t0) * 1000,
             meta={"text_length": len(text), "utf16_units": len(units)},
@@ -1004,13 +999,13 @@ class DesktopHotkeyStep(StepPlugin):
             elif len(p) == 1 and p.isalnum():
                 vks.append(ord(p.upper()))
             else:
-                return StepResult(ok=False, passed=False, error=f"不支持的按键: {p!r}")
+                return StepResult(ok=False, error=f"不支持的按键: {p!r}")
         for vk in vks:
             _send_vk(vk, False)
         time.sleep(0.05)
         for vk in reversed(vks):
             _send_vk(vk, True)
-        return StepResult(ok=True, passed=True, actual=str(params["keys"]), duration_ms=(time.perf_counter() - t0) * 1000)
+        return StepResult(ok=True, actual=str(params["keys"]), duration_ms=(time.perf_counter() - t0) * 1000)
 
 
 class DesktopScreenshotStep(StepPlugin):
@@ -1035,7 +1030,7 @@ class DesktopScreenshotStep(StepPlugin):
         win = _target_window(ctx, params)
         wt_q = str(params.get("window_title") or "")
         if win is None and wt_q:
-            return StepResult(ok=False, passed=False, error=f"未找到窗口: {wt_q!r}")
+            return StepResult(ok=False, error=f"未找到窗口: {wt_q!r}")
         x = y = w = h = 0
         hwnd = 0
         focused = False
@@ -1062,7 +1057,6 @@ class DesktopScreenshotStep(StepPlugin):
         att = Attachment(name=out_name, content_type="image/png", content=data)
         return StepResult(
             ok=True,
-            passed=True,
             actual=f"{cw}x{ch} ({len(data)} B PNG)",
             duration_ms=(time.perf_counter() - t0) * 1000,
             attachments=[att],
@@ -1139,7 +1133,6 @@ class DesktopSnapshotRegionStep(StepPlugin):
         ctx.snapshots[name] = {"width": cw, "height": ch, "rgb": rgb, "rect": (rx, ry, cw, ch)}
         return StepResult(
             ok=True,
-            passed=True,
             actual=f"saved {name}: {cw}x{ch} @ ({rx},{ry})",
             duration_ms=(time.perf_counter() - t0) * 1000,
             meta={"rect": [rx, ry, cw, ch], "size": [cw, ch]},
@@ -1178,7 +1171,7 @@ class DesktopAssertRegionChangedStep(StepPlugin):
         name = str(params.get("name") or "region_base")
         base = ctx.snapshots.get(name)
         if not isinstance(base, dict) or "rgb" not in base:
-            return StepResult(ok=False, passed=False, error=f"未找到区域快照: {name!r}")
+            return StepResult(ok=False, error=f"未找到区域快照: {name!r}")
         if params.get("width", 0) in (0, None) and params.get("height", 0) in (0, None) and base.get("rect"):
             rx, ry, rw, rh = base["rect"]
         else:
@@ -1189,7 +1182,6 @@ class DesktopAssertRegionChangedStep(StepPlugin):
         if base_w and base_h and (cw, ch) != (base_w, base_h):
             return StepResult(
                 ok=False,
-                passed=False,
                 actual=f"size changed {base_w}x{base_h}->{cw}x{ch}",
                 error=f"区域尺寸变化 ({base_w}x{base_h} -> {cw}x{ch})，无法进行像素对比",
                 duration_ms=(time.perf_counter() - t0) * 1000,
@@ -1217,8 +1209,7 @@ class DesktopAssertRegionChangedStep(StepPlugin):
                 atts.append(Attachment(name=f"roi_diff_{name}.png", content_type="image/png", content=ann))
         bbox_text = f" bbox={list(changed_bbox)}" if changed_bbox else ""
         return StepResult(
-            ok=True,
-            passed=passed,
+            ok=passed,
             actual=f"diff={diff*100:.2f}% ({cw}x{ch}){bbox_text}",
             error=err,
             duration_ms=(time.perf_counter() - t0) * 1000,
@@ -1284,8 +1275,7 @@ class DesktopAssertRegionColorStep(StepPlugin):
             if ann:
                 atts.append(Attachment(name=f"roi_color_{str(color).replace('#', '')}.png", content_type="image/png", content=ann))
         return StepResult(
-            ok=True,
-            passed=passed,
+            ok=passed,
             actual=f"{color}={ratio*100:.2f}% ({cw}x{ch})",
             error="; ".join(errs),
             duration_ms=(time.perf_counter() - t0) * 1000,
@@ -1339,7 +1329,7 @@ class DesktopWaitRegionStableStep(StepPlugin):
             if remaining <= 0:
                 break
             if ctx.cancel_token.wait(min(interval_s, remaining)):
-                return StepResult(ok=False, passed=False, error="等待画面稳定被取消", duration_ms=(time.perf_counter() - t0) * 1000)
+                return StepResult(ok=False, error="等待画面稳定被取消", duration_ms=(time.perf_counter() - t0) * 1000)
             polls += 1
             cur_w, cur_h, cur = capture_region_rgb(rx, ry, rw, rh)
             if (cur_w, cur_h) != (cw, ch):
@@ -1356,7 +1346,6 @@ class DesktopWaitRegionStableStep(StepPlugin):
                 if stable_streak >= stable_need:
                     return StepResult(
                         ok=True,
-                        passed=True,
                         actual=f"stable diff={last_diff*100:.2f}% ({polls} polls)",
                         duration_ms=(time.perf_counter() - t0) * 1000,
                         metrics={"diff_ratio": round(last_diff, 6), "polls": polls},
@@ -1365,8 +1354,7 @@ class DesktopWaitRegionStableStep(StepPlugin):
             else:
                 stable_streak = 0
         return StepResult(
-            ok=True,
-            passed=False,
+            ok=False,
             actual=f"unstable diff={last_diff*100:.2f}% ({polls} polls)",
             error=f"等待区域稳定超时: 最后变化 {last_diff*100:.2f}% > {max_d*100:.2f}%",
             duration_ms=(time.perf_counter() - t0) * 1000,
@@ -1421,11 +1409,10 @@ class DesktopLockInputStep(StepPlugin):
         )
         dt = (time.perf_counter() - t0) * 1000.0
         if not res.get("ok"):
-            return StepResult(ok=False, passed=False, error=str(res.get("error", "锁定输入失败")), duration_ms=dt, meta=res)
+            return StepResult(ok=False, error=str(res.get("error", "锁定输入失败")), duration_ms=dt, meta=res)
         if res.get("already_locked"):
             return StepResult(
                 ok=True,
-                passed=True,
                 actual="输入已处于锁定状态（幂等）",
                 duration_ms=dt,
                 meta={**res, "already_locked": True},
@@ -1434,7 +1421,6 @@ class DesktopLockInputStep(StepPlugin):
         limit_txt = f"最长 {max_s:g}s" if max_s > 0 else "不限时"
         return StepResult(
             ok=True,
-            passed=True,
             actual=f"输入已锁定：键盘+鼠标（物理 ESC 解锁，{limit_txt}）",
             duration_ms=dt,
             meta={**res, "locked": True},
@@ -1454,11 +1440,10 @@ class DesktopUnlockInputStep(StepPlugin):
         res = InputLockManager.get().unlock(reason="explicit")
         dt = (time.perf_counter() - t0) * 1000.0
         if not res.get("ok"):
-            return StepResult(ok=False, passed=False, error=str(res.get("error", "解锁失败")), duration_ms=dt, meta=res)
+            return StepResult(ok=False, error=str(res.get("error", "解锁失败")), duration_ms=dt, meta=res)
         if res.get("already_unlocked"):
             return StepResult(
                 ok=True,
-                passed=True,
                 actual="输入当前未锁定",
                 duration_ms=dt,
                 meta={**res, "already_unlocked": True},
@@ -1468,7 +1453,6 @@ class DesktopUnlockInputStep(StepPlugin):
         reason = res.get("reason", "explicit")
         return StepResult(
             ok=True,
-            passed=True,
             actual=f"输入已解锁（原因: {reason}，拦截键盘 {kb_n} 次 / 鼠标 {ms_n} 次）",
             duration_ms=dt,
             meta={**res, "locked": False, "reason": reason},
@@ -1492,7 +1476,7 @@ class DesktopGetInputLockStatusStep(StepPlugin):
         else:
             last = st.get("last_unlock") or {}
             actual = f"未锁定" + (f" · 最近解锁原因: {last.get('reason')}" if last else "")
-        return StepResult(ok=True, passed=True, actual=actual, output_var=st.get("locked", False), meta=st)
+        return StepResult(ok=True, actual=actual, output_var=st.get("locked", False), meta=st)
 
 
 PACK_META = {

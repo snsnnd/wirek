@@ -149,7 +149,6 @@ class ShellExecStep(StepPlugin):
                     pass
                 return StepResult(
                     ok=False,
-                    passed=False,
                     error=f"命令执行超时 (>{timeout_s}s)，已终止整个进程树",
                     duration_ms=(time.perf_counter() - t0) * 1000.0,
                 )
@@ -192,18 +191,21 @@ class ShellExecStep(StepPlugin):
                         if not isinstance(cases, list):
                             cases = []
                         sub_steps = [c for c in cases if isinstance(c, dict)]
+                        for c in sub_steps:
+                            # 兼容旧外部脚本 result_file 的 passed 字段，内部子步骤统一使用 ok
+                            c["ok"] = bool(c.get("ok", c.get("passed", False)))
                         if require_cases and len(sub_steps) == 0:
                             passed = False
                             err_parts.append("结构化结果 cases[] 为空（防空跑误判）")
-                        failed_cases = [c for c in sub_steps if not bool(c.get("passed", False))]
+                        failed_cases = [c for c in sub_steps if not bool(c.get("ok", False))]
                         if failed_cases:
                             passed = False
                             names = ", ".join(str(c.get("id") or c.get("label") or "?") for c in failed_cases[:5])
                             err_parts.append(f"子用例失败 {len(failed_cases)}/{len(sub_steps)}: {names}")
-                        if payload.get("passed") is False:
+                        if payload.get("ok") is False or payload.get("passed") is False:
                             passed = False
                             if not failed_cases:
-                                err_parts.append(str(payload.get("error") or "脚本声明 passed=false"))
+                                err_parts.append(str(payload.get("error") or "脚本声明 ok=false"))
                         p_metrics = payload.get("metrics") or {}
                         if isinstance(p_metrics, dict):
                             for mk, mv in p_metrics.items():
@@ -221,15 +223,14 @@ class ShellExecStep(StepPlugin):
                             ok_cnt = len(sub_steps) - len(failed_cases)
                             actual_val = str(payload.get("summary") or f"子用例 {ok_cnt}/{len(sub_steps)} 通过")
                             meta["cases_total"] = len(sub_steps)
-                            meta["cases_passed"] = ok_cnt
+                            meta["cases_ok"] = ok_cnt
                             meta["cases_failed"] = len(failed_cases)
                     elif payload is not None:
                         passed = False
                         err_parts.append("结构化结果 JSON 顶层必须是对象")
 
             return StepResult(
-                ok=True,
-                passed=passed,
+                ok=passed,
                 actual=actual_val,
                 error="; ".join(err_parts),
                 duration_ms=dt,
@@ -241,7 +242,7 @@ class ShellExecStep(StepPlugin):
                 sub_steps=sub_steps,
             )
         except Exception as exc:
-            return StepResult(ok=False, passed=False, error=str(exc), duration_ms=(time.perf_counter() - t0) * 1000.0)
+            return StepResult(ok=False, error=str(exc), duration_ms=(time.perf_counter() - t0) * 1000.0)
         finally:
             if auto_tmp and result_path is not None:
                 try:
