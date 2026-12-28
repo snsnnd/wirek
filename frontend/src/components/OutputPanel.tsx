@@ -128,6 +128,9 @@ export const OutputPanel: React.FC<OutputPanelProps> = ({
             value={val}
             metrics={st.metrics}
             charts={st.meta?.charts}
+            attachments={st.attachments}
+            meta={st.meta}
+            savedFileUrls={st.saved_file_urls}
             error={st.error}
             branch={st.branch}
           />

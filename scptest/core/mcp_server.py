@@ -74,7 +74,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "write_flow",
-        "description": "创建或更新项目流程文件（flows/<flow_id>.yaml），支持嵌套目录；写入后 Web 工作台会实时热更新。",
+        "description": "创建或更新项目流程文件（flows/<flow_id>.yaml），支持嵌套目录；写入后 Web 工作台会实时热更新。编排前请先调用 list_plugins 优先使用现成积木（禁止用单个 logic.script / shell.exec 黑盒包办全流程），多节点必须显式传入 edges 连线。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -106,7 +106,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "read_script",
-        "description": "读取项目 scripts/<name>.py 的 Python 源码、语法状态与导出的 @action 积木列表。",
+        "description": "读取项目 scripts/<name>（支持 .py 及 .sh/.ps1/.js/.bat/.cmd）的源码、语法状态与导出的 @action 积木列表。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -118,7 +118,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "write_script",
-        "description": "创建或更新项目 scripts/<name>.py（自动进行 Python 语法校验并解析 @action 积木），写入后 Web 工作台会实时热更新。",
+        "description": "创建或更新项目 scripts/<name>（支持嵌套目录及 .py / .sh / .ps1 / .js / .bat / .cmd；.py 校验 AST 与 @action，多语言脚本校验头部注释 @action JSON 元数据并通过 stdin/stdout JSON 协议运行）。脚本仅用于封装现有节点无法完成的细粒度原子逻辑，避免编写端到端黑盒脚本。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -206,7 +206,51 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["run_id"],
         },
     },
+    {
+        "name": "list_skills",
+        "description": "列出核心仓库与已启用插件动态附带的全部 Agent Skills（name / description / source / pack_id）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string", "description": "可选项目 ID（用于过滤项目已启用插件附带的 Skills）", "default": ""},
+            },
+        },
+    },
+    {
+        "name": "read_skill",
+        "description": "读取指定名称的 Agent Skill 完整 Markdown 内容（支持核心 .agents/skills 与插件动态注册的 Skill）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Skill 名称"},
+                "project_id": {"type": "string", "description": "可选项目 ID", "default": ""},
+            },
+            "required": ["name"],
+        },
+    },
 ]
+
+
+
+def _audit_flow_anti_patterns(nodes: Any, edges: Any) -> list[str]:
+    """检测常见的黑盒脚本与缺连线反模式，返回给 Agent 的软警告提示。"""
+    warnings: list[str] = []
+    if not isinstance(nodes, list) or not nodes:
+        return warnings
+    edge_list = edges if isinstance(edges, list) else []
+
+    if len(nodes) >= 2 and len(edge_list) == 0:
+        warnings.append(
+            f"当前流程包含 {len(nodes)} 个节点但 edges 为空，画布上节点之间将没有连线；请补充 edges（默认 port='out'）。"
+        )
+
+    if len(nodes) == 1 and isinstance(nodes[0], dict):
+        act = str(nodes[0].get("action") or "")
+        if act in ("logic.script", "shell.exec", "shell.run"):
+            warnings.append(
+                f"当前流程仅包含单个 {act} 节点，属于黑盒执行模式；请先调用 list_plugins 检查是否可拆分为现有积木节点，并将多个职责单一的原子计算组织在同一 scripts/<module>.py 中通过多个 @action 导出。"
+            )
+    return warnings
 
 
 def _compact_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -247,6 +291,60 @@ class TestHubMCPServer:
             storage=self.storage,
             project_id=project_id,
         )
+
+    def _collect_core_skills(self) -> list[dict[str, Any]]:
+        skills_dir = self.root_dir / ".agents" / "skills"
+        if not skills_dir.is_dir():
+            return []
+        out: list[dict[str, Any]] = []
+        for skill_md in sorted(skills_dir.glob("*/SKILL.md")):
+            if not skill_md.is_file():
+                continue
+            try:
+                raw = skill_md.read_text(encoding="utf-8-sig")
+            except Exception:
+                continue
+            parsed_name, parsed_desc = PluginRegistry._parse_skill_frontmatter(raw)
+            out.append({
+                "name": parsed_name or skill_md.parent.name,
+                "description": parsed_desc,
+                "pack_id": "",
+                "source": "core",
+                "path": str(skill_md.resolve()),
+            })
+        return out
+
+    def _list_all_skills(self, project_id: str = "") -> list[dict[str, Any]]:
+        allowed = set(self._safe_project_enabled(project_id) or []) if project_id else None
+        if allowed is not None and len(allowed) == 0:
+            allowed = None
+        core_skills = self._collect_core_skills()
+        plugin_skills = self.registry.list_skills(pack_ids=allowed)
+        seen: set[str] = set()
+        merged: list[dict[str, Any]] = []
+        for item in core_skills + plugin_skills:
+            if item["name"] in seen:
+                continue
+            seen.add(item["name"])
+            merged.append(item)
+        return merged
+
+    def list_tools(self, project_id: str = "") -> list[dict[str, Any]]:
+        """返回基础 MCP 工具 + 已加载插件动态注册的 MCP 工具。"""
+        builtin_names = {t["name"] for t in TOOLS}
+        allowed = set(self._safe_project_enabled(project_id) or []) if project_id else None
+        if allowed is not None and len(allowed) == 0:
+            allowed = None
+        extra: list[dict[str, Any]] = []
+        for t in self.registry.list_mcp_tools(pack_ids=allowed):
+            if t["name"] in builtin_names:
+                continue
+            extra.append({
+                "name": t["name"],
+                "description": t["description"],
+                "inputSchema": t["inputSchema"],
+            })
+        return [*TOOLS, *extra]
 
     def _run_plan_internal(
         self,
@@ -340,7 +438,11 @@ class TestHubMCPServer:
             if isinstance(args.get("resources"), dict):
                 payload["resources"] = args["resources"]
             saved = save_flow(payload, project_id=pid, root_dir=self.root_dir)
-            return {"ok": True, "flow": saved}
+            audit_warnings = _audit_flow_anti_patterns(saved.get("nodes"), saved.get("edges"))
+            resp: dict[str, Any] = {"ok": True, "flow": saved}
+            if audit_warnings:
+                resp["warnings"] = audit_warnings
+            return resp
 
         if name == "run_flow":
             from ..flow_store import load_flow
@@ -408,7 +510,12 @@ class TestHubMCPServer:
                 raise ValueError("plan 必须为 JSON 对象")
             pid = str(args.get("project_id") or plan.get("project_id") or "").strip()
             eff_reg = build_project_registry(self.root_dir, pid, base_registry=self.registry) if pid else self.registry
-            return GenericEngine(eff_reg).validate_plan(plan)
+            res = GenericEngine(eff_reg).validate_plan(plan)
+            audit_warnings = _audit_flow_anti_patterns(plan.get("nodes"), plan.get("edges"))
+            if audit_warnings:
+                res = dict(res)
+                res["warnings"] = [*(res.get("warnings") or []), *audit_warnings]
+            return res
 
         if name == "run_plan":
             plan = args.get("plan")
@@ -457,6 +564,39 @@ class TestHubMCPServer:
                 "repro_dir": str(rdir),
             }
 
+        if name == "list_skills":
+            pid = str(args.get("project_id") or "").strip()
+            return {"skills": self._list_all_skills(pid)}
+
+        if name == "read_skill":
+            sname = str(args.get("name") or "").strip()
+            if not sname:
+                raise ValueError("name 不能为空")
+            pid = str(args.get("project_id") or "").strip()
+            for item in self._collect_core_skills():
+                if item["name"] == sname:
+                    return {
+                        **item,
+                        "content": Path(item["path"]).read_text(encoding="utf-8-sig"),
+                    }
+            allowed = set(self._safe_project_enabled(pid) or []) if pid else None
+            if allowed is not None and len(allowed) == 0:
+                allowed = None
+            found = self.registry.get_skill(sname, pack_ids=allowed)
+            if found is not None:
+                return found
+            raise FileNotFoundError(f"未找到 Skill: {sname}")
+
+        plugin_tool = self.registry.get_mcp_tool(name)
+        if plugin_tool is not None:
+            mcp_ctx = {
+                "registry": self.registry,
+                "root_dir": self.root_dir,
+                "storage": self.storage,
+                "engine": self.engine,
+            }
+            return plugin_tool["handler"](args, mcp_ctx)
+
         raise KeyError(f"未知 MCP 工具: {name}")
 
     def handle_message(self, msg: dict[str, Any]) -> dict[str, Any] | None:
@@ -475,7 +615,7 @@ class TestHubMCPServer:
                     "serverInfo": {"name": "scptest-mcp", "version": "0.3.0"},
                 }
             elif method == "tools/list":
-                result = {"tools": TOOLS}
+                result = {"tools": self.list_tools(str(params.get("project_id") or "").strip())}
             elif method == "tools/call":
                 payload = self.call_tool(str(params.get("name") or ""), params.get("arguments"))
                 result = {

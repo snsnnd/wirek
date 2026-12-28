@@ -9,23 +9,33 @@ interface CodeEditorProps {
   onChange: (next: string) => void;
   onSave?: () => void;
   height?: string;
+  language?: string;
 }
 
-export function CodeEditor({ value, onChange, onSave, height = "100%" }: CodeEditorProps) {
+export function CodeEditor({
+  value,
+  onChange,
+  onSave,
+  height = "100%",
+  language = "python",
+}: CodeEditorProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
   const onSaveRef = useRef(onSave);
+  const latestValueRef = useRef(value);
   onChangeRef.current = onChange;
   onSaveRef.current = onSave;
+  latestValueRef.current = value;
 
   useEffect(() => {
     if (!hostRef.current) return;
+    const langExts = language === "python" ? [python()] : [];
     const state = EditorState.create({
-      doc: value,
+      doc: latestValueRef.current,
       extensions: [
         basicSetup,
-        python(),
+        ...langExts,
         keymap.of([
           {
             key: "Mod-s",
@@ -48,7 +58,7 @@ export function CodeEditor({ value, onChange, onSave, height = "100%" }: CodeEdi
       view.destroy();
       viewRef.current = null;
     };
-  }, []);
+  }, [language]);
 
   useEffect(() => {
     const view = viewRef.current;

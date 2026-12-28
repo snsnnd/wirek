@@ -3,9 +3,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   addEdge,
   Background,
+  BaseEdge,
   Connection,
   Controls,
   Edge,
+  EdgeLabelRenderer,
+  EdgeProps,
+  getSmoothStepPath,
   MarkerType,
   MiniMap,
   Node,
@@ -33,20 +37,110 @@ import {
   Rows2,
   Save,
   SlidersHorizontal,
+  Square,
   Terminal,
   Trash2,
   Undo2,
   X,
   XCircle,
 } from "lucide-react";
-import { api, FlowDoc, FlowListItem, InterfaceCollection, InterfaceEndpoint, LiveRunOutput, PluginPack, StepMeta } from "../api";
+import { api, DataFilePreview, DataFileSummary, FlowDoc, FlowListItem, InterfaceCollection, InterfaceEndpoint, LiveRunOutput, PluginMcpToolMeta, PluginPack, PluginSkillMeta, StepMeta } from "../api";
 import { CascadingAddMenu } from "./CascadingAddMenu";
 import { formatShortcut, matchesShortcut, ShortcutConfig } from "../shortcuts";
 import { CodeEditor } from "./CodeEditor";
 import { FlowNodeCard, FlowNodeData } from "./FlowNodeCard";
 import { StructuredOutputView } from "./StructuredOutputView";
 
+function portBadgeClasses(port: string, selected?: boolean): string {
+  if (selected) return "bg-indigo-50 text-indigo-700 border-indigo-300";
+  if (port === "pass" || port === "true" || port === "confirm") return "bg-emerald-50/95 text-emerald-700 border-emerald-200/90";
+  if (port === "fail" || port === "false" || port === "error" || port === "reject") return "bg-rose-50/95 text-rose-700 border-rose-200/90";
+  if (port === "body") return "bg-indigo-50/95 text-indigo-700 border-indigo-200/90";
+  if (port === "done") return "bg-amber-50/95 text-amber-700 border-amber-200/90";
+  return "bg-white/95 text-zinc-600 border-zinc-200/90";
+}
+
+function PortSmoothStepEdge(props: EdgeProps) {
+  const {
+    id,
+    sourceX,
+    sourceY,
+    targetX,
+    targetY,
+    sourcePosition,
+    targetPosition,
+    style,
+    markerEnd,
+    label,
+    selected,
+    data,
+  } = props;
+  const meta = (data || {}) as { port?: string; siblingIndex?: number; siblingCount?: number };
+  const siblingCount = Number(meta.siblingCount || 1);
+  const siblingIndex = Number(meta.siblingIndex || 0);
+  const dx = targetX - sourceX;
+
+  let centerX: number | undefined;
+  if (siblingCount > 1 && dx > 30) {
+    const midX = (sourceX + targetX) / 2;
+    const spread = Math.min(18, Math.max(8, dx * 0.12));
+    centerX = midX + (siblingIndex - (siblingCount - 1) / 2) * spread;
+  }
+
+  const [edgePath, defaultLabelX, defaultLabelY] = getSmoothStepPath({
+    sourceX,
+    sourceY,
+    sourcePosition,
+    targetX,
+    targetY,
+    targetPosition,
+    borderRadius: 8,
+    centerX,
+  });
+
+  // 同源同目标存在多条分支连线（如 pass + fail 共同汇入恢复节点）时，将标签贴在各自出口水平段，彻底避免重叠
+  const useSourceAnchor = siblingCount > 1 && dx > 48;
+  const labelX = useSourceAnchor ? sourceX + Math.min(34, Math.max(22, dx * 0.22)) : defaultLabelX;
+  const labelY = useSourceAnchor ? sourceY : defaultLabelY;
+  const port = String(meta.port || "out");
+
+  return (
+    <>
+      <BaseEdge id={id} path={edgePath} markerEnd={markerEnd} style={style} />
+      {label ? (
+        <EdgeLabelRenderer>
+          <div
+            style={{
+              position: "absolute",
+              transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
+              pointerEvents: "none",
+            }}
+            className={`px-1.5 py-0.5 rounded text-[10px] font-medium leading-none border shadow-xs whitespace-nowrap ${portBadgeClasses(
+              port,
+              selected
+            )}`}
+          >
+            {label}
+          </div>
+        </EdgeLabelRenderer>
+      ) : null}
+    </>
+  );
+}
+
 const nodeTypes = { flowNode: FlowNodeCard };
+const edgeTypes = { portSmoothStep: PortSmoothStepEdge };
+
+let _elkPromise: Promise<any> | null = null;
+function getElkInstance(): Promise<any> {
+  if (!_elkPromise) {
+    _elkPromise = import("elkjs/lib/elk.bundled.js").then((mod: any) => {
+      const ELK = mod.default || mod;
+      return new ELK();
+    });
+  }
+  return _elkPromise;
+}
 
 export interface FlowCanvasPaneProps {
   projectId: string;
@@ -195,6 +289,50 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
 
   const [saving, setSaving] = useState(false);
   const [running, setRunning] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const activeJobIdRef = useRef<string | null>(null);
+  const cancelRequestedRef = useRef(false);
+  const [pendingDecision, setPendingDecision] = useState<{
+    jobId: string;
+    prompt_id: string;
+    node_id: string;
+    title: string;
+    message: string;
+    options: Array<{ value: string; label: string; description?: string }>;
+    allow_input: boolean;
+    input_placeholder: string;
+    confirm_label: string;
+    reject_label: string;
+  } | null>(null);
+  const [decisionAnchor, setDecisionAnchor] = useState<{
+    left: number;
+    top: number;
+    placement: "bottom" | "top" | "dock";
+  }>({ left: 0, top: 0, placement: "dock" });
+  const [decisionChoice, setDecisionChoice] = useState<string>("");
+  const [decisionComment, setDecisionComment] = useState<string>("");
+  const [decisionSubmitting, setDecisionSubmitting] = useState<boolean>(false);
+  const [dataFiles, setDataFiles] = useState<DataFileSummary[]>([]);
+  const [availableSkills, setAvailableSkills] = useState<PluginSkillMeta[]>([]);
+  const [availableMcpTools, setAvailableMcpTools] = useState<PluginMcpToolMeta[]>([]);
+  const [customTagInputs, setCustomTagInputs] = useState<Record<string, string>>({});
+  useEffect(() => {
+    let alive = true;
+    api
+      .listPluginSkills(projectId || "", true)
+      .then((res) => {
+        if (!alive) return;
+        setAvailableSkills(res.skills || []);
+        setAvailableMcpTools(res.mcp_tools || []);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [projectId]);
+  const [dataPreview, setDataPreview] = useState<DataFilePreview | null>(null);
+  const [dataPreviewError, setDataPreviewError] = useState("");
+  const [dataPreviewLoading, setDataPreviewLoading] = useState(false);
   const [toast, setToast] = useState<string>("");
   const [dirty, setDirty] = useState<boolean>(false);
   useEffect(() => {
@@ -542,23 +680,28 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     showToast(`已插入接口 ${params.method} ${params.path} (${col.title || col.name})`);
   };
 
-  const addActionNode = (atom: StepMeta, pos?: { x: number; y: number }) => {
+  const addActionNode = (
+    atom: StepMeta,
+    pos?: { x: number; y: number },
+    overrides?: { label?: string; params?: Record<string, any> }
+  ) => {
     const id = `n_${Date.now().toString(36).slice(-4)}`;
     const defaults: Record<string, any> = {};
     const props = atom.params_schema?.properties || {};
     Object.entries(props).forEach(([k, v]: [string, any]) => {
       if (v && v.default !== undefined) defaults[k] = v.default;
     });
+    const mergedParams = overrides?.params ? { ...defaults, ...overrides.params } : defaults;
     const newNode: Node<FlowNodeData> = {
       id,
       type: "flowNode",
       position: pos || { x: 120 + nodes.length * 50, y: 120 + (nodes.length % 3) * 70 },
       data: {
-        label: atom.label || atom.action,
+        label: overrides?.label || atom.label || atom.action,
         action: atom.action,
         color: atom.color || "#3b82f6",
         save_as: "",
-        params: defaults,
+        params: mergedParams,
         ports: atom.ports && atom.ports.length ? atom.ports : ["out"],
         portLabels,
         status: "idle",
@@ -620,90 +763,95 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     [pushHistory, setEdges]
   );
 
-  const handleAutoLayout = useCallback(() => {
+  const handleAutoLayout = useCallback(async () => {
     if (nodes.length === 0) return;
-    const indeg = new Map<string, number>();
-    const adj = new Map<string, string[]>();
-    nodes.forEach((n) => {
-      indeg.set(n.id, 0);
-      adj.set(n.id, []);
-    });
-    edges.forEach((e) => {
-      if (adj.has(e.source) && indeg.has(e.target) && e.source !== e.target) {
-        adj.get(e.source)!.push(e.target);
-        indeg.set(e.target, (indeg.get(e.target) || 0) + 1);
-      }
-    });
-
-    const layer = new Map<string, number>();
-    const queue: string[] = [];
-    nodes.forEach((n) => {
-      if ((indeg.get(n.id) || 0) === 0) {
-        layer.set(n.id, 0);
-        queue.push(n.id);
-      }
-    });
-    if (queue.length === 0) {
-      layer.set(nodes[0].id, 0);
-      queue.push(nodes[0].id);
-    }
-
-    while (queue.length > 0) {
-      const u = queue.shift()!;
-      const lu = layer.get(u) || 0;
-      for (const v of adj.get(u) || []) {
-        const nextL = Math.max(layer.get(v) || 0, lu + 1);
-        layer.set(v, nextL);
-        const rem = (indeg.get(v) || 1) - 1;
-        indeg.set(v, rem);
-        if (rem === 0) queue.push(v);
-      }
-    }
-
-    let maxLayer = 0;
-    layer.forEach((l) => {
-      if (l > maxLayer) maxLayer = l;
-    });
-    nodes.forEach((n) => {
-      if (!layer.has(n.id)) layer.set(n.id, maxLayer + 1);
-    });
-
-    const columns = new Map<number, Node<FlowNodeData>[]>();
-    nodes.forEach((n) => {
-      const col = layer.get(n.id) || 0;
-      if (!columns.has(col)) columns.set(col, []);
-      columns.get(col)!.push(n);
-    });
-
-    const COL_GAP = 300;
-    const ROW_GAP = 135;
-    let maxColSize = 1;
-    columns.forEach((list) => {
-      if (list.length > maxColSize) maxColSize = list.length;
-    });
-    const totalH = (maxColSize - 1) * ROW_GAP;
-
-    const posMap = new Map<string, { x: number; y: number }>();
-    columns.forEach((list, col) => {
-      list.sort((a, b) => a.position.y - b.position.y);
-      const colH = (list.length - 1) * ROW_GAP;
-      const startY = 90 + Math.round((totalH - colH) / 2);
-      list.forEach((n, rowIdx) => {
-        posMap.set(n.id, { x: 60 + col * COL_GAP, y: startY + rowIdx * ROW_GAP });
+    try {
+      const elk = await getElkInstance();
+      const nodePortsMap = new Map<string, string[]>();
+      const elkNodes = nodes.map((n) => {
+        const outPorts =
+          Array.isArray(n.data.ports) && n.data.ports.length > 0 ? n.data.ports : ["out"];
+        nodePortsMap.set(n.id, outPorts);
+        const w = Math.max(220, Math.round((n as any).measured?.width || (n as any).width || 240));
+        const defaultH = n.data.save_as ? 94 : outPorts.length > 2 ? 88 : 68;
+        const h = Math.max(56, Math.round((n as any).measured?.height || (n as any).height || defaultH));
+        return {
+          id: n.id,
+          width: w,
+          height: h,
+          layoutOptions: {
+            "org.eclipse.elk.portConstraints": "FIXED_ORDER",
+          },
+          ports: [
+            {
+              id: `${n.id}::in`,
+              layoutOptions: { "org.eclipse.elk.port.side": "WEST" },
+            },
+            ...outPorts.map((p, idx) => ({
+              id: `${n.id}::out::${p}`,
+              layoutOptions: {
+                "org.eclipse.elk.port.side": "EAST",
+                "org.eclipse.elk.port.index": String(idx),
+              },
+            })),
+          ],
+        };
       });
-    });
 
-    pushHistory();
-    setNodes((nds) =>
-      nds.map((n) => {
-        const p = posMap.get(n.id);
-        return p ? { ...n, position: p } : n;
-      })
-    );
-    showToast("已自动整理布局");
-    setTimeout(() => {
-      fitView({ padding: 0.25, duration: 250 });
-    }, 30);
+      const nodeIds = new Set(nodes.map((n) => n.id));
+      const elkEdges = edges
+        .filter((e) => nodeIds.has(e.source) && nodeIds.has(e.target) && e.source !== e.target)
+        .map((e, idx) => {
+          const validPorts = nodePortsMap.get(e.source) || ["out"];
+          const rawPort = e.sourceHandle || "out";
+          const usePort = validPorts.includes(rawPort) ? rawPort : validPorts[0];
+          return {
+            id: e.id || `edge_${idx}`,
+            sources: [`${e.source}::out::${usePort}`],
+            targets: [`${e.target}::in`],
+          };
+        });
+
+      const laid = await elk.layout({
+        id: "root",
+        layoutOptions: {
+          "elk.algorithm": "layered",
+          "elk.direction": "RIGHT",
+          "elk.layered.spacing.nodeNodeBetweenLayers": "88",
+          "elk.spacing.nodeNode": "42",
+          "elk.spacing.edgeNode": "28",
+          "elk.layered.crossingMinimization.strategy": "LAYER_SWEEP",
+          "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
+          "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
+          "elk.separateConnectedComponents": "true",
+          "elk.spacing.componentComponent": "72",
+          "elk.padding": "[top=60,left=60,bottom=60,right=60]",
+        },
+        children: elkNodes,
+        edges: elkEdges,
+      });
+
+      const posMap = new Map<string, { x: number; y: number }>();
+      for (const ch of laid.children || []) {
+        if (typeof ch.x === "number" && typeof ch.y === "number") {
+          posMap.set(ch.id, { x: Math.round(ch.x), y: Math.round(ch.y) });
+        }
+      }
+
+      pushHistory();
+      setNodes((nds) =>
+        nds.map((n) => {
+          const p = posMap.get(n.id);
+          return p ? { ...n, position: p } : n;
+        })
+      );
+      showToast("已自动整理布局");
+      setTimeout(() => {
+        fitView({ padding: 0.25, duration: 250 });
+      }, 30);
+    } catch (err: any) {
+      showToast(`自动整理失败: ${err?.message || String(err)}`);
+    }
   }, [nodes, edges, pushHistory, setNodes, fitView]);
 
   const onConnect = useCallback(
@@ -751,30 +899,48 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     [flowId, screenToFlowPosition, addSubflowNode]
   );
 
-  const buildPayload = (): FlowDoc => ({
-    id: flowId,
-    name: flowDoc?.name || flowId,
-    description: flowDoc?.description || "",
-    category: flowDoc?.category || "",
-    default_env: flowDoc?.default_env || "",
-    project_id: projectId,
-    vars: flowDoc?.vars || {},
-    resources: flowDoc?.resources || {},
-    nodes: nodes.map((n) => ({
-      id: n.id,
-      action: n.data.action,
-      label: n.data.label,
-      params: n.data.params || {},
-      save_as: n.data.save_as || undefined,
-      x: Math.round(n.position.x),
-      y: Math.round(n.position.y),
-    })),
-    edges: edges.map((e) => ({
-      from: e.source,
-      to: e.target,
-      port: e.sourceHandle || "out",
-    })),
-  });
+  const buildPayload = (): FlowDoc => {
+    const base: Record<string, any> = { ...(flowDoc || {}) };
+    const effMode = String(flowDoc?.mode || "once").trim() || "once";
+    base.mode = effMode;
+    if (effMode === "dataset") {
+      if (flowDoc?.dataset_file !== undefined) {
+        const trimmed = String(flowDoc.dataset_file || "").trim();
+        if (trimmed) base.dataset_file = trimmed;
+        else delete base.dataset_file;
+      }
+    } else if (effMode === "repeat") {
+      base.repeat = {
+        count: Math.max(1, Number(flowDoc?.repeat?.count ?? 1) || 1),
+        interval_ms: Math.max(0, Number(flowDoc?.repeat?.interval_ms ?? 0) || 0),
+      };
+    }
+    return {
+      ...base,
+      id: flowId,
+      name: flowDoc?.name || flowId,
+      description: flowDoc?.description || "",
+      category: flowDoc?.category || "",
+      default_env: flowDoc?.default_env || "",
+      project_id: projectId,
+      vars: flowDoc?.vars || {},
+      resources: flowDoc?.resources || {},
+      nodes: nodes.map((n) => ({
+        id: n.id,
+        action: n.data.action,
+        label: n.data.label,
+        params: n.data.params || {},
+        save_as: n.data.save_as || undefined,
+        x: Math.round(n.position.x),
+        y: Math.round(n.position.y),
+      })),
+      edges: edges.map((e) => ({
+        from: e.source,
+        to: e.target,
+        port: e.sourceHandle || "out",
+      })),
+    };
+  };
 
   const handleSave = async () => {
     setSaving(true);
@@ -792,7 +958,78 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     }
   };
 
+  const handleCancelRun = async () => {
+    const jobId = activeJobIdRef.current;
+    cancelRequestedRef.current = true;
+    if (!jobId) return;
+    setCancelling(true);
+    try {
+      await api.cancelJob(jobId);
+      showToast("正在停止运行...");
+    } catch (err: any) {
+      showToast(`停止失败: ${err.message || String(err)}`);
+    }
+  };
+
+  const handleSubmitDecision = async (action: "confirm" | "reject") => {
+    if (!pendingDecision || decisionSubmitting) return;
+    setDecisionSubmitting(true);
+    try {
+      await api.submitJobInput(pendingDecision.jobId, {
+        prompt_id: pendingDecision.prompt_id,
+        action,
+        choice: decisionChoice,
+        comment: decisionComment.trim(),
+      });
+      setPendingDecision(null);
+    } catch (err: any) {
+      showToast(`提交决策失败: ${err.message || String(err)}`);
+    } finally {
+      setDecisionSubmitting(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!pendingDecision) return;
+    const updateAnchor = () => {
+      const container = canvasWrapRef.current;
+      if (!container) return;
+      const cRect = container.getBoundingClientRect();
+      const nodeEl = pendingDecision.node_id
+        ? (container.querySelector(`.react-flow__node[data-id="${CSS.escape(pendingDecision.node_id)}"]`) as HTMLElement | null)
+        : null;
+      if (!nodeEl) {
+        setDecisionAnchor({ left: 0, top: 0, placement: "dock" });
+        return;
+      }
+      const nRect = nodeEl.getBoundingClientRect();
+      const popW = 360;
+      const popH = 340;
+      const rawLeft = nRect.left - cRect.left + nRect.width / 2 - popW / 2;
+      const left = Math.max(12, Math.min(rawLeft, cRect.width - popW - 12));
+      const belowTop = nRect.bottom - cRect.top + 12;
+      const aboveTop = nRect.top - cRect.top - popH - 12;
+      if (belowTop + 220 <= cRect.height) {
+        setDecisionAnchor({ left, top: Math.max(12, belowTop), placement: "bottom" });
+      } else if (aboveTop >= 12) {
+        setDecisionAnchor({ left, top: aboveTop, placement: "top" });
+      } else {
+        setDecisionAnchor({ left, top: Math.max(12, Math.min(belowTop, cRect.height - 260)), placement: "bottom" });
+      }
+    };
+    updateAnchor();
+    const timer = window.setInterval(updateAnchor, 180);
+    window.addEventListener("resize", updateAnchor);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("resize", updateAnchor);
+    };
+  }, [pendingDecision]);
+
   const handleRun = async () => {
+    if (running) return;
+    cancelRequestedRef.current = false;
+    setCancelling(false);
     setRunning(true);
     setNodes((nds) => nds.map((n) => ({ ...n, data: { ...n.data, status: "running" } })));
     try {
@@ -802,12 +1039,170 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       const effectiveEnv = activeEnv || payload.default_env || "";
       const res = await api.startJob(projectId, payload, effectiveEnv);
       const jobId = res.job_id;
+      activeJobIdRef.current = jobId;
+
+      if (cancelRequestedRef.current) {
+        try {
+          await api.cancelJob(jobId);
+        } catch {
+          // ignore
+        }
+      }
 
       let job: any = null;
-      for (let i = 0; i < 60; i++) {
-        await new Promise((r) => setTimeout(r, 250));
-        job = await api.getJob(jobId);
-        if (job.status && !["queued", "running"].includes(job.status)) break;
+      let lastPromptId = "";
+      let eventCursor = 0;
+      const liveStreams: Record<string, any> = {};
+      while (true) {
+        await new Promise((r) => setTimeout(r, 300));
+        job = await api.getJob(jobId, eventCursor);
+        const newEvents: any[] = Array.isArray(job?.events) ? job.events : [];
+        if (typeof job?.next_event_index === "number") {
+          eventCursor = job.next_event_index;
+        } else {
+          eventCursor += newEvents.length;
+        }
+        if (newEvents.length > 0) {
+          const statusUpdates = new Map<string, "running" | "ok" | "error">();
+          let streamDirty = false;
+          for (const ev of newEvents) {
+            const nid = String(ev?.node_id || "");
+            if (!nid) continue;
+            if (ev.phase === "start") {
+              statusUpdates.set(nid, "running");
+            } else if (ev.phase === "end") {
+              statusUpdates.set(nid, ev.ok === false ? "error" : "ok");
+              if (liveStreams[nid]) {
+                liveStreams[nid] = { ...liveStreams[nid], streaming: false };
+                streamDirty = true;
+              }
+            } else if (ev.phase === "stream") {
+              statusUpdates.set(nid, "running");
+              const cur = liveStreams[nid] || {
+                harness: String(ev.harness || "agent"),
+                text: "",
+                thinking: [] as string[],
+                actions: [] as any[],
+                trace: [] as any[],
+                streaming: true,
+              };
+              const next = {
+                ...cur,
+                harness: String(ev.harness || cur.harness || "agent"),
+                thinking: [...cur.thinking],
+                actions: [...cur.actions],
+                trace: [...cur.trace],
+                streaming: true,
+              };
+              const et = String(ev.event || "");
+              if (et === "thinking" && ev.text) {
+                next.thinking.push(String(ev.text));
+                next.trace.push({ type: "thinking", text: String(ev.text) });
+              } else if (et === "action_start") {
+                const act = {
+                  id: String(ev.id || `act_${next.actions.length + 1}`),
+                  tool: String(ev.tool || "tool"),
+                  status: "running",
+                  input: ev.input,
+                  output: "",
+                  is_error: false,
+                };
+                next.actions.push(act);
+                next.trace.push({ type: "action", action: act });
+              } else if (et === "action_end") {
+                const tid = String(ev.id || "");
+                let matched = false;
+                for (let i = next.actions.length - 1; i >= 0; i--) {
+                  if ((tid && next.actions[i].id === tid) || (!tid && next.actions[i].status === "running")) {
+                    const updated = {
+                      ...next.actions[i],
+                      status: ev.ok === false ? "error" : "done",
+                      is_error: ev.ok === false,
+                      output: ev.output ?? next.actions[i].output,
+                    };
+                    next.actions[i] = updated;
+                    for (let j = next.trace.length - 1; j >= 0; j--) {
+                      if (next.trace[j].type === "action" && next.trace[j].action?.id === updated.id) {
+                        next.trace[j] = { type: "action", action: updated };
+                        break;
+                      }
+                    }
+                    matched = true;
+                    break;
+                  }
+                }
+                if (!matched) {
+                  const act = {
+                    id: tid || `act_${next.actions.length + 1}`,
+                    tool: String(ev.tool || "tool"),
+                    status: ev.ok === false ? "error" : "done",
+                    is_error: ev.ok === false,
+                    output: ev.output ?? "",
+                  };
+                  next.actions.push(act);
+                  next.trace.push({ type: "action", action: act });
+                }
+              } else if ((et === "text" || et === "delta") && ev.text) {
+                next.text = `${next.text}${String(ev.text)}`;
+              }
+              liveStreams[nid] = next;
+              streamDirty = true;
+            }
+          }
+          if (statusUpdates.size > 0) {
+            setNodes((nds) =>
+              nds.map((n) => {
+                const nextStatus = statusUpdates.get(n.id);
+                return nextStatus ? { ...n, data: { ...n.data, status: nextStatus } } : n;
+              })
+            );
+          }
+          if (streamDirty) {
+            setNodeOutputs((prev) => {
+              const merged = { ...prev };
+              for (const [nid, streamVal] of Object.entries(liveStreams)) {
+                merged[nid] = {
+                  ...(merged[nid] || {}),
+                  node_id: nid,
+                  ok: true,
+                  streaming: streamVal.streaming,
+                  actual: streamVal,
+                };
+              }
+              return merged;
+            });
+          }
+        }
+        const st = String(job?.status || "");
+        if (st === "waiting_input" && job?.pending_input) {
+          const pi = job.pending_input;
+          const pid = String(pi.prompt_id || "");
+          if (pid && pid !== lastPromptId) {
+            lastPromptId = pid;
+            const opts = Array.isArray(pi.options) ? pi.options : [];
+            setDecisionChoice(opts.length > 0 ? String(opts[0].value ?? "") : "");
+            setDecisionComment("");
+            setDecisionSubmitting(false);
+            setPendingDecision({
+              jobId,
+              prompt_id: pid,
+              node_id: String(pi.node_id || ""),
+              title: String(pi.title || "需要人工决策"),
+              message: String(pi.message || ""),
+              options: opts,
+              allow_input: pi.allow_input !== false,
+              input_placeholder: String(pi.input_placeholder || "可选：输入补充意见或修改要求..."),
+              confirm_label: String(pi.confirm_label || "确认继续"),
+              reject_label: String(pi.reject_label || "驳回 / 打回"),
+            });
+          }
+          continue;
+        }
+        if (lastPromptId) {
+          lastPromptId = "";
+          setPendingDecision(null);
+        }
+        if (st && !["queued", "running", "waiting_input"].includes(st)) break;
       }
 
       const result = job?.result || {};
@@ -823,27 +1218,34 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       });
       setNodeOutputs(outputsByNode);
 
+      const wasCancelled = job?.status === "cancelled" || job?.status === "canceled" || cancelRequestedRef.current;
       setNodes((nds) =>
         nds.map((n) => ({
           ...n,
           data: {
             ...n.data,
-            status: stepStatus.get(n.id) || (result.ok ? "ok" : "idle"),
+            status: stepStatus.get(n.id) || (wasCancelled ? "idle" : result.ok ? "ok" : "idle"),
           },
         }))
       );
 
       const summary = result.summary || {};
-      const isOk = Boolean(summary.ok ?? result.ok ?? job?.status === "completed");
-      showToast(isOk ? "运行完成（双击节点查看输出）" : "运行失败（双击节点查看报错）");
+      const isOk = !wasCancelled && Boolean(summary.ok ?? result.ok ?? job?.status === "completed");
+      showToast(
+        wasCancelled
+          ? "已停止运行"
+          : isOk
+            ? "运行完成（双击节点查看输出）"
+            : "运行失败（双击节点查看报错）"
+      );
       onRunOutput({
         flow_id: flowId,
         flow_name: payload.name,
         ok: isOk,
-        exec_status: summary.exec_status || result.exec_status || job?.status,
+        exec_status: wasCancelled ? "cancelled" : summary.exec_status || result.exec_status || job?.status,
         duration_ms: summary.duration_ms ?? result.duration_ms ?? job?.duration_ms,
         finished_at: new Date().toLocaleTimeString(),
-        error: job?.error || result.error || "",
+        error: wasCancelled ? "用户已停止运行" : job?.error || result.error || "",
         steps,
       });
     } catch (err: any) {
@@ -858,9 +1260,59 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         steps: [],
       });
     } finally {
+      activeJobIdRef.current = null;
+      cancelRequestedRef.current = false;
+      setPendingDecision(null);
+      setDecisionSubmitting(false);
+      setCancelling(false);
       setRunning(false);
     }
   };
+
+  useEffect(() => {
+    if (!flowSettingsOpen || !projectId) return;
+    api
+      .listDataFiles(projectId)
+      .then((files) => setDataFiles(files || []))
+      .catch(() => setDataFiles([]));
+  }, [flowSettingsOpen, projectId, flowDoc?.mode]);
+
+  useEffect(() => {
+    const mode = flowDoc?.mode || "once";
+    const dsPath = String(flowDoc?.dataset_file || "").trim();
+    if (!flowSettingsOpen || mode !== "dataset" || !dsPath || !projectId) {
+      setDataPreview(null);
+      setDataPreviewError("");
+      setDataPreviewLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setDataPreviewLoading(true);
+    setDataPreviewError("");
+    const timer = setTimeout(() => {
+      api
+        .previewDataFile(projectId, dsPath)
+        .then((res) => {
+          if (!cancelled) {
+            setDataPreview(res);
+            setDataPreviewError("");
+          }
+        })
+        .catch((err: any) => {
+          if (!cancelled) {
+            setDataPreview(null);
+            setDataPreviewError(err?.message || "无法预览该数据文件");
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setDataPreviewLoading(false);
+        });
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [flowSettingsOpen, flowDoc?.mode, flowDoc?.dataset_file, projectId]);
 
   // Customizable global keyboard shortcuts
   const saveRef = useRef(handleSave);
@@ -887,6 +1339,13 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         Boolean((e.target as HTMLElement | null)?.closest?.(".cm-editor"));
       if (isEditable) return;
 
+      if (matchesShortcut(e, shortcuts.flowSettings)) {
+        e.preventDefault();
+        setFlowSettingsOpen((v) => !v);
+        setPaletteOpen(false);
+        setNodeCtxMenu(null);
+        return;
+      }
       if (matchesShortcut(e, shortcuts.quickAdd)) {
         e.preventDefault();
         const pt = lastMouseRef.current;
@@ -1079,29 +1538,65 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
             </button>
           </div>
 
-          {/* Clickable Flow Settings Pill */}
-          <button
-            type="button"
-            onClick={() => {
-              setFlowSettingsOpen((v) => !v);
-              setPaletteOpen(false);
-              setNodeCtxMenu(null);
-            }}
-            title="编辑流程名称、说明、默认环境与初始变量"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border shadow-sm text-[11px] font-mono transition-colors ${
-              flowSettingsOpen
-                ? "bg-zinc-900 text-white border-zinc-900"
-                : "bg-white/95 border-zinc-200/90 text-zinc-600 hover:bg-zinc-50"
-            }`}
-          >
-            <SlidersHorizontal className="w-3 h-3 opacity-75" />
-            <span>flows/{flowId}.yaml</span>
-            {flowDoc?.default_env && (
-              <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px]">
-                {flowDoc.default_env}
-              </span>
-            )}
-          </button>
+          {/* Clickable Flow Settings Pill (shows flow mode + dataset/repeat + default_env) */}
+          {(() => {
+            const curMode = String(flowDoc?.mode || "once");
+            const dsPath = String(flowDoc?.dataset_file || "").trim();
+            const dsBase = dsPath ? dsPath.split(/[\\/]/).pop() || dsPath : "";
+            const repCount = Math.max(1, Number(flowDoc?.repeat?.count ?? 1) || 1);
+            const modeBadge =
+              curMode === "dataset"
+                ? {
+                    text: dsBase ? `dataset · ${dsBase}` : `dataset${Array.isArray(flowDoc?.dataset) ? ` (${flowDoc.dataset.length})` : ""}`,
+                    cls: flowSettingsOpen
+                      ? "bg-sky-500/25 text-sky-100"
+                      : "bg-sky-50 text-sky-700 border border-sky-200/80",
+                  }
+                : curMode === "repeat"
+                ? {
+                    text: `repeat ×${repCount}`,
+                    cls: flowSettingsOpen
+                      ? "bg-amber-500/25 text-amber-100"
+                      : "bg-amber-50 text-amber-700 border border-amber-200/80",
+                  }
+                : {
+                    text: "once",
+                    cls: flowSettingsOpen
+                      ? "bg-zinc-700 text-zinc-200"
+                      : "bg-zinc-100 text-zinc-600 border border-zinc-200/80",
+                  };
+            return (
+              <button
+                type="button"
+                onClick={() => {
+                  setFlowSettingsOpen((v) => !v);
+                  setPaletteOpen(false);
+                  setNodeCtxMenu(null);
+                }}
+                title={
+                  curMode === "dataset" && dsPath
+                    ? `运行模式: dataset (${dsPath}) · 点击修改流程设置`
+                    : `运行模式: ${curMode} · 点击编辑流程模式、数据表、默认环境与初始变量`
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border shadow-sm text-[11px] font-mono transition-colors max-w-[420px] ${
+                  flowSettingsOpen
+                    ? "bg-zinc-900 text-white border-zinc-900"
+                    : "bg-white/95 border-zinc-200/90 text-zinc-600 hover:bg-zinc-50"
+                }`}
+              >
+                <SlidersHorizontal className="w-3 h-3 opacity-75 shrink-0" />
+                <span className="truncate">flows/{flowId}.yaml</span>
+                <span className={`px-1.5 py-0.5 rounded text-[10px] shrink-0 max-w-[180px] truncate ${modeBadge.cls}`}>
+                  {modeBadge.text}
+                </span>
+                {flowDoc?.default_env && (
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] shrink-0">
+                    {flowDoc.default_env}
+                  </span>
+                )}
+              </button>
+            );
+          })()}
         </div>
 
         {/* Floating Top-Right Actions */}
@@ -1156,15 +1651,27 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
             <Save className="w-3.5 h-3.5" />
             {saving ? "保存中..." : "保存"}
           </button>
-          <button
-            type="button"
-            disabled={running}
-            onClick={handleRun}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-zinc-900 text-white shadow-sm text-xs font-medium hover:bg-zinc-800 disabled:opacity-50"
-          >
-            <Play className="w-3.5 h-3.5 fill-current" />
-            {running ? "运行中..." : "运行"}
-          </button>
+          {running ? (
+            <button
+              type="button"
+              disabled={cancelling}
+              onClick={handleCancelRun}
+              title="停止当前运行"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 text-white shadow-sm text-xs font-medium hover:bg-rose-700 disabled:opacity-60"
+            >
+              <Square className="w-3 h-3 fill-current" />
+              {cancelling ? "停止中..." : "停止"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleRun}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-zinc-900 text-white shadow-sm text-xs font-medium hover:bg-zinc-800"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              运行
+            </button>
+          )}
         </div>
 
         {/* Subtle bottom-center hint */}
@@ -1178,7 +1685,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
 
         {/* Flow Settings Popover */}
         {flowSettingsOpen && (
-          <div className="absolute top-14 left-3 z-30 w-80 bg-white border border-zinc-200 rounded-xl shadow-xl p-4 space-y-3">
+          <div className="absolute top-14 left-3 z-30 w-88 max-h-[calc(100vh-120px)] overflow-y-auto bg-white border border-zinc-200 rounded-xl shadow-xl p-4 space-y-3">
             <div className="flex items-center justify-between">
               <div className="text-xs font-semibold text-zinc-900">流程设置</div>
               <button
@@ -1199,6 +1706,157 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                 }}
                 className="w-full px-2.5 py-1.5 text-xs border border-zinc-200 rounded-md focus:outline-none focus:ring-1 focus:ring-indigo-500"
               />
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-[11px] text-zinc-500">运行模式 (mode)</label>
+              <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-zinc-100 border border-zinc-200/80">
+                {(
+                  [
+                    { id: "once", label: "单次 once" },
+                    { id: "dataset", label: "数据表 dataset" },
+                    { id: "repeat", label: "重复 repeat" },
+                  ] as const
+                ).map((opt) => {
+                  const active = (flowDoc?.mode || "once") === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setDirty(true);
+                        setFlowDoc((d) => {
+                          if (!d) return d;
+                          const next: FlowDoc = { ...d, mode: opt.id };
+                          if (opt.id === "repeat" && !next.repeat) {
+                            next.repeat = { count: 3, interval_ms: 0 };
+                          }
+                          return next;
+                        });
+                      }}
+                      className={`py-1 px-1.5 rounded-md text-[11px] font-medium transition-colors ${
+                        active
+                          ? "bg-white text-zinc-900 shadow-sm"
+                          : "text-zinc-500 hover:text-zinc-800"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {(flowDoc?.mode || "once") === "dataset" && (
+                <div className="pt-1 space-y-1.5">
+                  <label className="text-[11px] text-zinc-500">
+                    数据表路径 (dataset_file)
+                  </label>
+                  {dataFiles.length > 0 && (
+                    <select
+                      value={dataFiles.some((f) => f.dataset_file === (flowDoc?.dataset_file || "")) ? flowDoc?.dataset_file || "" : ""}
+                      onChange={(e) => {
+                        if (!e.target.value) return;
+                        setDirty(true);
+                        setFlowDoc((d) => (d ? { ...d, dataset_file: e.target.value } : d));
+                      }}
+                      className="w-full px-2 py-1.5 text-[11px] font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-sky-500"
+                    >
+                      <option value="">选择项目 data/ 目录下的文件...</option>
+                      {dataFiles.map((f) => (
+                        <option key={f.dataset_file} value={f.dataset_file}>
+                          {f.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <input
+                    value={flowDoc?.dataset_file || ""}
+                    onChange={(e) => {
+                      setDirty(true);
+                      setFlowDoc((d) => (d ? { ...d, dataset_file: e.target.value } : d));
+                    }}
+                    placeholder={`如 projects/${projectId}/data/cases.csv`}
+                    className="w-full px-2.5 py-1.5 text-[11px] font-mono border border-sky-200 bg-sky-50/30 rounded-md focus:outline-none focus:ring-1 focus:ring-sky-500"
+                  />
+                  {dataPreviewLoading && (
+                    <div className="text-[10.5px] text-zinc-400">正在预览数据表...</div>
+                  )}
+                  {dataPreviewError && (
+                    <div className="text-[10.5px] text-rose-600 bg-rose-50 border border-rose-200/80 rounded px-2 py-1 break-all">
+                      {dataPreviewError}
+                    </div>
+                  )}
+                  {dataPreview && !dataPreviewLoading && (
+                    <div className="text-[10.5px] text-sky-800 bg-sky-50/80 border border-sky-200/80 rounded-md px-2 py-1.5 space-y-1">
+                      <div className="font-medium">
+                        共 {dataPreview.total_rows} 行 · {dataPreview.columns.length} 列
+                      </div>
+                      {dataPreview.columns.length > 0 && (
+                        <div className="flex flex-wrap gap-1">
+                          {dataPreview.columns.slice(0, 10).map((col) => (
+                            <code
+                              key={col}
+                              className="px-1 py-0.5 rounded bg-white border border-sky-200/70 font-mono text-[10px] text-sky-700"
+                            >
+                              {`{{${col}}}`}
+                            </code>
+                          ))}
+                          {dataPreview.columns.length > 10 && (
+                            <span className="text-[10px] text-sky-500">
+                              +{dataPreview.columns.length - 10}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  <div className="text-[10px] text-zinc-400 leading-relaxed">
+                    支持 .csv / .json / .yaml / .xlsx，运行时逐行把列名注入{" "}
+                    <code className="font-mono text-zinc-600">{"{{列名}}"}</code>。
+                    {!flowDoc?.dataset_file && Array.isArray(flowDoc?.dataset) && flowDoc.dataset.length > 0 && (
+                      <span className="text-sky-600">
+                        {" "}当前使用内联 dataset（{flowDoc.dataset.length} 行）。
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {(flowDoc?.mode || "once") === "repeat" && (
+                <div className="pt-1 grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-500">重复次数 (count)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={flowDoc?.repeat?.count ?? 3}
+                      onChange={(e) => {
+                        const cnt = Math.max(1, parseInt(e.target.value || "1", 10) || 1);
+                        setDirty(true);
+                        setFlowDoc((d) =>
+                          d ? { ...d, repeat: { ...(d.repeat || {}), count: cnt } } : d
+                        );
+                      }}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-amber-200 bg-amber-50/30 rounded-md focus:outline-none focus:ring-1 focus:ring-amber-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-500">间隔 ms (interval_ms)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={flowDoc?.repeat?.interval_ms ?? 0}
+                      onChange={(e) => {
+                        const ms = Math.max(0, parseInt(e.target.value || "0", 10) || 0);
+                        setDirty(true);
+                        setFlowDoc((d) =>
+                          d ? { ...d, repeat: { ...(d.repeat || {}), interval_ms: ms } } : d
+                        );
+                      }}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-amber-200 bg-amber-50/30 rounded-md focus:outline-none focus:ring-1 focus:ring-amber-500"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
             <div className="space-y-1">
               <label className="text-[11px] text-zinc-500">流程默认环境 (default_env)</label>
@@ -1280,6 +1938,57 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               addInterfaceNode(ep, col, paletteInsertFlowPos || undefined)
             }
             onSelectAtom={(a) => addActionNode(a, paletteInsertFlowPos || undefined)}
+            skills={availableSkills}
+            mcpTools={availableMcpTools}
+            onSelectSkill={(sk) => {
+              const targetAtom =
+                atoms.find((a) => a.enabled && a.action === "harness.context") ||
+                atoms.find((a) => a.enabled && a.action === "agent_control.context");
+              if (!targetAtom) {
+                showToast("请先启用 harness 或 agent_control 插件");
+                return;
+              }
+              addActionNode(targetAtom, paletteInsertFlowPos || undefined, {
+                label: `Skill: ${sk.name}`,
+                params: { skills: [sk.name] },
+              });
+            }}
+            onSelectMcpTool={(tool) => {
+              const targetAtom =
+                atoms.find((a) => a.enabled && a.action === "harness.context") ||
+                atoms.find((a) => a.enabled && a.action === "agent_control.context");
+              if (!targetAtom) {
+                showToast("请先启用 harness 或 agent_control 插件");
+                return;
+              }
+              addActionNode(targetAtom, paletteInsertFlowPos || undefined, {
+                label: `MCP: ${tool.name}`,
+                params: { mcp_tools: [tool.name] },
+              });
+            }}
+            flowMode={String(flowDoc?.mode || "once")}
+            flowSettingsShortcut={formatShortcut(shortcuts.flowSettings)}
+            onChangeFlowMode={(nextMode) => {
+              setDirty(true);
+              setFlowDoc((d) => {
+                if (!d) return d;
+                const next: FlowDoc = { ...d, mode: nextMode };
+                if (nextMode === "repeat" && !next.repeat) {
+                  next.repeat = { count: 3, interval_ms: 0 };
+                }
+                return next;
+              });
+              setPaletteOpen(false);
+              if (nextMode === "dataset" || nextMode === "repeat") {
+                setFlowSettingsOpen(true);
+              } else {
+                showToast("已切换为单次执行模式 (once)");
+              }
+            }}
+            onOpenFlowSettings={() => {
+              setPaletteOpen(false);
+              setFlowSettingsOpen(true);
+            }}
             onClose={() => setPaletteOpen(false)}
           />
         )}
@@ -1566,6 +2275,9 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                         const type = schema?.type || "string";
                         const isReq = (inspectedMeta?.params_schema?.required || []).includes(k);
                         const hasEnum = Array.isArray(schema?.enum) && schema.enum.length > 0;
+                        const xWidget = schema?.x_widget as string | undefined;
+                        const isMultiSelectWidget =
+                          xWidget === "skills_multiselect" || xWidget === "mcp_tools_multiselect";
                         const isJson = type === "object" || type === "array";
                         return (
                           <div key={k} className="space-y-1">
@@ -1612,6 +2324,130 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                                 }
                                 className="w-full px-2 py-1.5 text-xs font-mono border border-zinc-200 rounded-md focus:outline-none focus:ring-1 focus:ring-indigo-500"
                               />
+                            ) : isMultiSelectWidget ? (
+                              (() => {
+                                const selected: string[] = Array.isArray(val)
+                                  ? val.map((x: any) => String(x)).filter(Boolean)
+                                  : typeof val === "string" && val.trim()
+                                    ? val.split(",").map((x) => x.trim()).filter(Boolean)
+                                    : [];
+                                const candidates =
+                                  xWidget === "skills_multiselect"
+                                    ? availableSkills.map((s) => ({
+                                        name: s.name,
+                                        badge: s.pack_id || "plugin",
+                                        desc: s.description || "",
+                                      }))
+                                    : availableMcpTools.map((t) => ({
+                                        name: t.name,
+                                        badge: t.pack_id || "mcp",
+                                        desc: t.description || "",
+                                      }));
+                                const toggleItem = (itemName: string) => {
+                                  const next = selected.includes(itemName)
+                                    ? selected.filter((s) => s !== itemName)
+                                    : [...selected, itemName];
+                                  updateInspectedParam(k, next);
+                                };
+                                const inputKey = `${inspectedNode.id}::${k}`;
+                                const customVal = customTagInputs[inputKey] || "";
+                                const addCustom = () => {
+                                  const trimmed = customVal.trim();
+                                  if (!trimmed) return;
+                                  if (!selected.includes(trimmed)) {
+                                    updateInspectedParam(k, [...selected, trimmed]);
+                                  }
+                                  setCustomTagInputs((prev) => ({ ...prev, [inputKey]: "" }));
+                                };
+                                return (
+                                  <div className="space-y-1.5 rounded-md border border-zinc-200 bg-zinc-50/60 p-2">
+                                    {selected.length > 0 && (
+                                      <div className="flex flex-wrap gap-1">
+                                        {selected.map((name) => (
+                                          <span
+                                            key={name}
+                                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[11px] font-mono"
+                                          >
+                                            {name}
+                                            <button
+                                              type="button"
+                                              onClick={() => toggleItem(name)}
+                                              className="text-indigo-500 hover:text-indigo-900"
+                                              title="移除"
+                                            >
+                                              ×
+                                            </button>
+                                          </span>
+                                        ))}
+                                      </div>
+                                    )}
+                                    {candidates.length > 0 ? (
+                                      <div className="flex flex-wrap gap-1 max-h-28 overflow-y-auto pt-0.5">
+                                        {candidates.map((c) => {
+                                          const active = selected.includes(c.name);
+                                          return (
+                                            <button
+                                              key={c.name}
+                                              type="button"
+                                              title={c.desc || c.name}
+                                              onClick={() => toggleItem(c.name)}
+                                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[11px] font-mono transition-colors ${
+                                                active
+                                                  ? "bg-indigo-600 text-white border-indigo-600"
+                                                  : "bg-white text-zinc-700 border-zinc-200 hover:border-indigo-300 hover:bg-indigo-50/40"
+                                              }`}
+                                            >
+                                              <span>{active ? "✓" : "+"}</span>
+                                              <span>{c.name}</span>
+                                              <span
+                                                className={`text-[9px] px-1 rounded ${
+                                                  active
+                                                    ? "bg-indigo-500/70 text-indigo-100"
+                                                    : "bg-zinc-100 text-zinc-400"
+                                                }`}
+                                              >
+                                                {c.badge}
+                                              </span>
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    ) : (
+                                      <div className="text-[10px] text-zinc-400">
+                                        {xWidget === "skills_multiselect"
+                                          ? "暂无已注册 Skill，可下方手动输入名称"
+                                          : "暂无已注册插件 MCP 工具，可下方手动输入名称"}
+                                      </div>
+                                    )}
+                                    <div className="flex items-center gap-1 pt-0.5">
+                                      <input
+                                        value={customVal}
+                                        onChange={(e) =>
+                                          setCustomTagInputs((prev) => ({
+                                            ...prev,
+                                            [inputKey]: e.target.value,
+                                          }))
+                                        }
+                                        onKeyDown={(e) => {
+                                          if (e.key === "Enter") {
+                                            e.preventDefault();
+                                            addCustom();
+                                          }
+                                        }}
+                                        placeholder="手动输入名称后回车添加..."
+                                        className="flex-1 px-1.5 py-1 text-[11px] font-mono border border-zinc-200 rounded bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={addCustom}
+                                        className="px-2 py-1 text-[11px] rounded bg-white border border-zinc-200 text-zinc-600 hover:bg-zinc-100"
+                                      >
+                                        添加
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })()
                             ) : isJson ? (
                               <textarea
                                 rows={3}
@@ -1746,6 +2582,9 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                         saveAs={inspectedNode.data.save_as}
                         metrics={inspectedStepOutput.metrics}
                         charts={inspectedStepOutput.meta?.charts}
+                        attachments={inspectedStepOutput.attachments}
+                        meta={inspectedStepOutput.meta}
+                        savedFileUrls={inspectedStepOutput.saved_file_urls}
                         error={inspectedStepOutput.error}
                         branch={inspectedStepOutput.branch}
                         onCopied={(txt) => showToast(`已复制 ${txt.slice(0, 32)}`)}
@@ -1891,6 +2730,9 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                             saveAs={nodeObj?.data?.save_as}
                             metrics={stepOut.metrics}
                             charts={stepOut.meta?.charts}
+                            attachments={stepOut.attachments}
+                            meta={stepOut.meta}
+                            savedFileUrls={stepOut.saved_file_urls}
                             error={stepOut.error}
                             branch={stepOut.branch}
                             onCopied={(t) => showToast(`已复制 ${t.slice(0, 32)}`)}
@@ -1907,16 +2749,39 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
 
         <ReactFlow
           nodes={nodes}
-          edges={edges.map((e) =>
-            e.id === selectedEdgeId
-              ? {
-                  ...e,
-                  style: { stroke: "#4f46e5", strokeWidth: 2.5 },
-                  markerEnd: { type: MarkerType.ArrowClosed, color: "#4f46e5" },
-                }
-              : e
-          )}
+          edges={(() => {
+            const pairGroups = new Map<string, string[]>();
+            for (const e of edges) {
+              const key = `${e.source}::${e.target}`;
+              const arr = pairGroups.get(key) || [];
+              arr.push(e.id);
+              pairGroups.set(key, arr);
+            }
+            return edges.map((e) => {
+              const group = pairGroups.get(`${e.source}::${e.target}`) || [e.id];
+              const siblingIndex = Math.max(0, group.indexOf(e.id));
+              const isSel = e.id === selectedEdgeId;
+              return {
+                ...e,
+                type: "portSmoothStep",
+                selected: isSel,
+                data: {
+                  ...(e.data || {}),
+                  port: e.sourceHandle || "out",
+                  siblingIndex,
+                  siblingCount: group.length,
+                },
+                style: isSel
+                  ? { stroke: "#4f46e5", strokeWidth: 2.5 }
+                  : e.style || { stroke: "#94a3b8", strokeWidth: 1.75 },
+                markerEnd: isSel
+                  ? { type: MarkerType.ArrowClosed, color: "#4f46e5" }
+                  : e.markerEnd || { type: MarkerType.ArrowClosed, color: "#94a3b8" },
+              };
+            });
+          })()}
           nodeTypes={nodeTypes}
+          edgeTypes={edgeTypes}
           onNodesChange={onNodesChange}
           onNodeDragStart={pushHistory}
           onEdgesChange={onEdgesChange}
@@ -1991,6 +2856,99 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
             style={{ width: 130, height: 85 }}
           />
         </ReactFlow>
+
+        {/* Manual Decide Node-Anchored Floating Popover (non-blocking) */}
+        {pendingDecision && (
+          <div
+            style={
+              decisionAnchor.placement === "dock"
+                ? undefined
+                : { left: `${decisionAnchor.left}px`, top: `${decisionAnchor.top}px` }
+            }
+            className={`${
+              decisionAnchor.placement === "dock" ? "absolute bottom-4 right-4" : "absolute"
+            } z-40 w-[360px] max-h-[68vh] bg-white rounded-xl shadow-2xl border border-amber-300/90 overflow-hidden flex flex-col`}
+          >
+            <div className="px-3.5 py-2.5 bg-amber-50/85 border-b border-amber-200/80 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse shrink-0" />
+                <h3 className="text-xs font-semibold text-zinc-900 truncate">
+                  {pendingDecision.title}
+                </h3>
+              </div>
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 shrink-0">
+                等待决策
+              </span>
+            </div>
+
+            <div className="p-3.5 overflow-y-auto space-y-3">
+              {pendingDecision.message && (
+                <div className="text-[11.5px] text-zinc-700 whitespace-pre-wrap break-words leading-relaxed bg-zinc-50 border border-zinc-200/70 rounded-lg px-2.5 py-2 max-h-32 overflow-y-auto">
+                  {pendingDecision.message}
+                </div>
+              )}
+
+              {pendingDecision.options.length > 0 && (
+                <div className="space-y-1.5">
+                  {pendingDecision.options.map((opt) => {
+                    const selected = decisionChoice === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setDecisionChoice(opt.value)}
+                        className={`w-full text-left px-2.5 py-2 rounded-lg border transition-all ${
+                          selected
+                            ? "bg-indigo-50/75 border-indigo-400 ring-1 ring-indigo-300"
+                            : "bg-white border-zinc-200 hover:bg-zinc-50"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11.5px] font-medium text-zinc-900">{opt.label}</span>
+                          <code className="text-[9.5px] font-mono text-zinc-400">{opt.value}</code>
+                        </div>
+                        {opt.description && (
+                          <div className="text-[10.5px] text-zinc-500 mt-0.5 leading-snug">
+                            {opt.description}
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {pendingDecision.allow_input && (
+                <textarea
+                  rows={2}
+                  value={decisionComment}
+                  onChange={(e) => setDecisionComment(e.target.value)}
+                  placeholder={pendingDecision.input_placeholder}
+                  className="w-full px-2.5 py-1.5 text-[11.5px] border border-zinc-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-indigo-500 resize-none"
+                />
+              )}
+            </div>
+
+            <div className="px-3.5 py-2.5 bg-zinc-50 border-t border-zinc-200 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                disabled={decisionSubmitting}
+                onClick={() => handleSubmitDecision("reject")}
+                className="px-2.5 py-1 rounded-md bg-white border border-rose-200 text-rose-700 text-[11px] font-medium hover:bg-rose-50 disabled:opacity-50"
+              >
+                {pendingDecision.reject_label}
+              </button>
+              <button
+                type="button"
+                disabled={decisionSubmitting}
+                onClick={() => handleSubmitDecision("confirm")}
+                className="px-3 py-1 rounded-md bg-zinc-900 text-white text-[11px] font-medium hover:bg-zinc-800 disabled:opacity-50"
+              >
+                {decisionSubmitting ? "提交中..." : pendingDecision.confirm_label}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

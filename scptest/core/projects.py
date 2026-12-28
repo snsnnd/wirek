@@ -101,9 +101,19 @@ def _count_runs(path: Path) -> int:
 
 
 def _count_scripts(path: Path) -> int:
+    from ..plugins.logic.polyglot import SUPPORTED_SCRIPT_EXTS
+
     if not path.is_dir():
         return 0
-    return sum(1 for p in path.iterdir() if p.is_file() and p.suffix.lower() == ".py" and not p.name.startswith("_"))
+    cnt = 0
+    for p in path.rglob("*"):
+        if not p.is_file() or p.suffix.lower() not in SUPPORTED_SCRIPT_EXTS:
+            continue
+        rel_parts = p.relative_to(path).parts
+        if any(part.startswith("_") or part.startswith(".") or part == "__pycache__" for part in rel_parts):
+            continue
+        cnt += 1
+    return cnt
 
 
 def build_project_registry(
@@ -694,19 +704,94 @@ def delete_project_interface(root_dir: Path, project_id: str, name: str, source:
     return True
 
 
-def _normalize_script_name(name: str) -> str:
-    raw = str(name or "").strip()
-    if raw.lower().endswith(".py"):
-        raw = raw[:-3]
-    if not raw or raw in (".", "..") or "/" in raw or "\\" in raw or "\x00" in raw:
+def _safe_rel_path(base: Path, rel: str) -> Path:
+    base_resolved = base.resolve()
+    target = (base_resolved / rel).resolve()
+    if target == base_resolved or not target.is_relative_to(base_resolved):
+        raise ValueError(f"非法相对路径: {rel!r}")
+    return target
+
+
+def _resolve_script_path_info(name: str) -> tuple[str, str, str]:
+    """解析脚本名称为 (canonical_name, rel_path, ext)。
+
+    兼容规则：
+      - .py（或无后缀）保持向后兼容：canonical_name 不带 .py（如 'utils/calc'），rel_path='utils/calc.py'
+      - 多语言脚本（.sh/.ps1/.js/.bat/.cmd）保留后缀：canonical_name='utils/check.sh'，rel_path='utils/check.sh'
+    """
+    from ..plugins.logic.polyglot import POLYGLOT_SCRIPT_EXTS, SUPPORTED_SCRIPT_EXTS
+
+    raw = str(name or "").strip().replace("\\", "/").strip("/")
+    if not raw or "\x00" in raw:
         raise ValueError(f"非法脚本名: {name!r}")
-    if not re.fullmatch(r"[0-9A-Za-z_][0-9A-Za-z0-9_\-]*", raw):
-        raise ValueError(f"脚本名仅支持字母、数字、下划线与横线，且不能以横线开头: {name!r}")
-    return raw
+
+    ext = ".py"
+    stem_raw = raw
+    lower = raw.lower()
+    for cand in SUPPORTED_SCRIPT_EXTS:
+        if lower.endswith(cand):
+            ext = cand
+            stem_raw = raw[: -len(cand)]
+            break
+
+    parts = [seg for seg in stem_raw.split("/") if seg != ""]
+    if not parts:
+        raise ValueError(f"非法脚本名: {name!r}")
+    for seg in parts:
+        if seg in (".", "..", "__pycache__") or not re.fullmatch(r"[0-9A-Za-z_][0-9A-Za-z0-9_\-]*", seg):
+            supported_str = "/".join(SUPPORTED_SCRIPT_EXTS)
+            raise ValueError(
+                f"脚本路径仅支持字母、数字、下划线与横线，且扩展名仅支持 {supported_str}: {name!r}"
+            )
+    stem_path = "/".join(parts)
+    rel_path = f"{stem_path}{ext}"
+    canonical = f"{stem_path}{ext}" if ext in POLYGLOT_SCRIPT_EXTS else stem_path
+    return canonical, rel_path, ext
+
+
+def _normalize_script_name(name: str) -> str:
+    canonical, _, _ = _resolve_script_path_info(name)
+    return canonical
+
+
+def _normalize_script_folder(folder: str) -> str:
+    raw = str(folder or "").strip().replace("\\", "/").strip("/")
+    if not raw or "\x00" in raw:
+        raise ValueError(f"非法脚本文件夹名: {folder!r}")
+    parts = [seg for seg in raw.split("/") if seg != ""]
+    if not parts:
+        raise ValueError(f"非法脚本文件夹名: {folder!r}")
+    for seg in parts:
+        if seg in (".", "..", "__pycache__") or seg.startswith(".") or not re.fullmatch(r"[0-9A-Za-z_][0-9A-Za-z0-9_\-]*", seg):
+            raise ValueError(f"文件夹名仅支持字母、数字、下划线与横线: {folder!r}")
+    return "/".join(parts)
+
+
+def list_project_script_folders(root_dir: Path, project_id: str) -> list[str]:
+    sdir = project_subdir(root_dir, project_id, "scripts")
+    if not sdir.is_dir():
+        return []
+    folders: list[str] = []
+    for p in sorted(sdir.rglob("*")):
+        if not p.is_dir():
+            continue
+        rel_parts = p.relative_to(sdir).parts
+        if any(part.startswith(".") or part == "__pycache__" for part in rel_parts):
+            continue
+        folders.append("/".join(rel_parts))
+    return folders
+
+
+def create_project_script_folder(root_dir: Path, project_id: str, folder: str) -> dict[str, Any]:
+    rel = _normalize_script_folder(folder)
+    sdir = project_subdir(root_dir, project_id, "scripts")
+    target = _safe_rel_path(sdir, rel)
+    target.mkdir(parents=True, exist_ok=True)
+    return {"ok": True, "path": rel}
 
 
 def _inspect_script_ast(source: str, filename: str) -> tuple[list[str], str]:
-    """静态解析脚本 AST：提取 @action(...) 声明的动作名并检测语法错误（不执行用户代码）。"""
+    """静态解析 Python 脚本 AST：提取 @action(...) 声明的动作名并检测语法错误（不执行用户代码）。"""
     import ast
 
     try:
@@ -742,24 +827,53 @@ def _inspect_script_ast(source: str, filename: str) -> tuple[list[str], str]:
     return actions, ""
 
 
+def _inspect_script(source: str, filename: str, ext: str) -> tuple[list[str], str]:
+    """按脚本语言静态提取 @action 名称并检查声明语法。"""
+    if ext == ".py":
+        return _inspect_script_ast(source, filename)
+    from ..plugins.logic.polyglot import parse_polyglot_header
+
+    meta, err = parse_polyglot_header(source, filename)
+    if err:
+        return [], err
+    if meta and meta.get("name"):
+        return [str(meta["name"])], ""
+    return [], ""
+
+
 def list_project_scripts(root_dir: Path, project_id: str) -> list[dict[str, Any]]:
+    from ..plugins.logic.polyglot import SCRIPT_LANGUAGE_MAP, SUPPORTED_SCRIPT_EXTS
+
     sdir = project_subdir(root_dir, project_id, "scripts")
     if not sdir.is_dir():
         return []
     items: list[dict[str, Any]] = []
-    for p in sorted(sdir.glob("*.py")):
+    for p in sorted(sdir.rglob("*")):
         if not p.is_file():
             continue
+        ext = p.suffix.lower()
+        if ext not in SUPPORTED_SCRIPT_EXTS:
+            continue
+        rel_parts = p.relative_to(sdir).parts
+        if any(part.startswith(".") or part == "__pycache__" for part in rel_parts):
+            continue
+        rel_posix = p.relative_to(sdir).as_posix()
+        canonical_name = p.relative_to(sdir).with_suffix("").as_posix() if ext == ".py" else rel_posix
+        folder = "/".join(rel_parts[:-1]) if len(rel_parts) > 1 else ""
         try:
             content = p.read_text(encoding="utf-8-sig")
         except Exception:
             content = ""
-        actions, syntax_err = _inspect_script_ast(content, p.name)
+        actions, syntax_err = _inspect_script(content, p.name, ext)
         st = p.stat()
         items.append({
-            "name": p.stem,
+            "name": canonical_name,
+            "rel_path": rel_posix,
             "filename": p.name,
-            "autoload": not p.name.startswith("_"),
+            "ext": ext,
+            "language": SCRIPT_LANGUAGE_MAP.get(ext, "text"),
+            "folder": folder,
+            "autoload": not any(part.startswith("_") for part in rel_parts),
             "actions": actions,
             "syntax_error": syntax_err,
             "size": st.st_size,
@@ -769,18 +883,24 @@ def list_project_scripts(root_dir: Path, project_id: str) -> list[dict[str, Any]
 
 
 def load_project_script(root_dir: Path, project_id: str, name: str) -> dict[str, Any]:
-    stem = _normalize_script_name(name)
+    from ..plugins.logic.polyglot import SCRIPT_LANGUAGE_MAP
+
+    canonical, rel_path, ext = _resolve_script_path_info(name)
     sdir = project_subdir(root_dir, project_id, "scripts")
-    p = _safe_child(sdir, f"{stem}.py")
+    p = _safe_rel_path(sdir, rel_path)
     if not p.is_file():
-        raise FileNotFoundError(f"项目 {project_id} 中未找到脚本: {stem}.py")
+        raise FileNotFoundError(f"项目 {project_id} 中未找到脚本: {rel_path}")
     content = p.read_text(encoding="utf-8-sig")
-    actions, syntax_err = _inspect_script_ast(content, p.name)
+    actions, syntax_err = _inspect_script(content, p.name, ext)
     st = p.stat()
+    rel_parts = p.relative_to(sdir).parts
     return {
-        "name": stem,
+        "name": canonical,
+        "rel_path": rel_path,
         "filename": p.name,
-        "autoload": not p.name.startswith("_"),
+        "ext": ext,
+        "language": SCRIPT_LANGUAGE_MAP.get(ext, "text"),
+        "autoload": not any(part.startswith("_") for part in rel_parts),
         "content": content,
         "actions": actions,
         "syntax_error": syntax_err,
@@ -797,23 +917,26 @@ def save_project_script(
     *,
     validate_syntax: bool = True,
 ) -> dict[str, Any]:
-    stem = _normalize_script_name(name)
+    canonical, rel_path, ext = _resolve_script_path_info(name)
     text = str(content if content is not None else "")
-    filename = f"{stem}.py"
-    actions, syntax_err = _inspect_script_ast(text, filename)
+    actions, syntax_err = _inspect_script(text, Path(rel_path).name, ext)
     if validate_syntax and syntax_err:
-        raise ValueError(f"Python 语法校验未通过: {syntax_err}")
+        label = "Python 语法校验未通过" if ext == ".py" else "脚本 @action 元数据校验未通过"
+        raise ValueError(f"{label}: {syntax_err}")
 
     sdir = project_subdir(root_dir, project_id, "scripts")
-    sdir.mkdir(parents=True, exist_ok=True)
-    p = _safe_child(sdir, filename)
+    p = _safe_rel_path(sdir, rel_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(text, encoding="utf-8")
 
-    out = load_project_script(root_dir, project_id, stem)
+    out = load_project_script(root_dir, project_id, canonical)
     # 若为自动加载脚本且无语法错误，尝试加载以返回最新推导出的动作 Schema 与运行时加载错误
     if out["autoload"] and not out["syntax_error"]:
         reg = build_project_registry(root_dir, project_id)
-        out["load_errors"] = [e for e in reg.list_load_errors() if e.get("source") == f"project_script:{filename}"]
+        out["load_errors"] = [
+            e for e in reg.list_load_errors()
+            if e.get("source") in (f"project_script:{rel_path}", f"project_script:{p.name}")
+        ]
         out["actions_meta"] = [reg.get_step(a).describe() for a in actions if reg.has_step(a)]
     else:
         out["load_errors"] = []
@@ -822,9 +945,9 @@ def save_project_script(
 
 
 def delete_project_script(root_dir: Path, project_id: str, name: str) -> bool:
-    stem = _normalize_script_name(name)
+    _, rel_path, _ = _resolve_script_path_info(name)
     sdir = project_subdir(root_dir, project_id, "scripts")
-    p = _safe_child(sdir, f"{stem}.py")
+    p = _safe_rel_path(sdir, rel_path)
     if not p.is_file():
         return False
     p.unlink()

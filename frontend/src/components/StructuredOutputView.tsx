@@ -6,10 +6,15 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
+  Image as ImageIcon,
   Maximize2,
+  MessageSquareText,
   RotateCcw,
+  Wrench,
   X,
 } from "lucide-react";
+import { AgentActionsView, AgentReplyView, isAgentOutput } from "./AgentOutputPanel";
 
 export interface ChartSpec {
   title?: string;
@@ -32,11 +37,23 @@ export interface ChartSpec {
   values?: number[];
 }
 
+export interface ResolvedImage {
+  src: string;
+  name: string;
+  width?: number;
+  height?: number;
+  size?: number;
+  contentType?: string;
+}
+
 interface StructuredOutputViewProps {
   value: any;
   saveAs?: string;
   metrics?: Record<string, any>;
   charts?: ChartSpec[];
+  attachments?: any[];
+  meta?: Record<string, any>;
+  savedFileUrls?: Record<string, string>;
   error?: string;
   branch?: string;
   onCopied?: (text: string) => void;
@@ -849,43 +866,395 @@ const TreeNode: React.FC<{
   );
 };
 
-function tryParseJsonString(raw: any): any {
-  if (typeof raw !== "string") return raw;
-  const trimmed = raw.trim();
-  if (!trimmed) return raw;
-  if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
-    try {
-      return JSON.parse(trimmed);
-    } catch {
-      return raw;
+function extractBalancedJson(text: string): { parsed: any; restLines: string[] } | null {
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch !== "{" && ch !== "[") continue;
+    const open = ch;
+    const close = ch === "{" ? "}" : "]";
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    for (let j = i; j < text.length; j++) {
+      const c = text[j];
+      if (inStr) {
+        if (esc) {
+          esc = false;
+        } else if (c === "\\") {
+          esc = true;
+        } else if (c === '"') {
+          inStr = false;
+        }
+        continue;
+      }
+      if (c === '"') {
+        inStr = true;
+      } else if (c === open) {
+        depth++;
+      } else if (c === close) {
+        depth--;
+        if (depth === 0) {
+          const candidate = text.slice(i, j + 1);
+          try {
+            const parsed = JSON.parse(candidate);
+            if (parsed !== null && typeof parsed === "object") {
+              const before = text.slice(0, i);
+              const after = text.slice(j + 1);
+              const restLines = [...before.split(/\r?\n/), ...after.split(/\r?\n/)]
+                .map((s) => s.trim())
+                .filter(Boolean);
+              return { parsed, restLines };
+            }
+          } catch {
+            // keep scanning
+          }
+          break;
+        }
+      }
     }
   }
+  return null;
+}
+
+function parseMixedOutput(raw: any): { value: any; extraLines: string[] } {
+  if (typeof raw !== "string") return { value: raw, extraLines: [] };
+  const trimmed = raw.trim();
+  if (!trimmed) return { value: raw, extraLines: [] };
+
+  // 1. Pure JSON object / array
+  if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+    try {
+      return { value: JSON.parse(trimmed), extraLines: [] };
+    } catch {
+      // fall through to mixed parser
+    }
+  }
+
+  // 2. HTTP status prefix: "200 {...}"
   const m = trimmed.match(/^(\d{3})\s+([\{\[][\s\S]*[\}\]])$/);
   if (m) {
     try {
-      return JSON.parse(m[2]);
+      return { value: JSON.parse(m[2]), extraLines: [] };
     } catch {
-      return raw;
+      // fall through
     }
   }
-  return raw;
+
+  // 3. Mixed stdout: JSON line(s) + extra log / artifact path lines
+  const lines = trimmed.split(/\r?\n/);
+  if (lines.length > 1) {
+    for (let idx = 0; idx < lines.length; idx++) {
+      const ln = lines[idx].trim();
+      if ((ln.startsWith("{") && ln.endsWith("}")) || (ln.startsWith("[") && ln.endsWith("]"))) {
+        try {
+          const parsed = JSON.parse(ln);
+          if (parsed !== null && typeof parsed === "object") {
+            const extraLines = lines
+              .filter((_, i) => i !== idx)
+              .map((s) => s.trim())
+              .filter(Boolean);
+            return { value: parsed, extraLines };
+          }
+        } catch {
+          // continue
+        }
+      }
+    }
+  }
+
+  // 4. Multi-line balanced JSON block embedded in plain text
+  const embedded = extractBalancedJson(trimmed);
+  if (embedded) {
+    return { value: embedded.parsed, extraLines: embedded.restLines };
+  }
+
+  return { value: raw, extraLines: [] };
 }
+
+function splitTaggedLine(line: string): { tag?: string; body: string } {
+  const m = line.match(/^([A-Za-z][A-Za-z0-9_-]{0,12})\s+(.+)$/);
+  if (m && (/[\\/]/.test(m[2]) || /\.[a-z0-9]{1,5}$/i.test(m[2]))) {
+    return { tag: m[1].toUpperCase(), body: m[2].trim() };
+  }
+  return { body: line };
+}
+
+
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp)(\?.*)?$/i;
+
+function isImageLike(name?: string, contentType?: string): boolean {
+  if (typeof contentType === "string" && contentType.toLowerCase().startsWith("image/")) {
+    return true;
+  }
+  if (typeof name === "string" && IMAGE_EXT_RE.test(name.trim())) {
+    return true;
+  }
+  return false;
+}
+
+function fmtBytes(n?: number): string {
+  if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) return "";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function extractOutputImages(
+  attachments?: any[],
+  meta?: Record<string, any>,
+  savedFileUrls?: Record<string, string>,
+  value?: any
+): ResolvedImage[] {
+  const out: ResolvedImage[] = [];
+  const seenSrc = new Set<string>();
+  const pushImg = (img: ResolvedImage) => {
+    if (!img.src || seenSrc.has(img.src)) return;
+    seenSrc.add(img.src);
+    out.push(img);
+  };
+
+  const metaW = typeof meta?.width === "number" ? meta.width : undefined;
+  const metaH = typeof meta?.height === "number" ? meta.height : undefined;
+
+  if (Array.isArray(attachments)) {
+    for (const att of attachments) {
+      if (!att || typeof att !== "object") continue;
+      const name = String(att.name || att.saved_file || "image.png");
+      const ct = String(att.content_type || "");
+      const savedUrl = att.saved_file && savedFileUrls ? savedFileUrls[att.saved_file] : "";
+      const src =
+        (typeof att.data_url === "string" && att.data_url) ||
+        (typeof att.url === "string" && att.url) ||
+        savedUrl ||
+        "";
+      if (src && (src.startsWith("data:image/") || isImageLike(name, ct) || isImageLike(src))) {
+        pushImg({
+          src,
+          name,
+          width: typeof att.width === "number" ? att.width : metaW,
+          height: typeof att.height === "number" ? att.height : metaH,
+          size: typeof att.size === "number" ? att.size : undefined,
+          contentType: ct || undefined,
+        });
+      }
+    }
+  }
+
+  if (savedFileUrls && typeof savedFileUrls === "object") {
+    for (const [rel, url] of Object.entries(savedFileUrls)) {
+      if (typeof url === "string" && url && isImageLike(rel)) {
+        const base = rel.includes("/") ? rel.slice(rel.lastIndexOf("/") + 1) : rel;
+        pushImg({ src: url, name: base, width: metaW, height: metaH });
+      }
+    }
+  }
+
+  const metaImages = Array.isArray(meta?.images)
+    ? meta!.images
+    : meta?.image && typeof meta.image === "object"
+    ? [meta.image]
+    : [];
+  for (let i = 0; i < metaImages.length; i++) {
+    const item = metaImages[i];
+    if (!item) continue;
+    if (typeof item === "string" && item.startsWith("data:image/")) {
+      pushImg({ src: item, name: `image_${i + 1}.png`, width: metaW, height: metaH });
+    } else if (typeof item === "object") {
+      const src =
+        item.data_url ||
+        item.url ||
+        item.src ||
+        (typeof item.base64 === "string"
+          ? item.base64.startsWith("data:")
+            ? item.base64
+            : `data:${item.content_type || "image/png"};base64,${item.base64}`
+          : "");
+      if (typeof src === "string" && src) {
+        pushImg({
+          src,
+          name: String(item.name || item.title || `image_${i + 1}.png`),
+          width: typeof item.width === "number" ? item.width : metaW,
+          height: typeof item.height === "number" ? item.height : metaH,
+          size: typeof item.size === "number" ? item.size : undefined,
+        });
+      }
+    }
+  }
+
+  if (typeof value === "string" && value.startsWith("data:image/")) {
+    pushImg({ src: value, name: "output.png", width: metaW, height: metaH });
+  } else if (value && typeof value === "object" && !Array.isArray(value)) {
+    const dataUrl = value.data_url || value.image_data_url;
+    if (typeof dataUrl === "string" && dataUrl.startsWith("data:image/")) {
+      pushImg({ src: dataUrl, name: String(value.name || "output.png"), width: metaW, height: metaH });
+    }
+  }
+
+  return out;
+}
+
+export const ImagePreviewCard: React.FC<{ image: ResolvedImage }> = ({ image }) => {
+  const [modalOpen, setModalOpen] = useState(false);
+  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
+
+  useEffect(() => {
+    if (!modalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setModalOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [modalOpen]);
+
+  const w = image.width || naturalSize?.w;
+  const h = image.height || naturalSize?.h;
+  const sizeLabel = fmtBytes(image.size);
+
+  return (
+    <>
+      <div className="bg-white border border-zinc-200/80 rounded-lg overflow-hidden">
+        <div className="px-2.5 py-1.5 bg-zinc-50/90 border-b border-zinc-200/70 flex items-center justify-between gap-2 text-[10px]">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <ImageIcon className="w-3 h-3 text-indigo-500 shrink-0" />
+            <span className="font-mono text-zinc-700 truncate" title={image.name}>
+              {image.name}
+            </span>
+            {w && h ? (
+              <span className="px-1.5 py-0.5 rounded bg-zinc-200/70 text-zinc-600 font-mono text-[9.5px] shrink-0">
+                {w}×{h}
+              </span>
+            ) : null}
+            {sizeLabel ? (
+              <span className="text-zinc-400 font-mono text-[9.5px] shrink-0">{sizeLabel}</span>
+            ) : null}
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <a
+              href={image.src}
+              download={image.name}
+              title="下载原图"
+              className="p-1 rounded hover:bg-zinc-200/70 text-zinc-500 hover:text-zinc-800"
+            >
+              <Download className="w-3 h-3" />
+            </a>
+            <button
+              type="button"
+              onClick={() => setModalOpen(true)}
+              title="放大查看原图"
+              className="p-1 rounded hover:bg-zinc-200/70 text-zinc-500 hover:text-zinc-800"
+            >
+              <Maximize2 className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+        <div
+          onClick={() => setModalOpen(true)}
+          className="bg-zinc-100/80 p-2 flex items-center justify-center cursor-zoom-in"
+        >
+          <img
+            src={image.src}
+            alt={image.name}
+            onLoad={(e) => {
+              const el = e.currentTarget;
+              if (el.naturalWidth && el.naturalHeight) {
+                setNaturalSize({ w: el.naturalWidth, h: el.naturalHeight });
+              }
+            }}
+            className="max-h-[260px] max-w-full object-contain rounded shadow-xs"
+          />
+        </div>
+      </div>
+
+      {modalOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            onClick={() => setModalOpen(false)}
+            className="fixed inset-0 z-[100] bg-zinc-900/75 backdrop-blur-[2px] flex items-center justify-center p-6"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="max-w-[94vw] max-h-[92vh] bg-white border border-zinc-200 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+            >
+              <div className="px-4 py-2.5 bg-zinc-50 border-b border-zinc-200 flex items-center justify-between gap-4">
+                <div className="flex items-center gap-2 min-w-0 text-xs">
+                  <ImageIcon className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                  <span className="font-mono font-semibold text-zinc-800 truncate">{image.name}</span>
+                  {w && h ? (
+                    <span className="px-1.5 py-0.5 rounded bg-zinc-200/70 text-zinc-600 font-mono text-[10px]">
+                      {w}×{h}
+                    </span>
+                  ) : null}
+                  {sizeLabel ? (
+                    <span className="text-zinc-400 font-mono text-[10px]">{sizeLabel}</span>
+                  ) : null}
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <a
+                    href={image.src}
+                    download={image.name}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-zinc-200 bg-white text-[11px] text-zinc-700 hover:bg-zinc-50"
+                  >
+                    <Download className="w-3 h-3" />
+                    下载
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setModalOpen(false)}
+                    title="关闭 (Esc)"
+                    className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-800 hover:bg-zinc-200/70"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+              <div className="flex-1 overflow-auto bg-zinc-900/5 p-4 flex items-center justify-center">
+                <img
+                  src={image.src}
+                  alt={image.name}
+                  className="max-w-[88vw] max-h-[80vh] object-contain rounded shadow"
+                />
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+    </>
+  );
+};
 
 export const StructuredOutputView: React.FC<StructuredOutputViewProps> = ({
   value: rawValue,
   saveAs,
   metrics,
   charts: explicitCharts,
+  attachments,
+  meta,
+  savedFileUrls,
   error,
   branch,
   onCopied,
 }) => {
-  const value = useMemo(() => tryParseJsonString(rawValue), [rawValue]);
+  const { value, extraLines } = useMemo(() => parseMixedOutput(rawValue), [rawValue]);
   const { charts, isExplicit } = useMemo(
     () => normalizeCharts(explicitCharts, value),
     [explicitCharts, value]
   );
-  const [mode, setMode] = useState<"tree" | "chart" | "raw">(isExplicit ? "chart" : "tree");
+  const images = useMemo(
+    () => extractOutputImages(attachments, meta, savedFileUrls, value),
+    [attachments, meta, savedFileUrls, value]
+  );
+  const agentOutput = useMemo(() => (isAgentOutput(value) ? value : null), [value]);
+  const agentActionsCount = agentOutput && Array.isArray(agentOutput.actions) ? agentOutput.actions.length : 0;
+  const defaultMode: "agent" | "actions" | "image" | "tree" | "chart" | "raw" =
+    agentOutput ? "agent" : images.length > 0 ? "image" : isExplicit ? "chart" : "tree";
+  const [mode, setMode] = useState<"agent" | "actions" | "image" | "tree" | "chart" | "raw">(defaultMode);
+  useEffect(() => {
+    setMode(defaultMode);
+  }, [defaultMode, rawValue, attachments]);
   const [copiedFlag, setCopiedFlag] = useState(false);
 
   const copyText = (text: string) => {
@@ -903,6 +1272,48 @@ export const StructuredOutputView: React.FC<StructuredOutputViewProps> = ({
       {/* Toolbar: tree / chart / raw switch + copy */}
       <div className="flex items-center justify-between gap-2">
         <div className="inline-flex items-center rounded-md bg-zinc-200/70 p-0.5 text-[10px]">
+          {agentOutput && (
+            <>
+              <button
+                type="button"
+                onClick={() => setMode("agent")}
+                className={`px-2 py-0.5 rounded font-medium inline-flex items-center gap-1 transition-colors ${
+                  mode === "agent"
+                    ? "bg-white text-violet-700 shadow-sm"
+                    : "text-zinc-500 hover:text-zinc-800"
+                }`}
+              >
+                <MessageSquareText className="w-2.5 h-2.5" />
+                回复
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode("actions")}
+                className={`px-2 py-0.5 rounded font-medium inline-flex items-center gap-1 transition-colors ${
+                  mode === "actions"
+                    ? "bg-white text-violet-700 shadow-sm"
+                    : "text-zinc-500 hover:text-zinc-800"
+                }`}
+              >
+                <Wrench className="w-2.5 h-2.5" />
+                动作记录{agentActionsCount > 0 ? ` (${agentActionsCount})` : ""}
+              </button>
+            </>
+          )}
+          {images.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setMode("image")}
+              className={`px-2 py-0.5 rounded font-medium inline-flex items-center gap-1 transition-colors ${
+                mode === "image"
+                  ? "bg-white text-indigo-700 shadow-sm"
+                  : "text-zinc-500 hover:text-zinc-800"
+              }`}
+            >
+              <ImageIcon className="w-2.5 h-2.5" />
+              图像{images.length > 1 ? ` (${images.length})` : ""}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setMode("tree")}
@@ -977,7 +1388,26 @@ export const StructuredOutputView: React.FC<StructuredOutputViewProps> = ({
       )}
 
       {/* Output Body */}
-      {mode === "chart" && charts.length > 0 ? (
+      {mode === "agent" && agentOutput ? (
+        <AgentReplyView
+          data={agentOutput}
+          onCopy={copyText}
+          onOpenActions={() => setMode("actions")}
+        />
+      ) : mode === "actions" && agentOutput ? (
+        <AgentActionsView data={agentOutput} onCopy={copyText} />
+      ) : mode === "image" && images.length > 0 ? (
+        <div className="space-y-2">
+          {images.map((img, idx) => (
+            <ImagePreviewCard key={`${img.name}_${idx}`} image={img} />
+          ))}
+          {typeof value === "string" && value.trim() && !value.startsWith("data:image/") && (
+            <div className="px-2.5 py-1.5 rounded-md bg-white border border-zinc-200/80 text-[11px] font-mono text-zinc-600 break-all">
+              {value}
+            </div>
+          )}
+        </div>
+      ) : mode === "chart" && charts.length > 0 ? (
         <div className="space-y-2">
           {charts.map((c, idx) => (
             <WaveformSvgChart key={idx} spec={c} />
@@ -988,22 +1418,59 @@ export const StructuredOutputView: React.FC<StructuredOutputViewProps> = ({
           {typeof value === "string" ? value : JSON.stringify(value ?? {}, null, 2)}
         </pre>
       ) : isComplex ? (
-        <div className="bg-white border border-zinc-200/80 rounded-lg p-1.5 divide-y divide-zinc-100/80">
-          {Object.entries(value).length === 0 ? (
-            <div className="px-2 py-3 text-center text-[11px] text-zinc-400">空对象 {"{}"}</div>
-          ) : (
-            Object.entries(value).map(([k, v]) => (
-              <TreeNode
-                key={k}
-                k={k}
-                val={v}
-                path={k}
-                saveAs={saveAs}
-                onCopyExpr={copyText}
-              />
-            ))
+        <div className="space-y-2">
+          <div className="bg-white border border-zinc-200/80 rounded-lg p-1.5 divide-y divide-zinc-100/80">
+            {Object.entries(value).length === 0 ? (
+              <div className="px-2 py-3 text-center text-[11px] text-zinc-400">空对象 {"{}"}</div>
+            ) : (
+              Object.entries(value).map(([k, v]) => (
+                <TreeNode
+                  key={k}
+                  k={k}
+                  val={v}
+                  path={k}
+                  saveAs={saveAs}
+                  onCopyExpr={copyText}
+                />
+              ))
+            )}
+          </div>
+          {extraLines.length > 0 && (
+            <div className="bg-white border border-zinc-200/80 rounded-lg p-2 space-y-1">
+              <div className="text-[10px] font-medium text-zinc-400 px-1">附加输出 ({extraLines.length})</div>
+              {extraLines.map((line, i) => {
+                const { tag, body } = splitTaggedLine(line);
+                return (
+                  <div
+                    key={i}
+                    className="group flex items-start justify-between gap-2 px-1.5 py-1 rounded hover:bg-zinc-50 text-[11px] font-mono"
+                  >
+                    <div className="flex items-start gap-1.5 min-w-0">
+                      {tag && (
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200/70 text-[9.5px] font-semibold shrink-0">
+                          {tag}
+                        </span>
+                      )}
+                      <span className="text-zinc-700 break-all leading-relaxed">{body}</span>
+                    </div>
+                    <button
+                      type="button"
+                      title="复制内容"
+                      onClick={() => copyText(body)}
+                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-zinc-400 hover:text-indigo-600 hover:bg-indigo-50 transition-opacity shrink-0"
+                    >
+                      <Copy className="w-3 h-3" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
           )}
         </div>
+      ) : typeof value === "string" && value.includes("\n") ? (
+        <pre className="text-[11px] font-mono text-zinc-700 bg-white border border-zinc-200/80 rounded-lg p-2.5 overflow-x-auto whitespace-pre-wrap break-all leading-relaxed">
+          {value}
+        </pre>
       ) : (
         <div className="bg-white border border-zinc-200/80 rounded-lg p-2.5 flex items-center justify-between gap-2">
           <ValuePill val={value} />

@@ -58,6 +58,8 @@ class _JobState:
     events: list[dict[str, Any]] = field(default_factory=list)
     result: dict[str, Any] | None = None
     error: str = ""
+    pending_input: dict[str, Any] | None = None
+    _input_response: dict[str, Any] | None = None
     cond: threading.Condition = field(default_factory=threading.Condition)
     done: bool = False
 
@@ -75,6 +77,7 @@ class _JobState:
                 "finished_at": self.finished_at,
                 "event_count": len(self.events),
                 "last_event": self.events[-1] if self.events else None,
+                "pending_input": self.pending_input,
                 "error": self.error,
             }
             if include_result and self.result is not None:
@@ -119,6 +122,11 @@ class JobManager:
         run_kwargs.setdefault("cancel_token", st.cancel_token)
         tok = run_kwargs["cancel_token"]
         st.cancel_token = tok
+        setattr(
+            tok,
+            "_request_input",
+            lambda payload, timeout_s=0.0: self.request_input(job_id, payload, timeout_s=timeout_s),
+        )
 
         def _append_event(ev: dict[str, Any]) -> None:
             with st.cond:
@@ -127,6 +135,12 @@ class JobManager:
 
         def _on_progress(ev: dict[str, Any]) -> None:
             payload = {"type": "step", "job_id": job_id, "phase": "end", **ev}
+            if payload.get("phase") == "stream" and not payload.get("node_id"):
+                with st.cond:
+                    for prev in reversed(st.events):
+                        if prev.get("phase") == "start" and prev.get("node_id"):
+                            payload["node_id"] = prev["node_id"]
+                            break
             _append_event(payload)
             if callable(user_cb):
                 try:
@@ -198,12 +212,18 @@ class JobManager:
         t.start()
         return st.snapshot(include_result=False)
 
-    def get(self, job_id: str, *, include_result: bool = True) -> dict[str, Any] | None:
+    def get(self, job_id: str, *, include_result: bool = True, events_from: int = -1) -> dict[str, Any] | None:
         with self._lock:
             st = self._jobs.get(job_id)
         if st is None:
             return None
-        return st.snapshot(include_result=include_result)
+        snap = st.snapshot(include_result=include_result)
+        if events_from >= 0:
+            with st.cond:
+                start = max(0, int(events_from))
+                snap["events"] = list(st.events[start:])
+                snap["next_event_index"] = len(st.events)
+        return snap
 
     def list_jobs(self, limit: int = 50) -> list[dict[str, Any]]:
         with self._lock:
@@ -221,6 +241,91 @@ class JobManager:
                 return True
             st.cancel_token.cancel(reason)
             st.events.append({"type": "cancel_requested", "job_id": job_id, "reason": reason})
+            st.cond.notify_all()
+        return True
+
+    def request_input(
+        self,
+        job_id: str,
+        payload: dict[str, Any],
+        *,
+        timeout_s: float = 0.0,
+    ) -> dict[str, Any]:
+        """由步骤插件调用：挂起当前任务并等待前端人工决策提交（支持取消与超时）。"""
+        with self._lock:
+            st = self._jobs.get(job_id)
+        if st is None:
+            return {"cancelled": True, "error": "任务不存在"}
+
+        prompt_id = str(payload.get("prompt_id") or uuid.uuid4().hex[:10])
+        inferred_node_id = str(payload.get("node_id") or "")
+        if not inferred_node_id:
+            with st.cond:
+                for ev in reversed(st.events):
+                    if ev.get("type") == "step" and ev.get("phase") == "start" and ev.get("node_id"):
+                        inferred_node_id = str(ev["node_id"])
+                        break
+        prompt_obj = {
+            **payload,
+            "node_id": inferred_node_id,
+            "prompt_id": prompt_id,
+            "created_at": time.time(),
+        }
+        deadline = (time.monotonic() + float(timeout_s)) if timeout_s and timeout_s > 0 else None
+
+        with st.cond:
+            if st.cancel_token.cancelled or st.done:
+                return {"cancelled": True}
+            prev_status = st.status
+            st.pending_input = prompt_obj
+            st._input_response = None
+            st.status = "waiting_input"
+            st.events.append({"type": "waiting_input", "job_id": job_id, "prompt": prompt_obj})
+            st.cond.notify_all()
+
+            try:
+                while st._input_response is None and not st.cancel_token.cancelled and not st.done:
+                    if deadline is not None:
+                        rem = deadline - time.monotonic()
+                        if rem <= 0:
+                            return {"timed_out": True}
+                        st.cond.wait(timeout=min(rem, 0.5))
+                    else:
+                        st.cond.wait(timeout=0.5)
+
+                if st.cancel_token.cancelled:
+                    return {"cancelled": True}
+                if st._input_response is not None:
+                    return dict(st._input_response)
+                return {"cancelled": True}
+            finally:
+                st.pending_input = None
+                st._input_response = None
+                if not st.done:
+                    st.status = prev_status if prev_status in ("running", "queued") else "running"
+                st.cond.notify_all()
+
+    def submit_input(self, job_id: str, response: dict[str, Any]) -> bool:
+        """由 Web UI 调用：提交人工决策并唤醒挂起的任务线程。"""
+        with self._lock:
+            st = self._jobs.get(job_id)
+        if st is None:
+            return False
+        with st.cond:
+            if st.done or st.pending_input is None:
+                return False
+            expected_pid = str(st.pending_input.get("prompt_id") or "")
+            got_pid = str(response.get("prompt_id") or "")
+            if got_pid and expected_pid and got_pid != expected_pid:
+                return False
+            st._input_response = dict(response)
+            st.events.append({
+                "type": "input_submitted",
+                "job_id": job_id,
+                "prompt_id": expected_pid,
+                "action": response.get("action", "confirm"),
+                "choice": response.get("choice", ""),
+            })
             st.cond.notify_all()
         return True
 

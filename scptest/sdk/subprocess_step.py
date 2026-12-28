@@ -2,14 +2,14 @@
 """
 跨语言外部插件桥接基类 (SubprocessStepPlugin)
 
-允许使用 C/C++、Rust、Go、C#、Node.js、MATLAB 等任意语言编写插件可执行文件，
+允许使用 C/C++、Rust、Go、C#、Node.js、Bash、PowerShell、MATLAB 等任意语言编写插件或脚本，
 通过标准 stdin/stdout JSON 协议接入 TestHub 微内核，无缝享有画布编排、参数表单、
-内联波形图预览与 HTML 报告能力。
+内联图像/波形预览与 HTML 报告能力。
 
 输入（stdin 单行 JSON）：
     {"action": "my_cpp.capture", "params": {...}, "vars": {...}}
 
-输出（stdout 单行 JSON）：
+输出（stdout 单行 JSON，支持完整协议信封或直接返回业务 JSON 对象）：
     {
       "ok": true,
       "actual": {...},
@@ -17,6 +17,7 @@
       "next_port": "out",
       "metrics": {"vpp": 1.12},
       "charts": [{"type": "waveform", "title": "...", "series": [...]}],
+      "attachments": [{"kind": "image", "name": "frame.png", "path": "..."}],
       "error": ""
     }
 """
@@ -27,7 +28,19 @@ import subprocess
 import time
 from typing import Any
 
-from ..core.contracts import StepPlugin, StepResult
+from ..core.contracts import Attachment, StepPlugin, StepResult
+
+_ENVELOPE_KEYS = frozenset({
+    "ok",
+    "actual",
+    "output_var",
+    "error",
+    "next_port",
+    "metrics",
+    "charts",
+    "meta",
+    "attachments",
+})
 
 
 class SubprocessStepPlugin(StepPlugin):
@@ -39,6 +52,9 @@ class SubprocessStepPlugin(StepPlugin):
 
     def build_command(self, ctx: Any, params: dict[str, Any]) -> list[str]:
         return list(self.command)
+
+    def build_env(self, ctx: Any, params: dict[str, Any]) -> dict[str, str] | None:
+        return None
 
     def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
         cmd = self.build_command(ctx, params)
@@ -52,6 +68,7 @@ class SubprocessStepPlugin(StepPlugin):
         }
         stdin_text = json.dumps(payload, ensure_ascii=False, default=str)
         timeout = float(params.get("timeout_s") or self.timeout_s)
+        env = self.build_env(ctx, params)
 
         t0 = time.perf_counter()
         try:
@@ -64,6 +81,7 @@ class SubprocessStepPlugin(StepPlugin):
                 errors="replace",
                 timeout=max(0.1, timeout),
                 cwd=self.cwd,
+                env=env,
             )
         except subprocess.TimeoutExpired:
             dur = (time.perf_counter() - t0) * 1000
@@ -85,18 +103,50 @@ class SubprocessStepPlugin(StepPlugin):
             return StepResult(ok=True, actual="", duration_ms=dur)
 
         try:
-            # 容错：若程序前置打印了调试日志，优先解析最后一行合法 JSON
-            last_line = raw_out.splitlines()[-1]
-            data = json.loads(raw_out) if raw_out.startswith("{") else json.loads(last_line)
+            # 容错：若程序前置打印了调试日志，优先解析完整 JSON，否则解析最后一行合法 JSON
+            last_line = raw_out.splitlines()[-1].strip()
+            data = json.loads(raw_out) if raw_out.startswith(("{", "[")) else json.loads(last_line)
         except json.JSONDecodeError:
             return StepResult(ok=True, actual=raw_out, output_var=raw_out, duration_ms=dur)
 
         if not isinstance(data, dict):
             return StepResult(ok=True, actual=data, output_var=data, duration_ms=dur)
 
+        # 若返回的是纯业务 JSON 对象（不含任何协议信封字段），直接作为 actual/output_var
+        if not any(k in data for k in _ENVELOPE_KEYS):
+            return StepResult(ok=True, actual=data, output_var=data, duration_ms=dur)
+
         meta = dict(data.get("meta") or {})
         if isinstance(data.get("charts"), list):
             meta["charts"] = data["charts"]
+
+        attachments: list[Attachment] = []
+        if isinstance(data.get("attachments"), list):
+            import mimetypes
+            from pathlib import Path as _Path
+
+            for item in data["attachments"]:
+                if not isinstance(item, dict):
+                    continue
+                if "content" in item and item.get("name"):
+                    attachments.append(
+                        Attachment(
+                            name=str(item["name"]),
+                            content_type=str(item.get("content_type") or item.get("mime") or "application/octet-stream"),
+                            content=item["content"],
+                        )
+                    )
+                elif item.get("path"):
+                    ap = _Path(str(item["path"]))
+                    if ap.is_file() and ap.stat().st_size <= 8 * 1024 * 1024:
+                        ct = str(item.get("content_type") or item.get("mime") or mimetypes.guess_type(ap.name)[0] or "application/octet-stream")
+                        attachments.append(
+                            Attachment(
+                                name=str(item.get("name") or ap.name),
+                                content_type=ct,
+                                content=ap.read_bytes(),
+                            )
+                        )
 
         actual = data.get("actual")
         output_var = data.get("output_var") if "output_var" in data else actual
@@ -109,5 +159,6 @@ class SubprocessStepPlugin(StepPlugin):
             next_port=str(data.get("next_port") or ("out" if ok_flag else "fail")),
             metrics=dict(data.get("metrics") or {}),
             meta=meta,
+            attachments=attachments,
             duration_ms=dur,
         )

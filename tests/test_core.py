@@ -2,6 +2,7 @@
 """TestHub 通用微内核核心单元测试（纯标准库 unittest，零额外依赖）。"""
 from __future__ import annotations
 
+import sys
 import tempfile
 import time
 import unittest
@@ -2052,6 +2053,7 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertEqual(tuple(boxed[(1 * 10 + 1) * 3 : (1 * 10 + 1) * 3 + 3]), (239, 68, 68))
         self.assertEqual(tuple(boxed[(3 * 10 + 3) * 3 : (3 * 10 + 3) * 3 + 3]), (120, 120, 120))
 
+    @unittest.skipUnless(sys.platform == "win32", "desktop 插件仅支持 Windows 桌面环境")
     def test_desktop_diff_stats_png_utf16_and_wait_stable(self) -> None:
         import struct as _struct
         import zlib as _zlib

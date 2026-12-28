@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { AlertCircle, Boxes, Check, FolderPlus, Lock, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
-import { api, type PluginPack, type ProjectSummary, type StepMeta } from "../api";
+import { AlertCircle, BookOpen, Boxes, Check, FolderPlus, Lock, Plus, RefreshCw, Search, Trash2, Wrench, X } from "lucide-react";
+import { api, type PluginMcpToolMeta, type PluginPack, type PluginSkillMeta, type ProjectSummary, type StepMeta } from "../api";
 import { ResizeHandle } from "./ResizeHandle";
 
 interface PluginsViewProps {
@@ -24,6 +24,10 @@ export function PluginsView({ project, packs, atoms, onUpdated, onToast }: Plugi
   const [pluginDirs, setPluginDirs] = useState<string[]>([]);
   const [newDirInput, setNewDirInput] = useState("");
   const [loadErrors, setLoadErrors] = useState<Array<{ source: string; error: string }>>([]);
+  const [pluginSkills, setPluginSkills] = useState<PluginSkillMeta[]>([]);
+  const [pluginMcpTools, setPluginMcpTools] = useState<PluginMcpToolMeta[]>([]);
+  const [previewSkill, setPreviewSkill] = useState<PluginSkillMeta | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
 
   useEffect(() => {
     api
@@ -34,6 +38,32 @@ export function PluginsView({ project, packs, atoms, onUpdated, onToast }: Plugi
       })
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    api
+      .listPluginSkills(project?.id || "")
+      .then((res) => {
+        setPluginSkills(res.skills || []);
+        setPluginMcpTools(res.mcp_tools || []);
+      })
+      .catch(() => {
+        setPluginSkills([]);
+        setPluginMcpTools([]);
+      });
+  }, [project?.id, packs]);
+
+  const openSkillPreview = async (skill: PluginSkillMeta) => {
+    setPreviewSkill(skill);
+    setPreviewLoading(true);
+    try {
+      const full = await api.getPluginSkill(skill.name, project?.id || "");
+      setPreviewSkill(full);
+    } catch (err: any) {
+      onToast(err.message || "加载 Skill 内容失败", "err");
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
 
   const handleReloadPlugins = async () => {
     if (reloading) return;
@@ -129,6 +159,16 @@ export function PluginsView({ project, packs, atoms, onUpdated, onToast }: Plugi
       return `${a.action} ${a.label} ${a.description || ""}`.toLowerCase().includes(q);
     });
   }, [atoms, selectedPack, query]);
+
+  const selectedSkills = useMemo(
+    () => (selectedPack ? pluginSkills.filter((sk) => sk.pack_id === selectedPack.id) : []),
+    [pluginSkills, selectedPack]
+  );
+
+  const selectedMcpTools = useMemo(
+    () => (selectedPack ? pluginMcpTools.filter((t) => t.pack_id === selectedPack.id) : []),
+    [pluginMcpTools, selectedPack]
+  );
 
   const togglePack = async (pack: PluginPack) => {
     if (!project || pack.locked || busyId) return;
@@ -324,9 +364,15 @@ export function PluginsView({ project, packs, atoms, onUpdated, onToast }: Plugi
                   <div className="text-[11px] text-zinc-500 truncate mt-0.5">
                     {pack.description || pack.id}
                   </div>
-                  <div className="flex items-center gap-2 mt-1 text-[10px] font-mono text-zinc-400">
+                  <div className="flex items-center gap-2 mt-1 text-[10px] font-mono text-zinc-400 flex-wrap">
                     <span>{pack.id}</span>
                     {count > 0 && <span>· {count} 积木</span>}
+                    {(pack.skill_ids?.length || 0) > 0 && (
+                      <span className="text-indigo-500">· {pack.skill_ids!.length} Skill</span>
+                    )}
+                    {(pack.mcp_tool_ids?.length || 0) > 0 && (
+                      <span className="text-emerald-600">· {pack.mcp_tool_ids!.length} MCP</span>
+                    )}
                   </div>
                 </div>
 
@@ -482,9 +528,134 @@ export function PluginsView({ project, packs, atoms, onUpdated, onToast }: Plugi
                 </div>
               )}
             </div>
+
+            {/* Plugin-attached Skills */}
+            {selectedSkills.length > 0 && (
+              <div className="space-y-3">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-700">
+                  <BookOpen className="w-3.5 h-3.5 text-indigo-500" />
+                  附带 Skills ({selectedSkills.length})
+                </div>
+                <div className="divide-y divide-zinc-100 border border-indigo-200/70 rounded-xl overflow-hidden bg-white">
+                  {selectedSkills.map((sk) => (
+                    <button
+                      key={sk.name}
+                      type="button"
+                      onClick={() => openSkillPreview(sk)}
+                      className="w-full text-left px-4 py-3 hover:bg-indigo-50/40 transition-colors flex items-start justify-between gap-4"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-2">
+                          <code className="text-[12px] font-mono font-medium text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded">
+                            {sk.name}
+                          </code>
+                        </div>
+                        {sk.description && (
+                          <div className="text-xs text-zinc-500 leading-relaxed">
+                            {sk.description}
+                          </div>
+                        )}
+                      </div>
+                      <span className="text-[11px] text-indigo-600 shrink-0 mt-0.5">
+                        预览 ▸
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Plugin-attached MCP Tools */}
+            {selectedMcpTools.length > 0 && (
+              <div className="space-y-3">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-700">
+                  <Wrench className="w-3.5 h-3.5 text-emerald-600" />
+                  动态 MCP 工具 ({selectedMcpTools.length})
+                </div>
+                <div className="divide-y divide-zinc-100 border border-emerald-200/70 rounded-xl overflow-hidden bg-white">
+                  {selectedMcpTools.map((tool) => {
+                    const paramKeys = Object.keys(tool.input_schema?.properties || {});
+                    return (
+                      <div
+                        key={tool.name}
+                        className="px-4 py-3 hover:bg-emerald-50/30 transition-colors flex items-start justify-between gap-4"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <code className="text-[12px] font-mono font-medium text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
+                            {tool.name}
+                          </code>
+                          {tool.description && (
+                            <div className="text-xs text-zinc-500 leading-relaxed">
+                              {tool.description}
+                            </div>
+                          )}
+                        </div>
+                        {paramKeys.length > 0 && (
+                          <div className="flex items-center gap-1 flex-wrap justify-end shrink-0 max-w-[220px]">
+                            {paramKeys.slice(0, 4).map((pk) => (
+                              <span
+                                key={pk}
+                                className="px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-600 font-mono text-[10px]"
+                              >
+                                {pk}
+                              </span>
+                            ))}
+                            {paramKeys.length > 4 && (
+                              <span className="text-[10px] text-zinc-400">
+                                +{paramKeys.length - 4}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </main>
+
+      {previewSkill && (
+        <div
+          className="fixed inset-0 z-50 bg-zinc-900/40 backdrop-blur-[1px] flex items-center justify-center p-6"
+          onClick={() => setPreviewSkill(null)}
+        >
+          <div
+            className="w-full max-w-3xl max-h-[82vh] bg-white rounded-2xl shadow-2xl border border-zinc-200 flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-zinc-200 flex items-center justify-between gap-3 bg-zinc-50/70">
+              <div className="min-w-0 flex items-center gap-2">
+                <BookOpen className="w-4 h-4 text-indigo-500 shrink-0" />
+                <code className="text-sm font-mono font-semibold text-zinc-900 truncate">
+                  {previewSkill.name}
+                </code>
+                <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-600 text-[10px] font-mono">
+                  {previewSkill.pack_id}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewSkill(null)}
+                className="p-1 rounded hover:bg-zinc-200/70 text-zinc-500"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-5">
+              {previewLoading ? (
+                <div className="text-xs text-zinc-400 py-8 text-center">加载中...</div>
+              ) : (
+                <pre className="whitespace-pre-wrap break-words font-mono text-[12px] leading-relaxed text-zinc-800">
+                  {previewSkill.content || previewSkill.description || "无内容"}
+                </pre>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

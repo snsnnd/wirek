@@ -50,11 +50,19 @@ class ReproBundleListener(ResultListener):
         )
 
     def on_step_end(self, run_id: str, record: dict[str, Any]) -> None:
+        disk_rec = record
+        atts = record.get("attachments")
+        if isinstance(atts, list) and any(isinstance(a, dict) and "data_url" in a for a in atts):
+            disk_rec = dict(record)
+            disk_rec["attachments"] = [
+                ({k: v for k, v in a.items() if k != "data_url"} if isinstance(a, dict) and a.get("saved_file") else a)
+                for a in atts
+            ]
         with self._lock:
-            self._steps.append(record)
+            self._steps.append(disk_rec)
             if self._run_dir:
                 with (self._run_dir / "steps.jsonl").open("a", encoding="utf-8") as f:
-                    f.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+                    f.write(json.dumps(disk_rec, ensure_ascii=False, default=str) + "\n")
 
     def on_metric(self, run_id: str, metric: Metric, step_no: int) -> None:
         self._metrics.append({"step_no": step_no, **metric.to_dict()})

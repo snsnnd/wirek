@@ -20,6 +20,42 @@ export interface PluginPack {
   enabled: boolean;
   order: number;
   step_prefixes: string[];
+  skill_ids?: string[];
+  mcp_tool_ids?: string[];
+}
+
+export interface PluginSkillMeta {
+  name: string;
+  description?: string;
+  pack_id: string;
+  path?: string;
+  content?: string;
+}
+
+export interface PluginMcpToolMeta {
+  name: string;
+  description?: string;
+  pack_id: string;
+  input_schema?: {
+    type?: string;
+    properties?: Record<string, any>;
+    required?: string[];
+  };
+}
+
+export interface DataFileSummary {
+  name: string;
+  filename: string;
+  dataset_file: string;
+  ext: string;
+  size: number;
+}
+
+export interface DataFilePreview {
+  path: string;
+  total_rows: number;
+  columns: string[];
+  sample: Array<Record<string, any>>;
 }
 
 export interface StepMeta {
@@ -56,6 +92,13 @@ export interface FlowDoc {
   project_id?: string;
   description?: string;
   category?: string;
+  mode?: "once" | "dataset" | "repeat" | string;
+  dataset_file?: string;
+  dataset?: Array<Record<string, any>>;
+  repeat?: {
+    count?: number;
+    interval_ms?: number;
+  };
   nodes: Array<{
     id: string;
     action: string;
@@ -73,11 +116,16 @@ export interface FlowDoc {
   }>;
   vars?: Record<string, any>;
   resources?: Record<string, any>;
+  [key: string]: any;
 }
 
 export interface ScriptSummary {
   name: string;
+  rel_path?: string;
   filename: string;
+  ext?: string;
+  language?: string;
+  folder?: string;
   autoload: boolean;
   actions: string[];
   syntax_error: string;
@@ -163,6 +211,7 @@ export interface ProjectTree {
   flows: FlowListItem[];
   flow_folders: string[];
   scripts: ScriptSummary[];
+  script_folders?: string[];
   environments: Array<{ name: string; description?: string }>;
   interfaces?: InterfaceCollection[];
 }
@@ -252,6 +301,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ path }),
     }),
+  createScriptFolder: (pid: string, path: string) =>
+    req<{ ok: boolean; path: string }>(`/api/projects/${encodeURIComponent(pid)}/script-folders`, {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
   listEnvs: (pid: string) =>
     req<Array<{ name: string; description?: string }>>(`/api/projects/${encodeURIComponent(pid)}/environments`),
   getEnv: (pid: string, name: string, reveal = false) =>
@@ -292,18 +346,29 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ plan, project_id: pid, env }),
     }),
-  getJob: (jobId: string) => req<any>(`/api/jobs/${encodeURIComponent(jobId)}`),
+  getJob: (jobId: string, eventsFrom?: number) =>
+    req<any>(
+      `/api/jobs/${encodeURIComponent(jobId)}${typeof eventsFrom === "number" && eventsFrom >= 0 ? `?events_from=${eventsFrom}` : ""}`
+    ),
   cancelJob: (jobId: string) =>
     req<{ ok: boolean }>(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" }),
+  submitJobInput: (
+    jobId: string,
+    payload: { prompt_id?: string; action: "confirm" | "reject"; choice?: any; comment?: string }
+  ) =>
+    req<{ ok: boolean; job_id: string }>(`/api/jobs/${encodeURIComponent(jobId)}/input`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   listRuns: (pid: string) => req<RunSummaryItem[]>(`/api/runs?project_id=${encodeURIComponent(pid)}`),
   getRun: (pid: string, runId: string) =>
     req<any>(`/api/runs/${encodeURIComponent(runId)}?project_id=${encodeURIComponent(pid)}`),
   listScripts: (pid: string) =>
     req<ScriptSummary[]>(`/api/projects/${encodeURIComponent(pid)}/scripts`),
   getScript: (pid: string, name: string) =>
-    req<ScriptDetail>(`/api/projects/${encodeURIComponent(pid)}/scripts/${encodeURIComponent(name)}`),
+    req<ScriptDetail>(`/api/projects/${encodeURIComponent(pid)}/scripts/${encodePath(name)}`),
   saveScript: (pid: string, name: string, content: string, validateSyntax = true) =>
-    req<ScriptDetail>(`/api/projects/${encodeURIComponent(pid)}/scripts/${encodeURIComponent(name)}`, {
+    req<ScriptDetail>(`/api/projects/${encodeURIComponent(pid)}/scripts/${encodePath(name)}`, {
       method: "PUT",
       body: JSON.stringify({ content, validate_syntax: validateSyntax }),
     }),
@@ -325,8 +390,26 @@ export const api = {
       steps_count: number;
       load_errors: Array<{ source: string; error: string }>;
     }>("/api/plugins/reload", { method: "POST" }),
+  listPluginSkills: (pid = "", includeCore = false) => {
+    const qs: string[] = [];
+    if (pid) qs.push(`project_id=${encodeURIComponent(pid)}`);
+    if (includeCore) qs.push("include_core=true");
+    return req<{ skills: PluginSkillMeta[]; mcp_tools: PluginMcpToolMeta[] }>(
+      `/api/plugins/skills${qs.length ? `?${qs.join("&")}` : ""}`
+    );
+  },
+  getPluginSkill: (skillName: string, pid = "") =>
+    req<PluginSkillMeta>(
+      `/api/plugins/skills/${encodeURIComponent(skillName)}${pid ? `?project_id=${encodeURIComponent(pid)}` : ""}`
+    ),
+  listDataFiles: (pid: string) =>
+    req<DataFileSummary[]>(`/api/projects/${encodeURIComponent(pid)}/data-files`),
+  previewDataFile: (pid: string, path: string) =>
+    req<DataFilePreview>(
+      `/api/projects/${encodeURIComponent(pid)}/data-files/preview?path=${encodeURIComponent(path)}`
+    ),
   deleteScript: (pid: string, name: string) =>
-    req<{ ok: boolean }>(`/api/projects/${encodeURIComponent(pid)}/scripts/${encodeURIComponent(name)}`, {
+    req<{ ok: boolean }>(`/api/projects/${encodeURIComponent(pid)}/scripts/${encodePath(name)}`, {
       method: "DELETE",
     }),
   listInterfaces: (pid: string) =>

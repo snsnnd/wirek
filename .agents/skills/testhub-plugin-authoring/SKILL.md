@@ -152,3 +152,19 @@ example = "testhub_plugin_example:register"
 - [ ] **核心与插件测试全绿**：
   - 核心：`.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"`
   - 独立插件：在插件目录或用核心 `.venv` 跑 `discover -s <plugin>/tests -p "test_*.py"`
+
+## 插件附带 Skills 与 MCP 工具（动态随插件加载/卸载）
+
+外部或内置插件包可以随插件自带专属的 Agent Skill 与 MCP 工具，启用时自动随基础 MCP/Skills 一起暴露，卸载或禁用时自动消失：
+
+1. **自动附带 Skill**：在插件目录下放置 `skills/<skill-name>/SKILL.md`（标准 YAML frontmatter `name` / `description`），插件加载时由 `PluginRegistry` 自动发现注册；也可以在 `register(registry)` 中显式调用 `registry.register_skill(name, path=..., content=...)`。Agent 可通过 MCP 的 `list_skills` / `read_skill` 发现并按需读取。
+2. **动态注册 MCP 工具**：在 `register(registry)` 中调用：
+   ```python
+   registry.register_mcp_tool(
+       "my_plugin_ping",
+       "探测设备连通性",
+       {"type": "object", "properties": {"host": {"type": "string"}}, "required": ["host"]},
+       lambda args, mcp_ctx: {"ok": True, "host": args["host"]},
+   )
+   ```
+   `TestHubMCPServer` 的 `tools/list` 会自动合并基础工具与插件工具，并在 `tools/call` 时分发到 `handler(args, mcp_ctx)`。

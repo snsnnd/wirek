@@ -39,6 +39,8 @@ from .core import (
     save_plugin_dirs,
     list_envs,
     list_project_interfaces,
+    create_project_script_folder,
+    list_project_script_folders,
     list_project_scripts,
     list_projects,
     load_env,
@@ -330,7 +332,7 @@ def api_project_scripts_list(project_id: str):
         raise HTTPException(400, str(e))
 
 
-@app.get("/api/projects/{project_id}/scripts/{name}")
+@app.get("/api/projects/{project_id}/scripts/{name:path}")
 def api_project_script_get(project_id: str, name: str):
     try:
         return load_project_script(_root(), project_id, name)
@@ -340,7 +342,7 @@ def api_project_script_get(project_id: str, name: str):
         raise HTTPException(400, str(e))
 
 
-@app.put("/api/projects/{project_id}/scripts/{name}")
+@app.put("/api/projects/{project_id}/scripts/{name:path}")
 def api_project_script_save(project_id: str, name: str, req: SaveScriptReq):
     try:
         return save_project_script(
@@ -354,7 +356,7 @@ def api_project_script_save(project_id: str, name: str, req: SaveScriptReq):
         raise HTTPException(400, str(e))
 
 
-@app.delete("/api/projects/{project_id}/scripts/{name}")
+@app.delete("/api/projects/{project_id}/scripts/{name:path}")
 def api_project_script_delete(project_id: str, name: str):
     try:
         ok = delete_project_script(_root(), project_id, name)
@@ -460,8 +462,8 @@ def api_list_jobs(limit: int = 30, project_id: str = ""):
 
 
 @app.get("/api/jobs/{job_id}")
-def api_get_job(job_id: str, include_result: bool = True):
-    st = JOB_MANAGER.get(job_id, include_result=include_result)
+def api_get_job(job_id: str, include_result: bool = True, events_from: int = -1):
+    st = JOB_MANAGER.get(job_id, include_result=include_result, events_from=events_from)
     if st is None:
         raise HTTPException(404, "任务不存在")
     return st
@@ -471,6 +473,29 @@ def api_get_job(job_id: str, include_result: bool = True):
 def api_cancel_job(job_id: str, reason: str = "用户停止"):
     if not JOB_MANAGER.cancel(job_id, reason=reason):
         raise HTTPException(404, "任务不存在")
+    return {"ok": True, "job_id": job_id}
+
+
+class JobInputReq(BaseModel):
+    prompt_id: str = ""
+    action: str = "confirm"  # confirm | reject
+    choice: Any = ""
+    comment: str = ""
+
+
+@app.post("/api/jobs/{job_id}/input")
+def api_submit_job_input(job_id: str, req: JobInputReq):
+    ok = JOB_MANAGER.submit_input(
+        job_id,
+        {
+            "prompt_id": req.prompt_id,
+            "action": req.action,
+            "choice": req.choice,
+            "comment": req.comment,
+        },
+    )
+    if not ok:
+        raise HTTPException(409, "任务不存在或当前未处于等待人工决策状态")
     return {"ok": True, "job_id": job_id}
 
 
@@ -738,11 +763,13 @@ def api_project_tree(project_id: str):
             except Exception:
                 entry["endpoints"] = []
             interfaces_catalog.append(entry)
+        script_folders = list_project_script_folders(_root(), project_id)
         return {
             "project_id": project_id,
             "flows": flows,
             "flow_folders": folders,
             "scripts": scripts,
+            "script_folders": script_folders,
             "environments": envs,
             "interfaces": interfaces_catalog,
         }
@@ -752,6 +779,108 @@ def api_project_tree(project_id: str):
 
 class PluginDirsReq(BaseModel):
     dirs: list[str] = []
+
+
+@app.get("/api/plugins/skills")
+def api_list_plugin_skills(project_id: str = "", include_core: bool = False):
+    reg = _project_registry(project_id) if project_id else get_default_registry(root_dir=_root())
+    skills = list(reg.list_skills())
+    if include_core:
+        seen = {str(s.get("name", "")) for s in skills}
+        core_dir = _root() / ".agents" / "skills"
+        if core_dir.is_dir():
+            for skill_md in sorted(core_dir.glob("*/SKILL.md")):
+                sname = skill_md.parent.name
+                if sname in seen:
+                    continue
+                seen.add(sname)
+                desc = ""
+                try:
+                    raw = skill_md.read_text(encoding="utf-8", errors="replace")
+                    if raw.startswith("---"):
+                        parts = raw.split("---", 2)
+                        if len(parts) >= 3:
+                            for line in parts[1].splitlines():
+                                stripped = line.strip()
+                                if stripped.startswith("description:"):
+                                    desc = stripped.split(":", 1)[1].strip().strip('"\'')
+                                    break
+                except Exception:
+                    pass
+                skills.append({
+                    "name": sname,
+                    "description": desc,
+                    "pack_id": "core",
+                    "path": str(skill_md),
+                })
+    return {
+        "skills": skills,
+        "mcp_tools": reg.list_mcp_tools(),
+    }
+
+
+@app.get("/api/plugins/skills/{skill_name}")
+def api_get_plugin_skill(skill_name: str, project_id: str = ""):
+    reg = _project_registry(project_id) if project_id else get_default_registry(root_dir=_root())
+    found = reg.get_skill(skill_name)
+    if found is None:
+        raise HTTPException(404, f"未找到插件 Skill: {skill_name}")
+    return found
+
+
+@app.get("/api/projects/{project_id}/data-files")
+def api_list_project_data_files(project_id: str):
+    """列出 projects/<project_id>/data/ 下的可用数据表文件。"""
+    exts = {".csv", ".tsv", ".json", ".yaml", ".yml", ".xlsx"}
+    try:
+        ddir = project_subdir(_root(), project_id, "data")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not ddir.is_dir():
+        return []
+    out = []
+    for p in sorted(ddir.rglob("*")):
+        if not p.is_file() or p.suffix.lower() not in exts:
+            continue
+        rel_parts = p.relative_to(ddir).parts
+        if any(part.startswith(".") for part in rel_parts):
+            continue
+        rel_posix = p.relative_to(ddir).as_posix()
+        st = p.stat()
+        out.append({
+            "name": rel_posix,
+            "filename": p.name,
+            "dataset_file": f"projects/{project_id}/data/{rel_posix}",
+            "ext": p.suffix.lower(),
+            "size": st.st_size,
+        })
+    return out
+
+
+@app.get("/api/projects/{project_id}/data-files/preview")
+def api_preview_project_data_file(project_id: str, path: str):
+    """预览项目数据表（CSV/JSON/YAML/XLSX）的列名、总行数与前 3 行样例。"""
+    from .core.env_data import load_dataset_file
+
+    raw = str(path or "").strip()
+    if not raw:
+        raise HTTPException(400, "path 不能为空")
+    try:
+        rows = load_dataset_file(raw, base_dir=_root(), allow_external=False)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+    except Exception as e:
+        raise HTTPException(400, f"解析数据文件失败: {e}")
+
+    cols = list(rows[0].keys()) if rows and isinstance(rows[0], dict) else []
+    return {
+        "path": raw,
+        "total_rows": len(rows),
+        "columns": cols,
+        "sample": rows[:3],
+    }
 
 
 @app.get("/api/plugins/dirs")
@@ -796,6 +925,14 @@ def api_project_create_folder(project_id: str, req: CreateFolderReq):
         raise HTTPException(400, str(e))
 
 
+@app.post("/api/projects/{project_id}/script-folders")
+def api_project_create_script_folder(project_id: str, req: CreateFolderReq):
+    try:
+        return create_project_script_folder(_root(), project_id, req.path)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 class RenameItemReq(BaseModel):
     kind: str  # "flow" | "script" | "env"
     old_id: str
@@ -823,13 +960,19 @@ def api_project_rename_item(project_id: str, req: RenameItemReq):
                 old_p.unlink()
             return {"ok": True, "kind": "flow", "old_id": req.old_id, "new_id": new_id}
         if kind == "script":
-            old_name = req.old_id.strip().removesuffix(".py")
-            new_name = req.new_id.strip().removesuffix(".py")
-            detail = load_project_script(_root(), project_id, old_name)
-            save_project_script(_root(), project_id, new_name, detail["content"], validate_syntax=False)
-            if old_name != new_name:
-                delete_project_script(_root(), project_id, old_name)
-            return {"ok": True, "kind": "script", "old_id": old_name, "new_id": new_name}
+            from .plugins.logic.polyglot import SUPPORTED_SCRIPT_EXTS
+
+            detail = load_project_script(_root(), project_id, req.old_id.strip())
+            old_canonical = detail["name"]
+            old_ext = detail.get("ext") or ".py"
+            raw_new = req.new_id.strip()
+            has_ext = any(raw_new.lower().endswith(e) for e in SUPPORTED_SCRIPT_EXTS)
+            target_input = raw_new if has_ext or old_ext == ".py" else f"{raw_new}{old_ext}"
+            saved = save_project_script(_root(), project_id, target_input, detail["content"], validate_syntax=False)
+            new_canonical = saved["name"]
+            if old_canonical != new_canonical:
+                delete_project_script(_root(), project_id, old_canonical)
+            return {"ok": True, "kind": "script", "old_id": old_canonical, "new_id": new_canonical}
         if kind == "env":
             old_name = req.old_id.strip().removesuffix(".yaml").removesuffix(".yml")
             new_name = req.new_id.strip().removesuffix(".yaml").removesuffix(".yml")
@@ -866,7 +1009,8 @@ def _project_fs_snapshot(root_dir: Path, project_id: str) -> dict[str, tuple[int
     if meta.is_file():
         st = meta.stat()
         snap["project.yaml"] = (st.st_mtime_ns, st.st_size)
-    for sub, exts in (("flows", (".yaml", ".yml")), ("scripts", (".py",)), ("environments", (".yaml", ".yml", ".json"))):
+    from .plugins.logic.polyglot import SUPPORTED_SCRIPT_EXTS
+    for sub, exts in (("flows", (".yaml", ".yml")), ("scripts", SUPPORTED_SCRIPT_EXTS), ("environments", (".yaml", ".yml", ".json"))):
         sdir = pdir / sub
         if not sdir.is_dir():
             continue

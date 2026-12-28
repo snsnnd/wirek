@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Database,
   FileCode2,
@@ -41,12 +41,124 @@ interface EditorTab {
 }
 
 interface CreateModalState {
-  kind: "flow" | "script" | "folder" | "env";
+  kind: "flow" | "script" | "folder" | "script_folder" | "env";
   prefix?: string;
 }
 
+
+const WORKSPACE_STATE_KEY = "testhub_workspace_state_v1";
+const VALID_ACTIVITIES: Activity[] = ["explorer", "plugins", "interfaces", "runs", "settings"];
+
+interface SavedProjectState {
+  tabs?: EditorTab[];
+  activeTabKey?: string;
+  activeEnv?: string;
+}
+
+interface SavedWorkspaceState {
+  projectId?: string;
+  activity?: Activity;
+  explorerOpen?: boolean;
+  explorerWidth?: number;
+  outputOpen?: boolean;
+  outputHeight?: number;
+  byProject?: Record<string, SavedProjectState>;
+}
+
+function loadSavedWorkspace(): SavedWorkspaceState {
+  try {
+    const raw = localStorage.getItem(WORKSPACE_STATE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveWorkspaceState(state: SavedWorkspaceState): void {
+  try {
+    localStorage.setItem(WORKSPACE_STATE_KEY, JSON.stringify(state));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+const POLYGLOT_EXT_RE = /\.(sh|ps1|js|bat|cmd)$/i;
+
+function scriptRelPath(scriptId: string): string {
+  return POLYGLOT_EXT_RE.test(scriptId) ? scriptId : `${scriptId}.py`;
+}
+
+function scriptTabLabel(scriptId: string): string {
+  const base = scriptId.includes("/") ? scriptId.slice(scriptId.lastIndexOf("/") + 1) : scriptId;
+  return POLYGLOT_EXT_RE.test(base) ? base : `${base}.py`;
+}
+
+function buildScriptTemplate(ext: string, actionSlug: string): string {
+  const slug = actionSlug.replace(/[^0-9A-Za-z_]/g, "_") || "demo";
+  if (ext === ".sh") {
+    return `#!/usr/bin/env bash
+# @action {"name": "custom.${slug}", "label": "${slug}", "description": "Shell 脚本积木", "params": {"value": {"type": "string", "default": "hello"}}}
+set -euo pipefail
+
+# 参数也可从 stdin JSON 读取，或直接使用环境变量 TESTHUB_PARAM_<KEY> / TESTHUB_PARAMS_JSON
+VAL="\${TESTHUB_PARAM_VALUE:-hello}"
+printf '{"ok": true, "actual": {"echo": "%s"}}\n' "$VAL"
+`;
+  }
+  if (ext === ".js") {
+    return `// @action {
+//   "name": "custom.${slug}",
+//   "label": "${slug}",
+//   "description": "Node.js 脚本积木",
+//   "params": {
+//     "value": {"type": "string", "default": "hello"}
+//   }
+// }
+const fs = require("fs");
+const input = JSON.parse(fs.readFileSync(0, "utf8") || "{}");
+const value = input?.params?.value ?? "hello";
+process.stdout.write(JSON.stringify({ ok: true, actual: { echo: value } }) + "\n");
+`;
+  }
+  if (ext === ".ps1") {
+    return `# @action {"name": "custom.${slug}", "label": "${slug}", "description": "PowerShell 脚本积木", "params": {"value": {"type": "string", "default": "hello"}}}
+$raw = [Console]::In.ReadToEnd()
+$payload = if ($raw) { $raw | ConvertFrom-Json } else { @{ params = @{} } }
+$val = if ($payload.params.value) { $payload.params.value } else { "hello" }
+@{ ok = $true; actual = @{ echo = $val } } | ConvertTo-Json -Compress
+`;
+  }
+  if (ext === ".bat" || ext === ".cmd") {
+    return `@echo off
+:: @action {"name": "custom.${slug}", "label": "${slug}", "description": "Windows Batch 脚本积木", "params": {"value": {"type": "string", "default": "hello"}}}
+setlocal
+if "%TESTHUB_PARAM_VALUE%"=="" set TESTHUB_PARAM_VALUE=hello
+echo {"ok": true, "actual": {"echo": "%TESTHUB_PARAM_VALUE%"}}
+`;
+  }
+  return `from scptest.plugins.logic import action
+
+@action("custom.${slug}", label="${slug}")
+def run(ctx, value: str = "hello"):
+    return {"echo": value}
+`;
+}
+
 export function App() {
-  const [activity, setActivity] = useState<Activity>("explorer");
+  const initialSavedRef = useRef<SavedWorkspaceState | null>(null);
+  if (initialSavedRef.current === null) {
+    initialSavedRef.current = loadSavedWorkspace();
+  }
+  const initialSaved = initialSavedRef.current;
+  const hydratedRef = useRef<boolean>(false);
+
+  const [activity, setActivity] = useState<Activity>(() =>
+    initialSaved.activity && VALID_ACTIVITIES.includes(initialSaved.activity)
+      ? initialSaved.activity
+      : "explorer"
+  );
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [projectId, setProjectId] = useState<string>("");
   const [tree, setTree] = useState<ProjectTree | null>(null);
@@ -68,8 +180,8 @@ export function App() {
 
   // Live bottom Output panel (core mechanism, independent of reporters plugin)
   const [liveOutput, setLiveOutput] = useState<LiveRunOutput | null>(null);
-  const [outputOpen, setOutputOpen] = useState<boolean>(false);
-  const [explorerOpen, setExplorerOpen] = useState<boolean>(true);
+  const [outputOpen, setOutputOpen] = useState<boolean>(() => Boolean(initialSaved.outputOpen));
+  const [explorerOpen, setExplorerOpen] = useState<boolean>(() => initialSaved.explorerOpen !== false);
   const [shortcuts, setShortcuts] = useState<ShortcutConfig>(() => loadShortcuts());
 
   const handleUpdateShortcuts = useCallback((next: ShortcutConfig) => {
@@ -95,8 +207,8 @@ export function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [shortcuts.toggleExplorer]);
-  const [explorerWidth, setExplorerWidth] = useState<number>(248);
-  const [outputHeight, setOutputHeight] = useState<number>(212);
+  const [explorerWidth, setExplorerWidth] = useState<number>(() => (typeof initialSaved.explorerWidth === "number" && initialSaved.explorerWidth >= 160 ? initialSaved.explorerWidth : 248));
+  const [outputHeight, setOutputHeight] = useState<number>(() => (typeof initialSaved.outputHeight === "number" && initialSaved.outputHeight >= 100 ? initialSaved.outputHeight : 212));
   const [activeEnv, setActiveEnv] = useState<string>("");
   const [fsTick, setFsTick] = useState<{ tick: number; changed: string[] }>({ tick: 0, changed: [] });
   const [renameModal, setRenameModal] = useState<{ kind: "flow" | "script" | "env"; oldId: string } | null>(null);
@@ -106,6 +218,7 @@ export function App() {
   // Create modal
   const [createModal, setCreateModal] = useState<CreateModalState | null>(null);
   const [createInput, setCreateInput] = useState("");
+  const [createScriptExt, setCreateScriptExt] = useState<".py" | ".sh" | ".js" | ".ps1" | ".bat">(".py");
   const [createError, setCreateError] = useState("");
 
   // Whether optional "reporters" plugin is enabled for the active project
@@ -116,10 +229,10 @@ export function App() {
 
   // If reporters gets disabled while viewing Runs, jump back to Explorer
   useEffect(() => {
-    if (activity === "runs" && !reportersEnabled) {
+    if (packs.length > 0 && activity === "runs" && !reportersEnabled) {
       setActivity("explorer");
     }
-  }, [activity, reportersEnabled]);
+  }, [activity, reportersEnabled, packs.length]);
 
   // Map action name -> defining script name (for Go-to-Definition on @action nodes)
   const scriptActionMap = useMemo(() => {
@@ -144,43 +257,99 @@ export function App() {
     setPortLabels(metaData.port_labels || {});
 
     if (openDefaultTab) {
-      setActiveEnv(treeData.environments?.[0]?.name || "");
-      const initialTabs: EditorTab[] = [];
-      if (treeData.flows.length > 0) {
-        const first = treeData.flows[0];
-        const base = first.id.includes("/") ? first.id.slice(first.id.lastIndexOf("/") + 1) : first.id;
-        initialTabs.push({
-          key: `flow:${first.id}`,
-          kind: "flow",
-          id: first.id,
-          label: `${base}.yaml`,
-        });
+      const savedProj = loadSavedWorkspace().byProject?.[pid];
+      const flowIds = new Set((treeData.flows || []).map((f) => f.id));
+      const scriptNames = new Set((treeData.scripts || []).map((s) => s.name));
+      const envNames = new Set((treeData.environments || []).map((e) => e.name));
+
+      const restoredEnv =
+        savedProj?.activeEnv && envNames.has(savedProj.activeEnv)
+          ? savedProj.activeEnv
+          : savedProj?.activeEnv === ""
+          ? ""
+          : treeData.environments?.[0]?.name || "";
+      setActiveEnv(restoredEnv);
+
+      const validSavedTabs: EditorTab[] = Array.isArray(savedProj?.tabs)
+        ? savedProj!.tabs.filter((t) => {
+            if (!t || typeof t.key !== "string" || typeof t.id !== "string") return false;
+            if (t.kind === "flow") return flowIds.has(t.id);
+            if (t.kind === "script") return scriptNames.has(t.id);
+            if (t.kind === "env") return envNames.has(t.id);
+            return false;
+          })
+        : [];
+
+      if (validSavedTabs.length > 0) {
+        setTabs(validSavedTabs);
+        const targetKey =
+          savedProj?.activeTabKey && validSavedTabs.some((t) => t.key === savedProj.activeTabKey)
+            ? savedProj.activeTabKey
+            : validSavedTabs[0].key;
+        setActiveTabKey(targetKey);
+      } else {
+        const initialTabs: EditorTab[] = [];
+        if (treeData.flows.length > 0) {
+          const first = treeData.flows[0];
+          const base = first.id.includes("/") ? first.id.slice(first.id.lastIndexOf("/") + 1) : first.id;
+          initialTabs.push({
+            key: `flow:${first.id}`,
+            kind: "flow",
+            id: first.id,
+            label: `${base}.yaml`,
+          });
+        }
+        if (treeData.scripts.length > 0) {
+          const sc = treeData.scripts[0];
+          initialTabs.push({
+            key: `script:${sc.name}`,
+            kind: "script",
+            id: sc.name,
+            label: sc.filename,
+          });
+        }
+        setTabs(initialTabs);
+        setActiveTabKey(initialTabs[0]?.key || "");
       }
-      if (treeData.scripts.length > 0) {
-        const sc = treeData.scripts[0];
-        initialTabs.push({
-          key: `script:${sc.name}`,
-          kind: "script",
-          id: sc.name,
-          label: sc.filename,
-        });
-      }
-      setTabs(initialTabs);
-      setActiveTabKey(initialTabs[0]?.key || "");
+      hydratedRef.current = true;
     }
   }, []);
 
-  // Initial projects fetch
+  // Initial projects fetch (restore last active project if still present)
   useEffect(() => {
     api.listProjects().then((list) => {
       setProjects(list);
       if (list.length > 0) {
-        const firstId = list[0].id;
-        setProjectId(firstId);
-        loadWorkspace(firstId, true);
+        const savedPid = initialSavedRef.current?.projectId;
+        const targetId = savedPid && list.some((p) => p.id === savedPid) ? savedPid : list[0].id;
+        setProjectId(targetId);
+        loadWorkspace(targetId, true);
       }
     });
   }, [loadWorkspace]);
+
+  // Persist workspace view, active project, and per-project open tabs across reloads
+  useEffect(() => {
+    if (!hydratedRef.current || !projectId) return;
+    const prev = loadSavedWorkspace();
+    saveWorkspaceState({
+      ...prev,
+      projectId,
+      activity,
+      explorerOpen,
+      explorerWidth,
+      outputOpen,
+      outputHeight,
+      byProject: {
+        ...(prev.byProject || {}),
+        [projectId]: {
+          tabs,
+          activeTabKey,
+          activeEnv,
+        },
+      },
+    });
+  }, [projectId, activity, explorerOpen, explorerWidth, outputOpen, outputHeight, tabs, activeTabKey, activeEnv]);
 
   // Live SSE sync: auto-refresh tree & open tabs when external Agent/CLI/MCP edits project files
   useEffect(() => {
@@ -206,6 +375,7 @@ export function App() {
   }, [projectId, loadWorkspace]);
 
   const handleSelectProject = (pid: string) => {
+    hydratedRef.current = false;
     setProjectId(pid);
     setTabs([]);
     setActiveTabKey("");
@@ -231,7 +401,7 @@ export function App() {
     setTabs((prev) =>
       prev.some((t) => t.key === key)
         ? prev
-        : [...prev, { key, kind: "script", id: scriptName, label: `${scriptName}.py` }]
+        : [...prev, { key, kind: "script", id: scriptName, label: scriptTabLabel(scriptName) }]
     );
     setActiveTabKey(key);
     setActivity("explorer");
@@ -319,9 +489,9 @@ export function App() {
       const oldKey = `${renameModal.kind}:${renameModal.oldId}`;
       const newKey = `${renameModal.kind}:${res.new_id}`;
       const base = res.new_id.includes("/") ? res.new_id.slice(res.new_id.lastIndexOf("/") + 1) : res.new_id;
-      const ext = renameModal.kind === "script" ? ".py" : ".yaml";
+      const nextLabel = renameModal.kind === "script" ? scriptTabLabel(res.new_id) : `${base}.yaml`;
       setTabs((prev) =>
-        prev.map((t) => (t.key === oldKey ? { ...t, key: newKey, id: res.new_id, label: `${base}${ext}` } : t))
+        prev.map((t) => (t.key === oldKey ? { ...t, key: newKey, id: res.new_id, label: nextLabel } : t))
       );
       setDirtyTabs((prev) => {
         if (!(oldKey in prev)) return prev;
@@ -362,12 +532,21 @@ export function App() {
         });
         await loadWorkspace(projectId, false);
         openFlowTab(fid);
-      } else if (createModal.kind === "script") {
-        const clean = val.replace(/\.py$/i, "");
-        const template = `from scptest.plugins.logic import action\n\n@action("custom.${clean}", label="${clean}")\ndef run(ctx, value: str = "hello"):\n    return {"echo": value}\n`;
-        await api.saveScript(projectId, clean, template, true);
+      } else if (createModal.kind === "script_folder") {
+        const sp = createModal.prefix ? `${createModal.prefix}/${val}` : val;
+        await api.createScriptFolder(projectId, sp);
         await loadWorkspace(projectId, false);
-        openScriptTab(clean);
+      } else if (createModal.kind === "script") {
+        const explicitExtMatch = val.match(/\.(py|sh|ps1|js|bat|cmd)$/i);
+        const ext = explicitExtMatch ? `.${explicitExtMatch[1].toLowerCase()}` : createScriptExt;
+        const stemRaw = explicitExtMatch ? val.slice(0, -explicitExtMatch[0].length) : val;
+        const fullStem = createModal.prefix ? `${createModal.prefix}/${stemRaw}` : stemRaw;
+        const targetName = ext === ".py" ? fullStem : `${fullStem}${ext}`;
+        const base = fullStem.includes("/") ? fullStem.slice(fullStem.lastIndexOf("/") + 1) : fullStem;
+        const template = buildScriptTemplate(ext, base);
+        const saved = await api.saveScript(projectId, targetName, template, true);
+        await loadWorkspace(projectId, false);
+        openScriptTab(saved.name || targetName);
       } else if (createModal.kind === "env") {
         const clean = val.replace(/\.(yaml|yml)$/i, "");
         await api.saveEnv(projectId, clean, { description: "", vars: {}, resources: {} });
@@ -504,13 +683,18 @@ export function App() {
               setCreateInput("");
               setCreateError("");
             }}
-            onCreateScript={() => {
-              setCreateModal({ kind: "script" });
+            onCreateScript={(prefix) => {
+              setCreateModal({ kind: "script", prefix: prefix || "" });
               setCreateInput("");
               setCreateError("");
             }}
             onCreateFolder={(prefix) => {
               setCreateModal({ kind: "folder", prefix: prefix || "" });
+              setCreateInput("");
+              setCreateError("");
+            }}
+            onCreateScriptFolder={(prefix) => {
+              setCreateModal({ kind: "script_folder", prefix: prefix || "" });
               setCreateInput("");
               setCreateError("");
             }}
@@ -548,7 +732,7 @@ export function App() {
                   <div
                     key={tab.key}
                     onClick={() => setActiveTabKey(tab.key)}
-                    title={tab.kind === "flow" ? `flows/${tab.id}.yaml` : tab.kind === "script" ? `scripts/${tab.id}.py` : `environments/${tab.id}.yaml`}
+                    title={tab.kind === "flow" ? `flows/${tab.id}.yaml` : tab.kind === "script" ? `scripts/${scriptRelPath(tab.id)}` : `environments/${tab.id}.yaml`}
                     className={`group h-full px-3 flex items-center gap-2 border-r border-zinc-200/80 cursor-pointer text-xs shrink-0 transition-colors ${
                       active
                         ? "bg-white text-zinc-900 font-medium border-t-2 border-t-zinc-900"
@@ -747,11 +931,31 @@ export function App() {
               {createModal.kind === "flow"
                 ? `新建流程${createModal.prefix ? ` (${createModal.prefix}/)` : ""}`
                 : createModal.kind === "script"
-                ? "新建 Python 脚本"
+                ? `新建脚本${createModal.prefix ? ` (${createModal.prefix}/)` : ""}`
+                : createModal.kind === "script_folder"
+                ? `新建脚本文件夹${createModal.prefix ? ` (scripts/${createModal.prefix}/)` : " (scripts/)"}`
                 : createModal.kind === "env"
                 ? "新建运行环境"
-                : "新建流程文件夹"}
+                : `新建流程文件夹${createModal.prefix ? ` (${createModal.prefix}/)` : ""}`}
             </div>
+            {createModal.kind === "script" && (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {([".py", ".sh", ".js", ".ps1", ".bat"] as const).map((extOpt) => (
+                  <button
+                    key={extOpt}
+                    type="button"
+                    onClick={() => setCreateScriptExt(extOpt)}
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-mono border transition-colors ${
+                      createScriptExt === extOpt
+                        ? "bg-zinc-900 text-white border-zinc-900"
+                        : "bg-zinc-50 text-zinc-600 border-zinc-200 hover:bg-zinc-100"
+                    }`}
+                  >
+                    {extOpt}
+                  </button>
+                ))}
+              </div>
+            )}
             <input
               autoFocus
               value={createInput}
@@ -760,7 +964,9 @@ export function App() {
                 createModal.kind === "flow"
                   ? "例如 common/auth 或 main_pipeline"
                   : createModal.kind === "script"
-                  ? "例如 pid_ops"
+                  ? "例如 utils/pid_ops 或 check.sh / parse.js"
+                  : createModal.kind === "script_folder"
+                  ? "例如 utils 或 vision/helpers"
                   : createModal.kind === "env"
                   ? "例如 dev / staging / prod"
                   : "例如 common 或 pipelines"

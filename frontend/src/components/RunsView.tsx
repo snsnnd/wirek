@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { extractOutputImages, ImagePreviewCard } from "./StructuredOutputView";
 import { CheckCircle2, Clock, RefreshCw, XCircle } from "lucide-react";
 import { api, type RunSummaryItem } from "../api";
 
@@ -150,6 +151,7 @@ export function RunsView({ projectId, refreshTick }: RunsViewProps) {
               <div className="divide-y divide-zinc-100">
                 {(detail.steps || []).map((st: any, idx: number) => {
                   const ok = st.ok !== false;
+                  const stepImages = extractOutputImages(st.attachments, st.meta, st.saved_file_urls, st.actual);
                   return (
                     <div key={idx} className="px-4 py-3">
                       <div className="flex items-center justify-between gap-2">
@@ -168,6 +170,13 @@ export function RunsView({ projectId, refreshTick }: RunsViewProps) {
                           {st.duration_ms ?? 0}ms
                         </span>
                       </div>
+                      {stepImages.length > 0 && (
+                        <div className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                          {stepImages.map((img, i) => (
+                            <ImagePreviewCard key={`${img.name}_${i}`} image={img} />
+                          ))}
+                        </div>
+                      )}
                       {st.actual !== undefined && st.actual !== "" && (
                         <pre className="mt-2 overflow-x-auto rounded-lg bg-zinc-50 px-3 py-2 font-mono text-[11px] text-zinc-700">
                           {typeof st.actual === "string" ? st.actual : JSON.stringify(st.actual, null, 2)}

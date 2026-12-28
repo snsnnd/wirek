@@ -17,7 +17,9 @@
 """
 from __future__ import annotations
 
+import base64
 import json
+import mimetypes
 import platform
 import random
 import re
@@ -84,6 +86,102 @@ def _find_undefined_vars(obj: Any, vars_map: dict[str, Any]) -> list[str]:
 
 def _is_template(val: Any) -> bool:
     return isinstance(val, str) and "{{" in val and "}}" in val
+
+
+
+_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+_MAX_INLINE_IMAGE_BYTES = 8 * 1024 * 1024
+
+
+def _guess_image_mime(name: str, content_type: str = "") -> str:
+    ct = (content_type or "").strip().lower()
+    if ct.startswith("image/"):
+        return ct
+    ext = Path(str(name or "")).suffix.lower()
+    if ext in _IMAGE_EXTS:
+        guessed, _ = mimetypes.guess_type(f"x{ext}")
+        return guessed or f"image/{ext.lstrip('.')}"
+    return ""
+
+
+def _enrich_image_previews(
+    rec: dict[str, Any],
+    attachments: list[Any],
+    per_att_saved: list[str],
+) -> None:
+    """为图片类附件补齐 data_url 与 saved_file，便于前端画布/输出面板即时预览。"""
+    att_metas = rec.get("attachments")
+    if not isinstance(att_metas, list):
+        att_metas = []
+        rec["attachments"] = att_metas
+
+    has_image = False
+    for idx, att in enumerate(attachments):
+        meta_item = att_metas[idx] if idx < len(att_metas) and isinstance(att_metas[idx], dict) else None
+        if meta_item is None:
+            continue
+        if idx < len(per_att_saved) and per_att_saved[idx]:
+            meta_item["saved_file"] = per_att_saved[idx]
+        ct = _guess_image_mime(getattr(att, "name", ""), getattr(att, "content_type", ""))
+        if not ct:
+            continue
+        content = getattr(att, "content", None)
+        if isinstance(content, (bytes, bytearray)) and 0 < len(content) <= _MAX_INLINE_IMAGE_BYTES:
+            b64 = base64.b64encode(bytes(content)).decode("ascii")
+            meta_item["content_type"] = ct
+            meta_item["data_url"] = f"data:{ct};base64,{b64}"
+            has_image = True
+        elif isinstance(content, str) and content.startswith("data:image/"):
+            meta_item["content_type"] = ct
+            meta_item["data_url"] = content
+            has_image = True
+
+    if has_image:
+        return
+
+    # 兜底：若外部插件把本地图片路径写在 meta（如 image_path / saved_path / path / images）中，自动读取生成预览
+    meta = rec.get("meta")
+    if not isinstance(meta, dict):
+        return
+    candidate_paths: list[str] = []
+    for k in ("image_path", "saved_path", "screenshot_path", "file_path", "output_path", "path"):
+        v = meta.get(k)
+        if isinstance(v, str) and v.strip():
+            candidate_paths.append(v.strip())
+    imgs = meta.get("images")
+    if isinstance(imgs, list):
+        for item in imgs:
+            if isinstance(item, str) and item.strip():
+                candidate_paths.append(item.strip())
+            elif isinstance(item, dict):
+                for k in ("path", "image_path", "file_path", "saved_path"):
+                    v = item.get(k)
+                    if isinstance(v, str) and v.strip():
+                        candidate_paths.append(v.strip())
+    seen: set[str] = set()
+    for raw_p in candidate_paths:
+        if raw_p in seen:
+            continue
+        seen.add(raw_p)
+        ct = _guess_image_mime(raw_p)
+        if not ct:
+            continue
+        try:
+            fp = Path(raw_p)
+            if not fp.is_file():
+                continue
+            size = fp.stat().st_size
+            if 0 < size <= _MAX_INLINE_IMAGE_BYTES:
+                b64 = base64.b64encode(fp.read_bytes()).decode("ascii")
+                att_metas.append({
+                    "name": fp.name,
+                    "content_type": ct,
+                    "size": size,
+                    "path": raw_p,
+                    "data_url": f"data:{ct};base64,{b64}",
+                })
+        except OSError:
+            continue
 
 
 def normalize_graph(plan: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
@@ -1028,10 +1126,14 @@ class GenericEngine:
             if rec.get("meta"):
                 rec["meta"] = redact_sensitive(rec["meta"])
             saved_files: list[str] = []
+            per_att_saved: list[str] = []
             for att in res.attachments:
-                saved_files.extend(target_ctx.emit_attachment(att, step_no))
+                att_saved = target_ctx.emit_attachment(att, step_no)
+                saved_files.extend(att_saved)
+                per_att_saved.append(att_saved[0] if att_saved else "")
             if saved_files:
                 rec["saved_files"] = saved_files
+            _enrich_image_previews(rec, res.attachments, per_att_saved)
             with state_lock:
                 records.append(rec)
             target_ctx.emit_step(rec)

@@ -1,15 +1,18 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  Check,
   ChevronRight,
   Folder,
   GitBranch,
   Globe,
+  Layers,
   Puzzle,
   Search,
+  SlidersHorizontal,
   Sparkles,
   X,
 } from "lucide-react";
-import { FlowListItem, InterfaceCollection, InterfaceEndpoint, PluginPack, StepMeta } from "../api";
+import { FlowListItem, InterfaceCollection, InterfaceEndpoint, PluginMcpToolMeta, PluginPack, PluginSkillMeta, StepMeta } from "../api";
 
 interface FlowFolderNode {
   name: string;
@@ -124,6 +127,14 @@ export interface CascadingAddMenuProps {
   onSelectFlow: (flow: FlowListItem) => void;
   onSelectInterface: (ep: InterfaceEndpoint, col: InterfaceCollection) => void;
   onSelectAtom: (atom: StepMeta) => void;
+  skills?: PluginSkillMeta[];
+  mcpTools?: PluginMcpToolMeta[];
+  onSelectSkill?: (skill: PluginSkillMeta) => void;
+  onSelectMcpTool?: (tool: PluginMcpToolMeta) => void;
+  flowMode?: string;
+  flowSettingsShortcut?: string;
+  onChangeFlowMode?: (mode: "once" | "dataset" | "repeat") => void;
+  onOpenFlowSettings?: () => void;
   onClose: () => void;
 }
 
@@ -148,13 +159,22 @@ export const CascadingAddMenu: React.FC<CascadingAddMenuProps> = ({
   onSelectFlow,
   onSelectInterface,
   onSelectAtom,
+  skills = [],
+  mcpTools = [],
+  onSelectSkill,
+  onSelectMcpTool,
+  flowMode = "once",
+  flowSettingsShortcut = "",
+  onChangeFlowMode,
+  onOpenFlowSettings,
   onClose,
 }) => {
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
-  const [hoveredRoot, setHoveredRoot] = useState<"flows" | "interfaces" | "nodes" | null>(null);
+  const [hoveredRoot, setHoveredRoot] = useState<"flows" | "interfaces" | "nodes" | "ai_assets" | "mode" | null>(null);
   const [hoveredPlugin, setHoveredPlugin] = useState<string | null>(null);
   const [hoveredInterfaceCol, setHoveredInterfaceCol] = useState<string | null>(null);
+  const [hoveredAiGroup, setHoveredAiGroup] = useState<"skills" | "mcp" | null>(null);
 
   const totalEndpoints = useMemo(
     () => interfaces.reduce((acc, c) => acc + (c.endpoints?.length || 0), 0),
@@ -162,6 +182,17 @@ export const CascadingAddMenu: React.FC<CascadingAddMenuProps> = ({
   );
 
   const enabledAtoms = useMemo(() => atoms.filter((a) => a.enabled), [atoms]);
+  const hasAiPlugin = useMemo(
+    () =>
+      enabledAtoms.some(
+        (a) =>
+          a.pack_id === "agent_control" ||
+          a.pack_id === "harness" ||
+          a.action.startsWith("agent_control.") ||
+          a.action.startsWith("harness.")
+      ),
+    [enabledAtoms]
+  );
   const flowTree = useMemo(() => buildFlowTree(callableFlows), [callableFlows]);
 
   // Group enabled atoms by plugin pack (separating custom project @action scripts into their own group)
@@ -225,8 +256,22 @@ export const CascadingAddMenu: React.FC<CascadingAddMenuProps> = ({
       .filter((a) => `${a.action} ${a.label} ${a.group} ${a.description || ""}`.toLowerCase().includes(trimmed))
       .slice(0, 30)
       .map((a) => ({ kind: "atom" as const, key: `a:${a.action}`, atom: a }));
-    return [...flowHits, ...ifaceHits, ...atomHits];
-  }, [trimmed, callableFlows, interfaces, enabledAtoms]);
+    const skillHits =
+      hasAiPlugin && onSelectSkill
+        ? skills
+            .filter((s) => `${s.name} ${s.description || ""} ${s.pack_id || ""}`.toLowerCase().includes(trimmed))
+            .slice(0, 15)
+            .map((s) => ({ kind: "skill" as const, key: `sk:${s.name}`, skill: s }))
+        : [];
+    const mcpHits =
+      hasAiPlugin && onSelectMcpTool
+        ? mcpTools
+            .filter((t) => `${t.name} ${t.description || ""} ${t.pack_id || ""}`.toLowerCase().includes(trimmed))
+            .slice(0, 15)
+            .map((t) => ({ kind: "mcp" as const, key: `mcp:${t.name}`, tool: t }))
+        : [];
+    return [...flowHits, ...ifaceHits, ...atomHits, ...skillHits, ...mcpHits];
+  }, [trimmed, callableFlows, interfaces, enabledAtoms, hasAiPlugin, skills, mcpTools, onSelectSkill, onSelectMcpTool]);
 
   useEffect(() => {
     setActiveIdx(0);
@@ -265,6 +310,8 @@ export const CascadingAddMenu: React.FC<CascadingAddMenuProps> = ({
               const hit = searchResults[activeIdx];
               if (hit.kind === "flow") onSelectFlow(hit.flow);
               else if (hit.kind === "interface") onSelectInterface(hit.ep, hit.col);
+              else if (hit.kind === "skill") onSelectSkill?.(hit.skill);
+              else if (hit.kind === "mcp") onSelectMcpTool?.(hit.tool);
               else onSelectAtom(hit.atom);
             }
           }}
@@ -333,6 +380,50 @@ export const CascadingAddMenu: React.FC<CascadingAddMenuProps> = ({
                       </div>
                       <div className="text-[10px] font-mono text-zinc-400 truncate">
                         {hit.ep.path}
+                      </div>
+                    </div>
+                  </button>
+                );
+              }
+              if (hit.kind === "skill") {
+                return (
+                  <button
+                    key={hit.key}
+                    type="button"
+                    onMouseEnter={() => setActiveIdx(idx)}
+                    onClick={() => onSelectSkill?.(hit.skill)}
+                    className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center gap-2 ${
+                      active ? "bg-violet-50 ring-1 ring-violet-200" : "hover:bg-zinc-50"
+                    }`}
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-violet-600 shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-medium text-zinc-800 truncate">{hit.skill.name}</div>
+                      <div className="text-[10px] text-zinc-400 truncate">
+                        Skill · {hit.skill.pack_id || "core"}
+                        {hit.skill.description ? ` · ${hit.skill.description}` : ""}
+                      </div>
+                    </div>
+                  </button>
+                );
+              }
+              if (hit.kind === "mcp") {
+                return (
+                  <button
+                    key={hit.key}
+                    type="button"
+                    onMouseEnter={() => setActiveIdx(idx)}
+                    onClick={() => onSelectMcpTool?.(hit.tool)}
+                    className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center gap-2 ${
+                      active ? "bg-emerald-50 ring-1 ring-emerald-200" : "hover:bg-zinc-50"
+                    }`}
+                  >
+                    <Puzzle className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-medium text-zinc-800 truncate">{hit.tool.name}</div>
+                      <div className="text-[10px] text-zinc-400 truncate">
+                        MCP · {hit.tool.pack_id || "plugin"}
+                        {hit.tool.description ? ` · ${hit.tool.description}` : ""}
                       </div>
                     </div>
                   </button>
@@ -594,6 +685,275 @@ export const CascadingAddMenu: React.FC<CascadingAddMenuProps> = ({
               </div>
             )}
           </div>
+
+          {/* Root 4: MCP / Skills (auto-exposed when AI plugins are enabled) */}
+          {hasAiPlugin && (onSelectSkill || onSelectMcpTool) && (
+            <div
+              className="relative"
+              onMouseEnter={() => {
+                setHoveredRoot("ai_assets");
+                setHoveredPlugin(null);
+                setHoveredInterfaceCol(null);
+              }}
+            >
+              <div
+                className={`mx-1.5 px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-xs cursor-default transition-colors ${
+                  hoveredRoot === "ai_assets"
+                    ? "bg-violet-50 text-violet-700 font-medium"
+                    : "text-zinc-800 hover:bg-zinc-100"
+                }`}
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Sparkles className="w-3.5 h-3.5 text-violet-600" />
+                  <span>MCP / Skills</span>
+                </span>
+                <span className="inline-flex items-center gap-1 text-[10px] text-zinc-400">
+                  {skills.length + mcpTools.length}
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </span>
+              </div>
+
+              {hoveredRoot === "ai_assets" && (
+                <div className={`absolute top-0 z-40 ${flipLeft ? "right-full pr-1" : "left-full pl-1"}`}>
+                  <div className="relative w-52 bg-white border border-zinc-200 rounded-xl shadow-xl shadow-zinc-900/10 py-1.5">
+                    {/* Sub-group 1: Skills */}
+                    <div
+                      className="relative"
+                      onMouseEnter={() => setHoveredAiGroup("skills")}
+                    >
+                      <div
+                        className={`mx-1.5 px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-xs cursor-default transition-colors ${
+                          hoveredAiGroup === "skills"
+                            ? "bg-violet-50 text-violet-700 font-medium"
+                            : "text-zinc-700 hover:bg-zinc-100"
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-2 min-w-0">
+                          <Sparkles className="w-3.5 h-3.5 text-violet-500 shrink-0" />
+                          <span className="truncate">Skills (AI 技能)</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-[10px] text-zinc-400 shrink-0">
+                          {skills.length}
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </span>
+                      </div>
+
+                      {hoveredAiGroup === "skills" && (
+                        <div className={`absolute top-0 z-50 ${flipLeft ? "right-full pr-1" : "left-full pl-1"}`}>
+                          <div className="w-68 max-h-80 overflow-y-auto bg-white border border-zinc-200 rounded-xl shadow-xl shadow-zinc-900/10 p-1.5 space-y-0.5">
+                            {skills.length === 0 ? (
+                              <div className="px-3 py-2 text-xs text-zinc-400">暂无可用 Skill</div>
+                            ) : (
+                              skills.map((sk) => (
+                                <button
+                                  key={sk.name}
+                                  type="button"
+                                  onClick={() => onSelectSkill?.(sk)}
+                                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-violet-50/70 flex items-start gap-2 transition-colors"
+                                >
+                                  <Sparkles className="w-3.5 h-3.5 text-violet-500 shrink-0 mt-0.5" />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center justify-between gap-1.5">
+                                      <span className="text-xs font-medium text-zinc-800 truncate">
+                                        {sk.name}
+                                      </span>
+                                      <span className="text-[9px] font-mono px-1 py-0.5 rounded bg-zinc-100 text-zinc-500 shrink-0">
+                                        {sk.pack_id || "core"}
+                                      </span>
+                                    </div>
+                                    {sk.description && (
+                                      <div className="text-[10px] text-zinc-400 line-clamp-2 mt-0.5">
+                                        {sk.description}
+                                      </div>
+                                    )}
+                                  </div>
+                                </button>
+                              ))
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Sub-group 2: MCP Tools */}
+                    <div
+                      className="relative"
+                      onMouseEnter={() => setHoveredAiGroup("mcp")}
+                    >
+                      <div
+                        className={`mx-1.5 px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-xs cursor-default transition-colors ${
+                          hoveredAiGroup === "mcp"
+                            ? "bg-emerald-50 text-emerald-700 font-medium"
+                            : "text-zinc-700 hover:bg-zinc-100"
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-2 min-w-0">
+                          <Puzzle className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          <span className="truncate">MCP 工具</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-[10px] text-zinc-400 shrink-0">
+                          {mcpTools.length}
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </span>
+                      </div>
+
+                      {hoveredAiGroup === "mcp" && (
+                        <div className={`absolute top-0 z-50 ${flipLeft ? "right-full pr-1" : "left-full pl-1"}`}>
+                          <div className="w-68 max-h-80 overflow-y-auto bg-white border border-zinc-200 rounded-xl shadow-xl shadow-zinc-900/10 p-1.5 space-y-0.5">
+                            {mcpTools.length === 0 ? (
+                              <div className="px-3 py-2 text-xs text-zinc-400">
+                                已启用插件暂无自定义 MCP 工具
+                              </div>
+                            ) : (
+                              mcpTools.map((tool) => (
+                                <button
+                                  key={tool.name}
+                                  type="button"
+                                  onClick={() => onSelectMcpTool?.(tool)}
+                                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-emerald-50/70 flex items-start gap-2 transition-colors"
+                                >
+                                  <Puzzle className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center justify-between gap-1.5">
+                                      <span className="text-xs font-medium font-mono text-zinc-800 truncate">
+                                        {tool.name}
+                                      </span>
+                                      <span className="text-[9px] font-mono px-1 py-0.5 rounded bg-zinc-100 text-zinc-500 shrink-0">
+                                        {tool.pack_id || "mcp"}
+                                      </span>
+                                    </div>
+                                    {tool.description && (
+                                      <div className="text-[10px] text-zinc-400 line-clamp-2 mt-0.5">
+                                        {tool.description}
+                                      </div>
+                                    )}
+                                  </div>
+                                </button>
+                              ))
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {(onChangeFlowMode || onOpenFlowSettings) && (
+            <>
+              <div className="my-1 border-t border-zinc-100" />
+              {onChangeFlowMode && (
+                <div
+                  className="relative"
+                  onMouseEnter={() => {
+                    setHoveredRoot("mode");
+                    setHoveredPlugin(null);
+                    setHoveredInterfaceCol(null);
+                  }}
+                >
+                  <div
+                    className={`mx-1.5 px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-xs cursor-default transition-colors ${
+                      hoveredRoot === "mode"
+                        ? "bg-sky-50 text-sky-700 font-medium"
+                        : "text-zinc-800 hover:bg-zinc-100"
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Layers className="w-3.5 h-3.5 text-sky-600" />
+                      <span>运行模式</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-[10px] font-mono text-zinc-400">
+                      <span className="px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-600">
+                        {flowMode || "once"}
+                      </span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </span>
+                  </div>
+
+                  {hoveredRoot === "mode" && (
+                    <div className={`absolute top-0 z-40 ${flipLeft ? "right-full pr-1" : "left-full pl-1"}`}>
+                      <div className="w-56 bg-white border border-zinc-200 rounded-xl shadow-xl shadow-zinc-900/10 p-1.5 space-y-0.5">
+                        {(
+                          [
+                            {
+                              id: "once" as const,
+                              title: "单次执行",
+                              badge: "once",
+                              desc: "标准单次运行整条流程",
+                            },
+                            {
+                              id: "dataset" as const,
+                              title: "数据表驱动",
+                              badge: "dataset",
+                              desc: "按 CSV / JSON / YAML / XLSX 逐行迭代",
+                            },
+                            {
+                              id: "repeat" as const,
+                              title: "重复执行",
+                              badge: "repeat",
+                              desc: "按指定次数与间隔循环压测",
+                            },
+                          ] as const
+                        ).map((opt) => {
+                          const isCur = (flowMode || "once") === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => onChangeFlowMode(opt.id)}
+                              className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-start gap-2 transition-colors ${
+                                isCur
+                                  ? "bg-sky-50/90 text-sky-900"
+                                  : "hover:bg-zinc-100 text-zinc-800"
+                              }`}
+                            >
+                              <span className="w-3.5 h-3.5 mt-0.5 shrink-0 flex items-center justify-center">
+                                {isCur && <Check className="w-3.5 h-3.5 text-sky-600" />}
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center justify-between gap-1">
+                                  <span className="text-xs font-medium">{opt.title}</span>
+                                  <span className="text-[10px] font-mono text-zinc-400">
+                                    {opt.badge}
+                                  </span>
+                                </div>
+                                <div className="text-[10px] text-zinc-500 mt-0.5">{opt.desc}</div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {onOpenFlowSettings && (
+                <button
+                  type="button"
+                  onMouseEnter={() => {
+                    setHoveredRoot(null);
+                    setHoveredPlugin(null);
+                    setHoveredInterfaceCol(null);
+                  }}
+                  onClick={onOpenFlowSettings}
+                  className="w-[calc(100%-12px)] mx-1.5 px-2.5 py-2 rounded-lg text-left text-xs text-zinc-800 hover:bg-zinc-100 flex items-center justify-between gap-2 transition-colors"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-zinc-500" />
+                    <span>流程设置</span>
+                  </span>
+                  {flowSettingsShortcut && (
+                    <span className="text-[10px] font-mono text-zinc-400">
+                      {flowSettingsShortcut}
+                    </span>
+                  )}
+                </button>
+              )}
+            </>
+          )}
         </div>
       )}
     </div>

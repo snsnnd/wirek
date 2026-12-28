@@ -5,6 +5,7 @@ export interface ShortcutConfig {
   redo: string;
   toggleExplorer: string;
   deleteNode: string;
+  flowSettings: string;
 }
 
 export interface ShortcutMeta {
@@ -20,6 +21,7 @@ export const DEFAULT_SHORTCUTS: ShortcutConfig = {
   redo: "Mod+Shift+Z",
   toggleExplorer: "Mod+B",
   deleteNode: "Delete",
+  flowSettings: "Mod+,",
 };
 
 export const SHORTCUT_ITEMS: ShortcutMeta[] = [
@@ -52,6 +54,11 @@ export const SHORTCUT_ITEMS: ShortcutMeta[] = [
     id: "deleteNode",
     label: "删除选中节点",
     description: "移除当前画布上选中的节点及其连线",
+  },
+  {
+    id: "flowSettings",
+    label: "流程设置（模式 / 数据表 / 变量）",
+    description: "快速打开或收起当前流程的运行模式、数据表与变量设置面板",
   },
 ];
 

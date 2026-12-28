@@ -1,0 +1,105 @@
+---
+name: flow-authoring
+description: Full capability map and white-box authoring guide for TestHub Studio. Exposes built-in plugin packs, workspace layout, rich output contracts (images, waveforms, structured trees, metrics), MCP/CLI tools, and node-first Flow YAML composition rules instead of monolithic black-box scripts. Use whenever designing, building, debugging, or refactoring a TestHub project flow, script, or environment.
+---
+
+# TestHub Studio — System Capabilities & Flow Authoring Guide
+
+TestHub is a **white-box, visual DAG workflow & test studio**. Its value comes from step-level observability (structured JSON trees, live image previews, interactive oscilloscope waveforms, pinned multi-node comparison, branch routing, and C11 codegen). Always compose workflows with explicit nodes and edges rather than hiding end-to-end logic inside a single script.
+
+## 1. Workspace & Project Layout
+
+Each project lives under `projects/<project_id>/` and syncs live to the Web Studio via SSE:
+- `project.yaml` — project metadata, `default_env`, `enabled_plugins`.
+- `flows/<path>.yaml` — nested DAG flows (`nodes`, `edges`, `vars`, `resources`, `default_env`).
+- `scripts/<path>.{py,sh,ps1,js,bat,cmd}` — nested project scripts auto-discovered and hot-loaded as Flow atoms (skipping `_`-prefixed files/dirs): `.py` via `@action("ns.name", ...)` decorators; `.sh`/`.ps1`/`.js`/`.bat`/`.cmd` via header comment `@action {JSON}` metadata + stdin/stdout JSON protocol.
+- `environments/<env>.yaml` — per-environment `vars` and `resources` (secrets masked on read).
+- `interfaces/` — reusable OpenAPI / JSON / YAML / SCP / probe interface catalogs.
+- `runs/` — optional repro bundles generated when the `reporters` plugin is enabled (`summary.json`, `steps.jsonl`, `config_diff.json`, `files/`, `report.html`).
+
+## 2. Built-in & External Platform Capabilities
+
+Always call `list_plugins(project_id)` first to get the exact `params_schema` and any project-specific or external plugins (e.g. hardware/SCP plugins loaded via `entry_points` or external plugin directories, hot-reloadable via `/api/plugins/reload`).
+
+| Pack | Purpose | Key Actions |
+| :--- | :--- | :--- |
+| **`control`** | Orchestration, branching, loops, subflows, state snapshots | `control.branch`, `control.loop`, `control.for_each`, `control.while`, `control.call_flow`, `control.set_var`, `control.sleep`, `control.collect`, `control.snapshot`, `control.restore_snapshot` |
+| **`logic`** | Inline Python compute & multi-language `@action` project scripts | `logic.script` (`ctx` / `result`), `@action` in `scripts/*.py` and polyglot `.sh`/`.ps1`/`.js`/`.bat`/`.cmd` |
+| **`data`** | Read/write CSV, JSON, YAML, XLSX & filter/pluck table rows | `data.load_file`, `data.write_file`, `data.filter_rows` |
+| **`testing`** | Structured assertions, ledger/diff checks, aggregation | `testing.assert`, `testing.all_equal`, `testing.diff_check`, `testing.compare_ledgers`, `testing.aggregate` |
+| **`http`** | REST / HTTP requests & status/body assertions | `http.request` |
+| **`net`** | Raw TCP / UDP / Modbus TCP exchanges | `net.tcp_exchange`, `net.udp_exchange`, `net.modbus_exchange` |
+| **`probe`** | Multi-protocol endpoint probing, port scanning & interface export | `probe.endpoint`, `probe.port_scan`, `probe.scan_export`, `probe.update_interface` |
+| **`perf`** | Latency/decode benchmarks, baseline regression, host/SSH monitors | `perf.decode_benchmark`, `perf.record_series`, `perf.compare_baseline`, `perf.host_monitor_start/stop`, `perf.ssh_monitor_start/stop` |
+| **`browser`** | Playwright web automation & screenshots | `browser.goto`, `browser.click`, `browser.fill`, `browser.assert_text`, `browser.screenshot` |
+| **`desktop`** | Windows GUI automation, region diff/color/stability & screenshots | `desktop.launch_app`, `desktop.list_windows`, `desktop.focus_window`, `desktop.click`, `desktop.type_text`, `desktop.hotkey`, `desktop.screenshot`, `desktop.snapshot_region`, `desktop.assert_region_changed`, `desktop.assert_region_color`, `desktop.wait_region_stable`, `desktop.lock_input/unlock_input` |
+| **`human`** | Human-like mouse/keyboard motion & pacing | `human.move`, `human.hover`, `human.click`, `human.drag`, `human.scroll`, `human.type`, `human.hotkey`, `human.think` |
+| **`shell`** | External CLI / binary execution | `shell.exec` |
+| **`manual`** | Human-in-the-loop checkpoints | `manual.check` |
+| **`codegen_c`** | Compile a Flow DAG directly to standalone C11 code & run | `codegen_c.export`, `codegen_c.compile_run` |
+| **`reporters`** | Event-listener persistence (`steps.jsonl`, `files/`, `report.html`) | Enabled per project in `project.yaml` (no standalone step atoms) |
+
+## 3. Rich Output & Observability Contracts
+
+Returning structured outputs from nodes unlocks native Studio visualizations automatically:
+- **Variables (`save_as` + `{{var}}`)**: Set `save_as: "res"` on a node and reference `{{res}}` or `{{res.field}}` downstream; every intermediate value is inspectable on the canvas.
+- **Structured JSON & Mixed Output**: Returning a dict/list or JSON string renders as a collapsible tree with one-click `{{var.path}}` copy; mixed JSON + file-path log lines auto-split into a tree + copyable path chips.
+- **Live Image Preview**: Returning `Attachment(name="shot.png", content_type="image/png", content=png_bytes)` or `meta={"image_path": "..."}` renders an inline image viewer with zoom lightbox and download (even when `reporters` is disabled).
+- **Interactive Waveform Charts**: Returning `meta={"charts": [...]}` (or numeric time-series arrays) renders an interactive oscilloscope SVG chart with zoom, pan, crosshair readout, and pinned multi-node side-by-side comparison.
+- **Metrics**: Returning `metrics={...}` or `measurements=[Metric(...)]` displays metric chips on the node and in run reports.
+
+## 4. MCP & CLI Toolset
+
+- **MCP tools** (preferred when connected): `list_projects`, `get_project_tree`, `list_plugins`, `read_flow`, `write_flow`, `run_flow`, `validate_plan`, `run_plan`, `read_script`, `write_script`, `read_env`, `write_env`, `list_runs`, `inspect_run`.
+- **CLI** (always pass `--json`; exit codes `0`=OK, `1`=FAIL, `2`=ENV/ARG ERROR):
+  - `uv run scptest plugin list --project <id> --json`
+  - `uv run scptest flow list --project <id> --json`
+  - `uv run scptest flow run <flow_id> --project <id> [--env <env>] --json`
+  - `uv run scptest codegen-c <flow.yaml> [-o out.c] --json`
+
+## 5. White-Box Flow Composition Rules
+
+1. **Discover First**: Call `list_plugins(project_id)` and `get_project_tree(project_id)` before authoring.
+2. **Three-Tier Priority**:
+   - **Tier 1 — Built-in / Plugin Atoms**: Always use existing atoms for device I/O, HTTP/network/probe, loops (`control.for_each` / `control.while` / `control.loop`), branches (`control.branch`), and assertions (`testing.*`).
+   - **Tier 2 — Subflows (`control.call_flow`)**: Extract repeated multi-step sequences into `flows/common/*.yaml` and reuse them across flows.
+   - **Tier 3 — Single-Responsibility Scripts (Last Resort)**: Use `logic.script` or `@action` functions in `scripts/<folder>/<name>.py` **only** for single-responsibility computation, parsing, or data shaping that no atom provides (no arbitrary line-count cap — judge by whether steps should be split on the canvas). Group related `@action` atoms into one domain module (e.g. `scripts/vision/image_ops.py` exporting multiple `@action` functions plus private helpers) to avoid file sprawl.
+3. **Forbidden Anti-Patterns**:
+   - Never put an entire end-to-end pipeline inside a single `logic.script` or `shell.exec` node.
+   - Never bypass Flow orchestration with a monolithic standalone Python script.
+4. **Explicit Graph (`nodes` + `edges`)**:
+   - Always supply `edges` whenever `len(nodes) >= 2` (`port: "out"` for normal flow; `"pass"` / `"fail"`, `"true"` / `"false"`, `"body"` / `"done"` for branches/loops).
+5. **Check Warnings**: Inspect `warnings` returned by `write_flow` and `validate_plan`, and refactor any flagged monolithic script or missing edges before finishing.
+6. **Modularization & Concise Naming** (see `docs/flow-authoring-guide.md`):
+   - **Reuse before duplicating**: Extract repeated sequences into `flows/common/*.yaml` via `control.call_flow`; for same-skeleton multi-case tests, use **one** `mode: dataset` flow + CSV instead of cloning flows.
+   - **Avoid fragmentation & bloat**: Do not create single-use 1–2 node micro-flows, and split overly dense flows (>12–15 nodes) by logical phase (`prepare -> execute -> verify -> restore`).
+   - **Concise node labels**: Keep `label` short and readable ("verb + object", ~4–10 Chinese chars or 2–4 English words, e.g. `读取参数`, `校验不变`, `恢复原值`) rather than stuffing long sentences or multiple raw placeholders into the node title.
+
+## 6. Polyglot Script Protocol (`.sh` / `.ps1` / `.js` / `.bat` / `.cmd`)
+
+Non-Python scripts under `scripts/` are automatically registered as Flow atoms by the built-in `logic` plugin when they declare a header `@action` JSON comment:
+- Shell / PowerShell: `# @action {"name": "ops.ping", "label": "Ping", "params": {"host": {"type": "string", "required": true}}}`
+- JavaScript (Node.js): `// @action {"name": "parse.log", "label": "Parse Log", "params": {"text": "string"}}` (single-line or multi-line `//` comments)
+- Windows Batch: `:: @action {"name": "win.check", "params": {"service": "string"}}`
+
+Runtime contract:
+- **Input**: `stdin` receives `{"action": "...", "params": {...}, "vars": {...}}`; environment variables `TESTHUB_ACTION`, `TESTHUB_PARAMS_JSON`, `TESTHUB_VARS_JSON`, and scalar `TESTHUB_PARAM_<UPPER_KEY>` are also injected.
+- **Output**: print either a full envelope JSON (`{"ok": true, "actual": ..., "metrics": {...}, "charts": [...], "attachments": [...], "next_port": "out"}`) or a plain business JSON object (`{"sum": 42}`) to `stdout`. Non-zero exit code marks the step failed.
+
+## 7. Variable & Expression Syntax Quick Reference
+
+- **Single placeholder preserves type**: `count: "{{n}}"` keeps `int`/`bool`/`list`/`dict`; embedding inside a longer string (`"val={{n}}"`) renders text.
+- **Nested path lookup**: `{{user.roles[0].name}}`, `{{probe.before}}`, `{{step_id.field}}`.
+- **Safe AST expressions (`{{= ... }}` or `{{expr: ...}}`)**:
+  - Operators: `+ - * / // %`, `== != < <= > >=`, `in`, `not in`, `is`, `is not`, `and`, `or`, `not`, ternary `a if cond else b`.
+  - Literals: `true`, `false`, `null`, numbers, strings, lists, dicts.
+  - Whitelisted functions: `len`, `int`, `float`, `str`, `bool`, `min`, `max`, `abs`, `round`, `sum`, `lower`, `upper`, `strip`.
+  - Example: `{{= len(rows) > 0 and max(values) <= 100 }}`
+  - No `eval`/`exec` or private attribute access (`_foo`).
+
+## 8. Side-Effect Safety & Device State Recovery
+
+When a flow mutates real hardware, device parameters, or shared state:
+1. **Snapshot before mutating**: Use `control.snapshot` before risky edits (or capture the live pre-test value via `save_as: before` / `probe.before`). Never trust stale CSV snapshots like `orig_at_export` as the rollback value.
+2. **Always wire cleanup on BOTH outcomes**: Connect both `pass` and `fail` edges from assertions/probes into the restore node (or use `control.restore_snapshot`).
+3. **Avoid leaving devices dirty**: When a flow fails mid-run, check `config_diff.json` via `inspect_run` and confirm rollback executed cleanly (see `run-triage`).

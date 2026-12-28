@@ -1,0 +1,876 @@
+# -*- coding: utf-8 -*-
+"""
+Agent 控制插件包（agent_control）：
+专门用于编排与控制外部 CLI Agent（Claude Code、Gemini/Antigravity CLI、Codex、自定义 CLI）：
+  - agent_control.context — 装配可复用的 Skills 与 MCP 工具上下文
+  - agent_control.run     — 逐行流式执行 CLI Agent，支持实时思考/动作进度推送、会话续聊、
+                            原生/提示词降级 MCP 注入、旧版 CLI 自动降级、Git Worktree 隔离、
+                            Windows/POSIX 进程树清理以及 Flow 级累计 Token/次数预算保护。
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from ...core.contracts import Attachment, StepPlugin, StepResult
+from ...core.registry import PluginRegistry, get_default_registry
+from .adapters import (
+    StreamEventAccumulator,
+    build_agent_spec,
+    build_testhub_mcp_config,
+    diagnose_cli_error,
+    extract_total_tokens,
+    is_stream_flag_unsupported,
+)
+
+PACK_META = {
+    "id": "agent_control",
+    "name": "Agent 控制",
+    "description": "控制外部 CLI Agent（Claude Code / Gemini CLI / Codex / 自定义 CLI），支持流式思考与动作记录、Skills/MCP 注入、Git Worktree 隔离与预算上限",
+    "order": 12,
+}
+
+_SUPPORTED_AGENTS = ["claude", "gemini", "codex", "flow", "custom"]
+_PERMISSION_MODES = ["", "default", "acceptEdits", "plan", "bypassPermissions"]
+
+
+def _resolve_root_dir(ctx: Any) -> Path:
+    vars_map = getattr(ctx, "vars", {}) if ctx is not None else {}
+    for key in ("root_dir", "workdir"):
+        val = vars_map.get(key)
+        if val and Path(str(val)).is_dir():
+            return Path(str(val))
+    return Path.cwd()
+
+
+def _resolve_cwd(cwd_str: str, ctx: Any) -> Path:
+    raw = str(cwd_str or "").strip()
+    if raw:
+        p = Path(raw)
+        if p.is_absolute():
+            return p
+        vars_map = getattr(ctx, "vars", {}) if ctx is not None else {}
+        for base_key in ("_workspace_root", "project_dir", "root_dir", "workdir"):
+            base_val = vars_map.get(base_key)
+            if base_val:
+                return Path(str(base_val)) / p
+        return p.resolve()
+    vars_map = getattr(ctx, "vars", {}) if ctx is not None else {}
+    for base_key in ("_workspace_root", "project_dir", "root_dir", "workdir"):
+        base_val = vars_map.get(base_key)
+        if base_val:
+            cand = Path(str(base_val))
+            if cand.is_dir():
+                return cand
+    return Path.cwd()
+
+
+def _load_skill_docs(skill_names: list[str], root_dir: Path) -> tuple[list[dict[str, str]], list[str]]:
+    loaded: list[dict[str, str]] = []
+    missing: list[str] = []
+    reg = get_default_registry(auto_discover=True, root_dir=root_dir)
+    core_dir = root_dir / ".agents" / "skills"
+
+    for raw_name in skill_names:
+        name = str(raw_name or "").strip()
+        if not name:
+            continue
+        found = reg.get_skill(name)
+        if found and found.get("content"):
+            loaded.append({
+                "name": name,
+                "source": f"plugin:{found.get('pack_id', '')}",
+                "content": str(found["content"]),
+            })
+            continue
+        core_file = core_dir / name / "SKILL.md"
+        if core_file.is_file():
+            loaded.append({
+                "name": name,
+                "source": "core",
+                "content": core_file.read_text(encoding="utf-8", errors="replace"),
+            })
+            continue
+        missing.append(name)
+    return loaded, missing
+
+
+def _assemble_context_prompt(
+    skills_loaded: list[dict[str, str]],
+    mcp_tools: list[str],
+    extra_rules: str = "",
+) -> str:
+    sections: list[str] = []
+    if skills_loaded:
+        for sk in skills_loaded:
+            sections.append(f"## Skill: {sk['name']}\n\n{sk['content'].strip()}")
+    if mcp_tools:
+        tools_lines = "\n".join(f"- `{t}`" for t in mcp_tools)
+        sections.append(
+            "## 推荐/允许使用的 MCP 工具\n"
+            "请优先通过以下 TestHub MCP 工具完成读取、验证或操作：\n"
+            f"{tools_lines}"
+        )
+    if extra_rules.strip():
+        sections.append(f"## 附加约束\n{extra_rules.strip()}")
+    return "\n\n---\n\n".join(sections)
+
+
+def _build_prompt_mcp_fallback(root_dir: Path, project_id: str) -> str:
+    """对不支持 --mcp-config 的 CLI（如 gemini / codex），把可用 MCP 工具清单以提示词方式注入。"""
+    reg = get_default_registry(auto_discover=True, root_dir=root_dir)
+    tools = reg.list_mcp_tools()
+    lines = [
+        "## TestHub 项目能力提示（MCP 提示词降级注入）",
+        f"- 当前项目 ID：`{project_id or 'default'}`，工作区根路径：`{root_dir}`",
+        "- 若本环境已挂载 TestHub MCP Server，可直接调用相关工具；未挂载时可通过终端读取项目文件或调用本地脚本完成验证。",
+    ]
+    if tools:
+        lines.append("- 当前已启用插件提供的 MCP 工具：")
+        for t in tools[:25]:
+            desc = str(t.get("description") or "").strip()
+            lines.append(f"  - `{t.get('name')}`{f': {desc}' if desc else ''}")
+    return "\n".join(lines)
+
+
+def _kill_process_tree(proc: subprocess.Popen[bytes]) -> None:
+    """跨平台终止进程树：POSIX 用 killpg，Windows 用 taskkill /T /F 防止孙子进程残留。"""
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == "posix":
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            try:
+                proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        elif os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+            try:
+                proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        else:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+    except ProcessLookupError:
+        pass
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def _create_git_worktree(repo_dir: Path) -> tuple[Path | None, str]:
+    """为当前节点创建独立临时 git worktree（detached HEAD），避免并行 Agent 互相覆盖文件。"""
+    chk = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        cwd=str(repo_dir),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if chk.returncode != 0 or not chk.stdout.strip():
+        return None, f"git_worktree=true 但 {repo_dir} 不是有效的 Git 仓库"
+    repo_root = Path(chk.stdout.strip())
+    wt_dir = Path(tempfile.mkdtemp(prefix="testhub_wt_"))
+    # git worktree add 需要目标目录不存在或为空；先移除空目录让 git 创建
+    shutil.rmtree(wt_dir, ignore_errors=True)
+    add = subprocess.run(
+        ["git", "worktree", "add", "--detach", str(wt_dir), "HEAD"],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if add.returncode != 0:
+        return None, f"创建 git worktree 失败: {(add.stderr or add.stdout).strip()}"
+    return wt_dir, ""
+
+
+def _collect_worktree_diff(wt_dir: Path) -> dict[str, Any]:
+    st = subprocess.run(
+        ["git", "status", "--short"],
+        cwd=str(wt_dir),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    df = subprocess.run(
+        ["git", "diff"],
+        cwd=str(wt_dir),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    changed = [ln.strip() for ln in (st.stdout or "").splitlines() if ln.strip()]
+    diff_text = df.stdout or ""
+    if len(diff_text) > 16000:
+        diff_text = diff_text[:16000] + "\n... (diff 已截断)"
+    return {
+        "path": str(wt_dir),
+        "changed_files": changed,
+        "diff": diff_text,
+    }
+
+
+def _remove_git_worktree(repo_dir: Path, wt_dir: Path) -> None:
+    subprocess.run(
+        ["git", "worktree", "remove", "--force", str(wt_dir)],
+        cwd=str(repo_dir),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    if wt_dir.exists():
+        shutil.rmtree(wt_dir, ignore_errors=True)
+
+
+class AgentContextStep(StepPlugin):
+    action = "agent_control.context"
+    group = "Agent 控制"
+    label = "装配 Agent 上下文"
+    description = "勾选核心/插件 Skills 规范与 MCP 工具白名单，输出可复用的上下文对象传给下游 agent_control.run 节点。"
+    color = "#6d28d9"
+    lane = "agent"
+    ports = ["out"]
+    params_schema = {
+        "type": "object",
+        "properties": {
+            "skills": {
+                "type": "array",
+                "title": "要挂载的 Skills（核心与插件 Skill 均可）",
+                "items": {"type": "string"},
+                "x_widget": "skills_multiselect",
+                "default": [],
+            },
+            "mcp_tools": {
+                "type": "array",
+                "title": "推荐/限定使用的 MCP 工具",
+                "items": {"type": "string"},
+                "x_widget": "mcp_tools_multiselect",
+                "default": [],
+            },
+            "inject_mcp": {
+                "type": "boolean",
+                "title": "下游默认开启 TestHub MCP 注入",
+                "default": True,
+            },
+            "extra_rules": {
+                "type": "string",
+                "title": "附加角色或输出约束（可选）",
+                "default": "",
+            },
+        },
+        "required": [],
+    }
+
+    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        root_dir = _resolve_root_dir(ctx)
+        skill_names = [str(s).strip() for s in (params.get("skills") or []) if str(s).strip()]
+        mcp_tools = [str(t).strip() for t in (params.get("mcp_tools") or []) if str(t).strip()]
+        extra_rules = str(params.get("extra_rules") or "")
+        inject_mcp = bool(params.get("inject_mcp", True))
+
+        loaded, missing = _load_skill_docs(skill_names, root_dir)
+        system_prompt = _assemble_context_prompt(loaded, mcp_tools, extra_rules)
+        out = {
+            "system_prompt": system_prompt,
+            "skills": [s["name"] for s in loaded],
+            "missing_skills": missing,
+            "mcp_tools": mcp_tools,
+            "inject_mcp": inject_mcp,
+        }
+        return StepResult(
+            ok=True,
+            actual=out,
+            output_var=out,
+            metrics={"skills_loaded": len(loaded), "mcp_tools": len(mcp_tools)},
+            meta={"missing_skills": missing},
+        )
+
+
+class AgentControlRunStep(StepPlugin):
+    action = "agent_control.run"
+    group = "Agent 控制"
+    label = "运行外部 CLI Agent"
+    description = "以流式无头模式控制 Claude Code / Gemini CLI / Codex / 自定义 CLI，支持续聊、Skills 多选、Git Worktree 隔离与预算上限。"
+    color = "#7c3aed"
+    lane = "agent"
+    ports = ["pass", "fail"]
+    params_schema = {
+        "type": "object",
+        "properties": {
+            "harness": {
+                "type": "string",
+                "title": "Agent 后端类型",
+                "default": "claude",
+                "enum": _SUPPORTED_AGENTS,
+            },
+            "flow_id": {
+                "type": "string",
+                "title": "内部 Agent Flow ID（harness=flow 时必填）",
+                "default": "",
+            },
+            "prompt": {
+                "type": "string",
+                "title": "任务 Prompt（支持 {{var}}）",
+            },
+            "resume_session_id": {
+                "type": "string",
+                "title": "续聊会话 ID（如 {{step1.session_id}}，留空新建会话）",
+                "default": "",
+            },
+            "context": {
+                "title": "上游 agent_control.context 上下文对象（如 {{agent_ctx}}，可选）",
+                "default": None,
+            },
+            "skills": {
+                "type": "array",
+                "title": "直接附加的 Skills（可选）",
+                "items": {"type": "string"},
+                "x_widget": "skills_multiselect",
+                "default": [],
+            },
+            "system_prompt": {
+                "type": "string",
+                "title": "附加角色/系统说明（可选）",
+                "default": "",
+            },
+            "model": {
+                "type": "string",
+                "title": "指定模型（可选，留空沿用 CLI 默认）",
+                "default": "",
+            },
+            "cwd": {
+                "type": "string",
+                "title": "工作目录（留空默认项目根目录）",
+                "default": "",
+            },
+            "git_worktree": {
+                "type": "boolean",
+                "title": "开启独立 Git Worktree 隔离（并行多 Agent 改代码防冲突）",
+                "default": False,
+            },
+            "keep_worktree": {
+                "type": "boolean",
+                "title": "运行后保留临时 Worktree 目录供人工检查",
+                "default": False,
+            },
+            "output_format": {
+                "type": "string",
+                "title": "输出解析模式",
+                "default": "text",
+                "enum": ["text", "json"],
+            },
+            "permission_mode": {
+                "type": "string",
+                "title": "权限模式（仅支持的 CLI 生效）",
+                "default": "",
+                "enum": _PERMISSION_MODES,
+            },
+            "inject_mcp": {
+                "type": "boolean",
+                "title": "注入 TestHub MCP（claude/custom 走原生配置，gemini/codex 自动降级为提示词注入）",
+                "default": False,
+            },
+            "command": {
+                "type": "string",
+                "title": "自定义命令模板（harness=custom 必填，支持 {prompt}/{cwd}/{model}/{session_id}）",
+                "default": "",
+            },
+            "extra_args": {
+                "type": "array",
+                "title": "附加命令行参数",
+                "items": {"type": "string"},
+                "default": [],
+            },
+            "timeout_s": {
+                "type": "integer",
+                "title": "超时时间（秒）",
+                "default": 300,
+            },
+            "max_budget_tokens": {
+                "type": "integer",
+                "title": "Flow 累计 Token 预算上限（0 表示不限）",
+                "default": 0,
+            },
+            "max_runs_per_flow": {
+                "type": "integer",
+                "title": "Flow 累计 Agent 调用次数上限（0 表示不限）",
+                "default": 0,
+            },
+            "env": {
+                "type": "object",
+                "title": "附加环境变量（可选）",
+                "default": {},
+            },
+        },
+        "required": ["prompt"],
+    }
+
+    def _run_subprocess(
+        self,
+        *,
+        ctx: Any,
+        harness: str,
+        spec: Any,
+        cwd_path: Path,
+        proc_env: dict[str, str],
+        timeout_s: int,
+        t0: float,
+    ) -> tuple[int, str, str, StreamEventAccumulator, bool, bool]:
+        acc = StreamEventAccumulator(harness)
+        stdout_lines: list[str] = []
+        stderr_chunks: list[bytes] = []
+        cancel_tok = getattr(ctx, "cancel_token", None)
+        on_progress = getattr(ctx, "on_progress", None)
+        cancelled = False
+        timed_out = False
+
+        popen_kwargs: dict[str, Any] = {
+            "cwd": str(cwd_path),
+            "env": proc_env,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "stdin": subprocess.PIPE if spec.stdin_text is not None else subprocess.DEVNULL,
+        }
+        if os.name == "posix":
+            popen_kwargs["start_new_session"] = True
+        elif hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
+            popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+
+        proc = subprocess.Popen(spec.argv, **popen_kwargs)
+
+        def _drain_stdout() -> None:
+            if proc.stdout is None:
+                return
+            try:
+                for raw_line in iter(proc.stdout.readline, b""):
+                    if not raw_line:
+                        break
+                    line_s = raw_line.decode("utf-8", errors="replace")
+                    stdout_lines.append(line_s)
+                    emitted = acc.feed_line(line_s)
+                    if emitted and callable(on_progress):
+                        for ev in emitted:
+                            try:
+                                on_progress({"phase": "stream", "harness": harness, **ev})
+                            except Exception:
+                                pass
+            finally:
+                try:
+                    proc.stdout.close()
+                except Exception:
+                    pass
+
+        def _drain_stderr() -> None:
+            if proc.stderr is None:
+                return
+            try:
+                for chunk in iter(lambda: proc.stderr.read(4096), b""):
+                    if not chunk:
+                        break
+                    stderr_chunks.append(chunk)
+            finally:
+                try:
+                    proc.stderr.close()
+                except Exception:
+                    pass
+
+        t_out = threading.Thread(target=_drain_stdout, daemon=True)
+        t_err = threading.Thread(target=_drain_stderr, daemon=True)
+        t_out.start()
+        t_err.start()
+
+        if spec.stdin_text is not None and proc.stdin is not None:
+            try:
+                proc.stdin.write(spec.stdin_text.encode("utf-8"))
+                proc.stdin.flush()
+            except BrokenPipeError:
+                pass
+            finally:
+                try:
+                    proc.stdin.close()
+                except Exception:
+                    pass
+
+        deadline = t0 + timeout_s
+        while proc.poll() is None:
+            if cancel_tok is not None and getattr(cancel_tok, "cancelled", False):
+                cancelled = True
+                _kill_process_tree(proc)
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                _kill_process_tree(proc)
+                break
+            time.sleep(0.12)
+
+        t_out.join(timeout=3.0)
+        t_err.join(timeout=3.0)
+
+        stdout_text = "".join(stdout_lines)
+        stderr_text = b"".join(stderr_chunks).decode("utf-8", errors="replace")
+        exit_code = int(proc.returncode or 0)
+        return exit_code, stdout_text, stderr_text, acc, cancelled, timed_out
+
+    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        t0 = time.monotonic()
+        harness = str(params.get("harness") or "claude").strip().lower()
+        prompt = str(params.get("prompt") or "")
+        if not prompt.strip():
+            return StepResult(ok=False, error="prompt 不能为空", next_port="fail")
+
+        # Flow 级累计预算熔断检查（防死循环烧干额度）
+        vars_map = getattr(ctx, "vars", None)
+        usage_ledger: dict[str, int] = {}
+        if isinstance(vars_map, dict):
+            existing = vars_map.get("_agent_control_usage")
+            if isinstance(existing, dict):
+                usage_ledger = existing
+            else:
+                usage_ledger = {"runs": 0, "tokens": 0}
+                vars_map["_agent_control_usage"] = usage_ledger
+
+        max_runs = max(0, int(params.get("max_runs_per_flow") or 0))
+        max_tokens = max(0, int(params.get("max_budget_tokens") or 0))
+        if max_runs > 0 and usage_ledger.get("runs", 0) >= max_runs:
+            return StepResult(
+                ok=False,
+                error=f"已触发 Flow 级 Agent 调用次数上限（{usage_ledger['runs']}/{max_runs}）",
+                next_port="fail",
+                actual={"budget_exceeded": True, "runs": usage_ledger["runs"], "max_runs": max_runs},
+            )
+        if max_tokens > 0 and usage_ledger.get("tokens", 0) >= max_tokens:
+            return StepResult(
+                ok=False,
+                error=f"已触发 Flow 级 Token 预算上限（{usage_ledger['tokens']}/{max_tokens}）",
+                next_port="fail",
+                actual={"budget_exceeded": True, "tokens": usage_ledger["tokens"], "max_tokens": max_tokens},
+            )
+
+        resume_session_id = str(params.get("resume_session_id") or "").strip()
+        context_obj = params.get("context") if isinstance(params.get("context"), dict) else {}
+        direct_skills = [str(s).strip() for s in (params.get("skills") or []) if str(s).strip()]
+        root_dir = _resolve_root_dir(ctx)
+        project_id = str((vars_map or {}).get("project_id") or "")
+
+        inject_mcp = bool(params.get("inject_mcp", False)) or bool(context_obj.get("inject_mcp", False))
+        mcp_injection_mode = "none"
+
+        system_parts: list[str] = []
+        if context_obj.get("system_prompt"):
+            system_parts.append(str(context_obj["system_prompt"]).strip())
+        if direct_skills:
+            loaded_sk, _ = _load_skill_docs(direct_skills, root_dir)
+            sk_prompt = _assemble_context_prompt(loaded_sk, [], "")
+            if sk_prompt:
+                system_parts.append(sk_prompt)
+        if inject_mcp and harness not in ("claude", "custom"):
+            system_parts.append(_build_prompt_mcp_fallback(root_dir, project_id))
+            mcp_injection_mode = "prompt_fallback"
+        raw_sys = str(params.get("system_prompt") or "").strip()
+        if raw_sys:
+            system_parts.append(raw_sys)
+        system_prompt = "\n\n---\n\n".join(p for p in system_parts if p)
+
+        model = str(params.get("model") or "").strip()
+        output_format = str(params.get("output_format") or "text").strip().lower()
+        permission_mode = str(params.get("permission_mode") or "").strip()
+        command = str(params.get("command") or "").strip()
+        extra_args = params.get("extra_args") if isinstance(params.get("extra_args"), list) else []
+        timeout_s = max(1, int(params.get("timeout_s") or 300))
+        extra_env = params.get("env") if isinstance(params.get("env"), dict) else {}
+        use_worktree = bool(params.get("git_worktree", False))
+        keep_worktree = bool(params.get("keep_worktree", False))
+
+        base_cwd = _resolve_cwd(str(params.get("cwd") or ""), ctx)
+        if not base_cwd.is_dir():
+            return StepResult(ok=False, error=f"工作目录不存在: {base_cwd}", next_port="fail")
+
+        wt_dir: Path | None = None
+        run_cwd = base_cwd
+        if use_worktree:
+            wt_dir, wt_err = _create_git_worktree(base_cwd)
+            if wt_err or wt_dir is None:
+                return StepResult(ok=False, error=wt_err, next_port="fail")
+            run_cwd = wt_dir
+
+        temp_mcp_file: Path | None = None
+        try:
+            if harness == "flow":
+                flow_id = str(params.get("flow_id") or "").strip()
+                if not flow_id:
+                    return StepResult(ok=False, error="harness=flow 时必须指定 flow_id", next_port="fail")
+                from ..harness.flow_runner import run_flow_by_id
+
+                fres = run_flow_by_id(
+                    flow_id,
+                    ctx=ctx,
+                    root_dir=root_dir,
+                    project_id=project_id,
+                    extra_vars={
+                        "prompt": prompt,
+                        "system_prompt": system_prompt,
+                        "skills": direct_skills,
+                        "mcp_tools": [str(x) for x in (params.get("mcp_tools") or [])],
+                        "_workspace_root": str(run_cwd),
+                    },
+                )
+                duration_ms = int((time.monotonic() - t0) * 1000)
+                wt_info = _collect_git_diff(run_cwd) if use_worktree and wt_dir is not None else None
+                agent_act = fres.get("last_agent_actual") or fres.get("last_actual") or {}
+                usage_obj = agent_act.get("usage") if isinstance(agent_act.get("usage"), dict) else {}
+                if isinstance(usage_ledger, dict):
+                    usage_ledger["runs"] = usage_ledger.get("runs", 0) + 1
+                    usage_ledger["tokens"] = usage_ledger.get("tokens", 0) + extract_total_tokens(usage_obj)
+                out_payload: dict[str, Any] = {
+                    "harness": f"flow:{flow_id}",
+                    "flow_id": flow_id,
+                    "text": str(agent_act.get("text") or ""),
+                    "thinking": agent_act.get("thinking") if isinstance(agent_act.get("thinking"), list) else [],
+                    "actions": agent_act.get("actions") if isinstance(agent_act.get("actions"), list) else [],
+                    "trace": agent_act.get("trace") if isinstance(agent_act.get("trace"), list) else [],
+                    "data": agent_act.get("data"),
+                    "usage": usage_obj,
+                    "duration_ms": duration_ms,
+                    "cwd": str(run_cwd),
+                    "context": agent_act.get("context"),
+                }
+                if wt_info is not None:
+                    out_payload["worktree"] = wt_info
+                if fres.get("ok"):
+                    return StepResult(ok=True, duration_ms=duration_ms, next_port="pass", actual=out_payload)
+                return StepResult(
+                    ok=False,
+                    duration_ms=duration_ms,
+                    next_port="fail",
+                    error=str(fres.get("error") or f"内部 Agent Flow 执行失败: {flow_id}"),
+                    actual=out_payload,
+                )
+
+            mcp_config_path = ""
+            if inject_mcp and harness in ("claude", "custom"):
+                cfg = build_testhub_mcp_config(root_dir=root_dir, project_id=project_id)
+                fd, tmp_name = tempfile.mkstemp(prefix="testhub_mcp_", suffix=".json")
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(cfg, f, ensure_ascii=False, indent=2)
+                temp_mcp_file = Path(tmp_name)
+                mcp_config_path = str(temp_mcp_file)
+                mcp_injection_mode = "native_config"
+
+            spec = build_agent_spec(
+                harness,
+                prompt=prompt,
+                system_prompt=system_prompt,
+                model=model,
+                cwd=str(run_cwd),
+                output_format=output_format,
+                permission_mode=permission_mode,
+                extra_args=extra_args,
+                command=command,
+                mcp_config_path=mcp_config_path,
+                resume_session_id=resume_session_id,
+            )
+
+            if not spec.binary or (not Path(spec.binary).is_file() and shutil.which(spec.binary) is None):
+                return StepResult(
+                    ok=False,
+                    error=f"未找到 CLI 可执行文件: {spec.binary}（请确认已安装并加入 PATH）",
+                    next_port="fail",
+                )
+
+            proc_env = dict(os.environ)
+            for k, v in extra_env.items():
+                proc_env[str(k)] = str(v)
+
+            fallback_used = False
+            exit_code, stdout_text, stderr_text, acc, cancelled, timed_out = self._run_subprocess(
+                ctx=ctx,
+                harness=harness,
+                spec=spec,
+                cwd_path=run_cwd,
+                proc_env=proc_env,
+                timeout_s=timeout_s,
+                t0=t0,
+            )
+
+            # 旧版 CLI 不支持 stream-json 时自动降级到纯文本重试一次
+            if (
+                not cancelled
+                and not timed_out
+                and exit_code != 0
+                and spec.streaming
+                and harness in ("claude", "gemini", "antigravity")
+                and is_stream_flag_unsupported(stderr_text, stdout_text)
+            ):
+                fallback_used = True
+                fb_spec = build_agent_spec(
+                    harness,
+                    prompt=prompt,
+                    system_prompt=system_prompt,
+                    model=model,
+                    cwd=str(run_cwd),
+                    output_format=output_format,
+                    permission_mode=permission_mode,
+                    extra_args=extra_args,
+                    command=command,
+                    mcp_config_path=mcp_config_path,
+                    resume_session_id=resume_session_id,
+                    plain_fallback=True,
+                )
+                exit_code, stdout_text, stderr_text, acc, cancelled, timed_out = self._run_subprocess(
+                    ctx=ctx,
+                    harness=harness,
+                    spec=fb_spec,
+                    cwd_path=run_cwd,
+                    proc_env=proc_env,
+                    timeout_s=timeout_s,
+                    t0=t0,
+                )
+
+            duration_ms = int((time.monotonic() - t0) * 1000)
+
+            if cancelled:
+                return StepResult(
+                    ok=False,
+                    error="用户已取消 Agent 运行",
+                    next_port="fail",
+                    actual={"harness": harness, "cancelled": True, "duration_ms": duration_ms},
+                    metrics={"duration_ms": duration_ms},
+                )
+            if timed_out:
+                return StepResult(
+                    ok=False,
+                    error=f"Agent 执行超时（>{timeout_s}s）",
+                    next_port="fail",
+                    actual={
+                        "harness": harness,
+                        "timed_out": True,
+                        "duration_ms": duration_ms,
+                        "stderr": stderr_text[-2000:],
+                    },
+                    metrics={"duration_ms": duration_ms},
+                )
+
+            parsed = acc.finalize(stdout_text, output_format=output_format)
+            used_tokens = extract_total_tokens(parsed.get("usage"))
+            usage_ledger["runs"] = usage_ledger.get("runs", 0) + 1
+            usage_ledger["tokens"] = usage_ledger.get("tokens", 0) + used_tokens
+
+            worktree_info: dict[str, Any] | None = None
+            if wt_dir is not None:
+                worktree_info = _collect_worktree_diff(wt_dir)
+
+            payload: dict[str, Any] = {
+                "harness": harness,
+                "exit_code": exit_code,
+                "text": parsed["text"],
+                "data": parsed["data"],
+                "thinking": parsed["thinking"],
+                "actions": parsed["actions"],
+                "trace": parsed["trace"],
+                "session_id": parsed["session_id"],
+                "usage": parsed["usage"],
+                "duration_ms": duration_ms,
+            }
+            if worktree_info is not None:
+                payload["worktree"] = worktree_info
+
+            attachments: list[Attachment] = []
+            if stderr_text.strip() or len(stdout_text) > 8000:
+                log_body = (
+                    f"=== AGENT: {harness} | EXIT: {exit_code} | {duration_ms}ms ===\n"
+                    f"--- STDOUT ---\n{stdout_text}\n"
+                    f"--- STDERR ---\n{stderr_text}\n"
+                )
+                attachments.append(
+                    Attachment(
+                        name=f"agent-{harness}.log",
+                        content_type="text/plain",
+                        content=log_body.encode("utf-8", errors="replace"),
+                    )
+                )
+
+            metrics = {
+                "duration_ms": duration_ms,
+                "exit_code": exit_code,
+                "actions": len(parsed["actions"]),
+                "thinking_blocks": len(parsed["thinking"]),
+                "flow_runs": usage_ledger["runs"],
+                "flow_tokens": usage_ledger["tokens"],
+            }
+            meta = {
+                "harness": harness,
+                "session_id": parsed["session_id"],
+                "mcp_injection_mode": mcp_injection_mode,
+                "plain_fallback": fallback_used,
+            }
+
+            if exit_code != 0:
+                return StepResult(
+                    ok=False,
+                    error=diagnose_cli_error(harness, exit_code, stderr_text, stdout_text),
+                    next_port="fail",
+                    actual=payload,
+                    output_var=payload,
+                    metrics=metrics,
+                    meta=meta,
+                    attachments=attachments,
+                )
+
+            if output_format == "json" and parsed["data"] is None:
+                return StepResult(
+                    ok=False,
+                    error="output_format=json 但未从 Agent 输出中解析到合法 JSON",
+                    next_port="fail",
+                    actual=payload,
+                    output_var=payload,
+                    metrics=metrics,
+                    meta=meta,
+                    attachments=attachments,
+                )
+
+            return StepResult(
+                ok=True,
+                next_port="pass",
+                actual=payload,
+                output_var=payload,
+                metrics=metrics,
+                meta=meta,
+                attachments=attachments,
+            )
+        except Exception as exc:
+            return StepResult(ok=False, error=f"启动 Agent 失败: {exc}", next_port="fail")
+        finally:
+            if temp_mcp_file is not None:
+                temp_mcp_file.unlink(missing_ok=True)
+            if wt_dir is not None and not keep_worktree:
+                _remove_git_worktree(base_cwd, wt_dir)
+
+
+def register(registry: PluginRegistry) -> None:
+    registry.register_step(AgentContextStep())
+    registry.register_step(AgentControlRunStep())
+
+
+__all__ = ["AgentContextStep", "AgentControlRunStep", "PACK_META", "register"]

@@ -1,0 +1,674 @@
+# -*- coding: utf-8 -*-
+"""
+工作区与文件基础插件包（workspace）：
+将工作区路径管理与安全文件读写全部抽象为标准 TestHub 节点，既可直接在画布上编排，
+也能通过 Node-as-Tool 零适配暴露给 `harness` / `agent_control` 作为 LLM 工具调用：
+
+  - workspace.open — 声明/切换/隔离当前工作区路径（支持可选 git_worktree 隔离）
+  - workspace.diff — 查看当前工作区或隔离工作树的 git 变更文件与 diff，并支持清理 worktree
+  - fs.list        — 列出工作区目录或 glob 匹配文件
+  - fs.read        — 按行范围安全读取工作区文本文件
+  - fs.write       — 新建或覆写工作区文本文件
+  - fs.edit        — 精准局部文本替换（支持唯一匹配校验或 replace_all）
+  - fs.grep        — 正则/关键词检索工作区文本内容
+"""
+from __future__ import annotations
+
+import fnmatch
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+from ...core.contracts import StepPlugin, StepResult
+from ...core.registry import PluginRegistry
+
+PACK_META = {
+    "id": "workspace",
+    "name": "工作区与文件",
+    "description": "工作区路径管理、Git Worktree 隔离以及安全的文件读写/局部编辑/检索积木（可作为普通节点，也可直接暴露为 Agent 工具）",
+    "order": 11,
+}
+
+
+def resolve_workspace_root(ctx: Any, override_root: str = "") -> Path:
+    """解析当前有效工作区根目录：显式参数 > ctx.vars['_workspace_root'] > project_dir > root_dir > cwd。"""
+    vars_map = getattr(ctx, "vars", {}) if ctx is not None else {}
+    raw = str(override_root or "").strip()
+    if raw:
+        p = Path(raw)
+        if p.is_absolute():
+            return p.resolve()
+        for base_k in ("_workspace_root", "project_dir", "root_dir", "workdir"):
+            base_v = vars_map.get(base_k)
+            if base_v:
+                return (Path(str(base_v)) / p).resolve()
+        return p.resolve()
+
+    for key in ("_workspace_root", "project_dir", "root_dir", "workdir"):
+        val = vars_map.get(key)
+        if val and Path(str(val)).is_dir():
+            return Path(str(val)).resolve()
+    return Path.cwd().resolve()
+
+
+def _safe_path(root: Path, rel_path: str) -> tuple[Path | None, str]:
+    """路径越界防护：确保目标路径严格位于工作区根目录内。"""
+    base = root.resolve()
+    raw = str(rel_path or ".").strip() or "."
+    cand = Path(raw)
+    target = cand.resolve() if cand.is_absolute() else (base / cand).resolve()
+    if target != base and base not in target.parents:
+        return None, f"路径越界被拒绝: {rel_path}（允许范围: {base}）"
+    return target, ""
+
+
+def _git_run(cwd: Path, args: list[str], timeout: float = 20.0) -> tuple[int, str, str]:
+    try:
+        cp = subprocess.run(
+            ["git", *args],
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            encoding="utf-8",
+            errors="replace",
+        )
+        return cp.returncode, cp.stdout, cp.stderr
+    except Exception as exc:
+        return -1, "", str(exc)
+
+
+# ───────────────────────── 1. workspace.open ─────────────────────────
+
+class WorkspaceOpenStep(StepPlugin):
+    action = "workspace.open"
+    label = "打开/切换工作区"
+    group = "工作区与文件"
+    lane = "workspace"
+    color = "#0f766e"
+    ports = ["out", "fail"]
+    description = "声明或切换当前流程的工作区根目录（写入 _workspace_root 供下游 fs.* / harness.* / agent_control.* 自动继承），支持可选 Git Worktree 隔离"
+
+    params_schema = {
+        "type": "object",
+        "properties": {
+            "path": {
+                "type": "string",
+                "title": "工作区路径",
+                "description": "绝对路径或相对项目根目录的路径；留空则使用当前项目/工作目录",
+            },
+            "create_if_missing": {
+                "type": "boolean",
+                "title": "目录不存在时自动创建",
+                "default": False,
+            },
+            "git_worktree": {
+                "type": "boolean",
+                "title": "启用 Git Worktree 独立隔离",
+                "default": False,
+                "description": "若路径是 Git 仓库，自动创建临时隔离工作树，避免并行 Agent 互相覆盖",
+            },
+        },
+    }
+
+    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        t0 = time.monotonic()
+        target = resolve_workspace_root(ctx, str(params.get("path") or ""))
+        if not target.exists():
+            if bool(params.get("create_if_missing")):
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                return StepResult(
+                    ok=False,
+                    duration_ms=int((time.monotonic() - t0) * 1000),
+                    next_port="fail",
+                    error=f"工作区路径不存在: {target}",
+                )
+        if not target.is_dir():
+            return StepResult(
+                ok=False,
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                next_port="fail",
+                error=f"工作区路径不是目录: {target}",
+            )
+
+        effective_root = target
+        is_worktree = False
+        base_repo = ""
+        branch = ""
+
+        if bool(params.get("git_worktree")):
+            rc, out, _ = _git_run(target, ["rev-parse", "--show-toplevel"])
+            if rc != 0 or not out.strip():
+                return StepResult(
+                    ok=False,
+                    duration_ms=int((time.monotonic() - t0) * 1000),
+                    next_port="fail",
+                    error=f"git_worktree=true 要求目标是有效 Git 仓库: {target}",
+                )
+            repo_root = Path(out.strip())
+            wt_dir = Path(tempfile.mkdtemp(prefix="testhub_ws_wt_"))
+            rc2, _, err2 = _git_run(repo_root, ["worktree", "add", "--detach", str(wt_dir), "HEAD"])
+            if rc2 != 0:
+                shutil.rmtree(wt_dir, ignore_errors=True)
+                return StepResult(
+                    ok=False,
+                    duration_ms=int((time.monotonic() - t0) * 1000),
+                    next_port="fail",
+                    error=f"创建 Git Worktree 失败: {err2.strip()}",
+                )
+            effective_root = wt_dir.resolve()
+            is_worktree = True
+            base_repo = str(repo_root.resolve())
+            _, br_out, _ = _git_run(repo_root, ["rev-parse", "--abbrev-ref", "HEAD"])
+            branch = br_out.strip()
+
+        vars_map = getattr(ctx, "vars", None)
+        if isinstance(vars_map, dict):
+            vars_map["_workspace_root"] = str(effective_root)
+            vars_map["_workspace_meta"] = {
+                "root": str(effective_root),
+                "is_worktree": is_worktree,
+                "base_repo": base_repo,
+                "branch": branch,
+            }
+
+        return StepResult(
+            ok=True,
+            duration_ms=int((time.monotonic() - t0) * 1000),
+            next_port="out",
+            actual={
+                "root": str(effective_root),
+                "is_worktree": is_worktree,
+                "base_repo": base_repo,
+                "branch": branch,
+            },
+        )
+
+
+# ───────────────────────── 2. workspace.diff ─────────────────────────
+
+class WorkspaceDiffStep(StepPlugin):
+    action = "workspace.diff"
+    label = "工作区 Git 变更与清理"
+    group = "工作区与文件"
+    lane = "workspace"
+    color = "#0f766e"
+    ports = ["out"]
+    description = "采集当前工作区（或隔离工作树）的 Git 变更文件与 diff，可选自动清理临时 worktree"
+
+    params_schema = {
+        "type": "object",
+        "properties": {
+            "root": {
+                "type": "string",
+                "title": "指定工作区路径 (可选)",
+            },
+            "max_diff_chars": {
+                "type": "integer",
+                "title": "Diff 最大字符数",
+                "default": 12000,
+            },
+            "cleanup_worktree": {
+                "type": "boolean",
+                "title": "采集后清理临时 Worktree",
+                "default": False,
+            },
+        },
+    }
+
+    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        t0 = time.monotonic()
+        root = resolve_workspace_root(ctx, str(params.get("root") or ""))
+        max_chars = int(params.get("max_diff_chars") or 12000)
+
+        rc_st, st_out, _ = _git_run(root, ["status", "--porcelain"])
+        changed_files: list[str] = []
+        if rc_st == 0:
+            for line in st_out.splitlines():
+                if len(line) >= 4:
+                    changed_files.append(line[3:].strip())
+
+        rc_df, df_out, _ = _git_run(root, ["diff", "HEAD"])
+        diff_text = df_out[:max_chars] if rc_df == 0 else ""
+
+        cleaned = False
+        vars_map = getattr(ctx, "vars", None)
+        ws_meta = vars_map.get("_workspace_meta") if isinstance(vars_map, dict) else None
+        if bool(params.get("cleanup_worktree")) and isinstance(ws_meta, dict) and ws_meta.get("is_worktree"):
+            base_repo = Path(str(ws_meta.get("base_repo") or ""))
+            wt_root = Path(str(ws_meta.get("root") or ""))
+            if base_repo.is_dir() and wt_root.exists():
+                _git_run(base_repo, ["worktree", "remove", "--force", str(wt_root)])
+                shutil.rmtree(wt_root, ignore_errors=True)
+                cleaned = True
+                vars_map["_workspace_root"] = str(base_repo)
+                ws_meta["is_worktree"] = False
+
+        return StepResult(
+            ok=True,
+            duration_ms=int((time.monotonic() - t0) * 1000),
+            next_port="out",
+            actual={
+                "root": str(root),
+                "changed_files": changed_files,
+                "changed_count": len(changed_files),
+                "diff": diff_text,
+                "cleaned_worktree": cleaned,
+            },
+        )
+
+
+# ───────────────────────── 3. fs.list ─────────────────────────
+
+class FsListStep(StepPlugin):
+    action = "fs.list"
+    label = "列出工作区文件"
+    group = "工作区与文件"
+    lane = "workspace"
+    color = "#0d9488"
+    ports = ["out", "fail"]
+    description = "列出当前工作区指定目录或 glob 通配匹配的文件与子目录（受工作区路径防护）"
+
+    params_schema = {
+        "type": "object",
+        "properties": {
+            "path": {
+                "type": "string",
+                "title": "相对目录路径",
+                "default": ".",
+            },
+            "glob": {
+                "type": "string",
+                "title": "通配符过滤 (可选)",
+                "description": "如 *.py 或 **/*.ts，留空则列出当前目录一层",
+            },
+            "max_entries": {
+                "type": "integer",
+                "title": "最大返回条数",
+                "default": 200,
+            },
+            "root": {
+                "type": "string",
+                "title": "覆写工作区根路径 (可选)",
+            },
+        },
+    }
+
+    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        t0 = time.monotonic()
+        root = resolve_workspace_root(ctx, str(params.get("root") or ""))
+        target, err = _safe_path(root, str(params.get("path") or "."))
+        if err or target is None:
+            return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error=err)
+        if not target.is_dir():
+            return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error=f"目录不存在: {target}")
+
+        pattern = str(params.get("glob") or "").strip()
+        max_entries = max(1, int(params.get("max_entries") or 200))
+        items: list[dict[str, Any]] = []
+        iterator = sorted(target.glob(pattern)) if pattern else sorted(target.iterdir())
+        for p in iterator:
+            if ".git" in p.parts or "__pycache__" in p.parts or "node_modules" in p.parts:
+                continue
+            rel = p.relative_to(root).as_posix()
+            items.append({
+                "path": rel,
+                "name": p.name,
+                "type": "dir" if p.is_dir() else "file",
+                "size": p.stat().st_size if p.is_file() else 0,
+            })
+            if len(items) >= max_entries:
+                break
+
+        return StepResult(
+            ok=True,
+            duration_ms=int((time.monotonic() - t0) * 1000),
+            next_port="out",
+            actual={"root": str(root), "count": len(items), "entries": items},
+        )
+
+
+# ───────────────────────── 4. fs.read ─────────────────────────
+
+class FsReadStep(StepPlugin):
+    action = "fs.read"
+    label = "读取工作区文件"
+    group = "工作区与文件"
+    lane = "workspace"
+    color = "#0d9488"
+    ports = ["out", "fail"]
+    description = "读取工作区内的文本文件内容，支持按起止行号分页读取（受工作区路径防护）"
+
+    params_schema = {
+        "type": "object",
+        "required": ["path"],
+        "properties": {
+            "path": {
+                "type": "string",
+                "title": "文件路径",
+                "description": "相对当前工作区根目录的文件路径",
+            },
+            "start_line": {
+                "type": "integer",
+                "title": "起始行号 (1-indexed, 可选)",
+                "default": 1,
+            },
+            "end_line": {
+                "type": "integer",
+                "title": "结束行号 (可选，0=到末尾)",
+                "default": 0,
+            },
+            "max_chars": {
+                "type": "integer",
+                "title": "最大返回字符数",
+                "default": 12000,
+            },
+            "root": {
+                "type": "string",
+                "title": "覆写工作区根路径 (可选)",
+            },
+        },
+    }
+
+    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        t0 = time.monotonic()
+        root = resolve_workspace_root(ctx, str(params.get("root") or ""))
+        rel_path = str(params.get("path") or "").strip()
+        target, err = _safe_path(root, rel_path)
+        if err or target is None:
+            return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error=err)
+        if not target.is_file():
+            return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error=f"文件不存在: {rel_path}")
+
+        text = target.read_text(encoding="utf-8", errors="replace")
+        lines = text.splitlines()
+        total_lines = len(lines)
+        start_line = max(1, int(params.get("start_line") or 1))
+        end_line_raw = int(params.get("end_line") or 0)
+        end_line = total_lines if end_line_raw <= 0 else min(total_lines, end_line_raw)
+        sliced = "\n".join(lines[start_line - 1 : end_line])
+
+        max_chars = max(100, int(params.get("max_chars") or 12000))
+        truncated = len(sliced) > max_chars
+        content = sliced[:max_chars]
+
+        return StepResult(
+            ok=True,
+            duration_ms=int((time.monotonic() - t0) * 1000),
+            next_port="out",
+            actual={
+                "path": target.relative_to(root).as_posix(),
+                "content": content,
+                "start_line": start_line,
+                "end_line": end_line,
+                "total_lines": total_lines,
+                "truncated": truncated,
+            },
+        )
+
+
+# ───────────────────────── 5. fs.write ─────────────────────────
+
+class FsWriteStep(StepPlugin):
+    action = "fs.write"
+    label = "写入工作区文件"
+    group = "工作区与文件"
+    lane = "workspace"
+    color = "#d97706"
+    ports = ["out", "fail"]
+    description = "在当前工作区内新建或覆写文本文件（自动创建父目录，受工作区路径防护）"
+
+    params_schema = {
+        "type": "object",
+        "required": ["path", "content"],
+        "properties": {
+            "path": {
+                "type": "string",
+                "title": "文件路径",
+            },
+            "content": {
+                "type": "string",
+                "title": "写入内容",
+            },
+            "append": {
+                "type": "boolean",
+                "title": "追加模式",
+                "default": False,
+            },
+            "root": {
+                "type": "string",
+                "title": "覆写工作区根路径 (可选)",
+            },
+        },
+    }
+
+    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        t0 = time.monotonic()
+        root = resolve_workspace_root(ctx, str(params.get("root") or ""))
+        rel_path = str(params.get("path") or "").strip()
+        target, err = _safe_path(root, rel_path)
+        if err or target is None:
+            return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error=err)
+
+        content = str(params.get("content") or "")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if bool(params.get("append")) and target.exists():
+            with target.open("a", encoding="utf-8") as f:
+                f.write(content)
+        else:
+            target.write_text(content, encoding="utf-8")
+
+        return StepResult(
+            ok=True,
+            duration_ms=int((time.monotonic() - t0) * 1000),
+            next_port="out",
+            actual={
+                "path": target.relative_to(root).as_posix(),
+                "bytes_written": len(content.encode("utf-8")),
+                "append": bool(params.get("append")),
+            },
+        )
+
+
+# ───────────────────────── 6. fs.edit ─────────────────────────
+
+class FsEditStep(StepPlugin):
+    action = "fs.edit"
+    label = "精准编辑工作区文件"
+    group = "工作区与文件"
+    lane = "workspace"
+    color = "#d97706"
+    ports = ["out", "fail"]
+    description = "对工作区内文本文件执行精准局部替换（old_text -> new_text），默认校验唯一匹配防止误改"
+
+    params_schema = {
+        "type": "object",
+        "required": ["path", "old_text", "new_text"],
+        "properties": {
+            "path": {
+                "type": "string",
+                "title": "文件路径",
+            },
+            "old_text": {
+                "type": "string",
+                "title": "待替换原文本",
+            },
+            "new_text": {
+                "type": "string",
+                "title": "替换为新文本",
+            },
+            "replace_all": {
+                "type": "boolean",
+                "title": "替换全部匹配",
+                "default": False,
+            },
+            "root": {
+                "type": "string",
+                "title": "覆写工作区根路径 (可选)",
+            },
+        },
+    }
+
+    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        t0 = time.monotonic()
+        root = resolve_workspace_root(ctx, str(params.get("root") or ""))
+        rel_path = str(params.get("path") or "").strip()
+        target, err = _safe_path(root, rel_path)
+        if err or target is None:
+            return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error=err)
+        if not target.is_file():
+            return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error=f"文件不存在: {rel_path}")
+
+        old_text = str(params.get("old_text") or "")
+        new_text = str(params.get("new_text") or "")
+        if not old_text:
+            return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error="old_text 不能为空")
+
+        raw = target.read_text(encoding="utf-8", errors="replace")
+        count = raw.count(old_text)
+        if count == 0:
+            return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error=f"在 {rel_path} 中未找到匹配片段")
+        replace_all = bool(params.get("replace_all"))
+        if count > 1 and not replace_all:
+            return StepResult(
+                ok=False,
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                next_port="fail",
+                error=f"在 {rel_path} 中找到 {count} 处匹配，请提供更多上下文确保唯一性，或设置 replace_all=true",
+            )
+
+        updated = raw.replace(old_text, new_text) if replace_all else raw.replace(old_text, new_text, 1)
+        target.write_text(updated, encoding="utf-8")
+
+        return StepResult(
+            ok=True,
+            duration_ms=int((time.monotonic() - t0) * 1000),
+            next_port="out",
+            actual={
+                "path": target.relative_to(root).as_posix(),
+                "replacements": count if replace_all else 1,
+            },
+        )
+
+
+# ───────────────────────── 7. fs.grep ─────────────────────────
+
+class FsGrepStep(StepPlugin):
+    action = "fs.grep"
+    label = "检索工作区内容"
+    group = "工作区与文件"
+    lane = "workspace"
+    color = "#0d9488"
+    ports = ["out", "fail"]
+    description = "在当前工作区内按关键词或正则表达式检索文件内容，返回匹配文件、行号与上下文片段"
+
+    params_schema = {
+        "type": "object",
+        "required": ["pattern"],
+        "properties": {
+            "pattern": {
+                "type": "string",
+                "title": "检索关键词或正则",
+            },
+            "path": {
+                "type": "string",
+                "title": "检索子目录 (可选)",
+                "default": ".",
+            },
+            "include": {
+                "type": "string",
+                "title": "文件名通配过滤 (如 *.py)",
+            },
+            "case_sensitive": {
+                "type": "boolean",
+                "title": "区分大小写",
+                "default": False,
+            },
+            "max_matches": {
+                "type": "integer",
+                "title": "最大返回匹配数",
+                "default": 50,
+            },
+            "root": {
+                "type": "string",
+                "title": "覆写工作区根路径 (可选)",
+            },
+        },
+    }
+
+    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        t0 = time.monotonic()
+        root = resolve_workspace_root(ctx, str(params.get("root") or ""))
+        target, err = _safe_path(root, str(params.get("path") or "."))
+        if err or target is None:
+            return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error=err)
+
+        pat = str(params.get("pattern") or "")
+        flags = 0 if bool(params.get("case_sensitive")) else re.IGNORECASE
+        try:
+            rx = re.compile(pat, flags)
+        except re.error as exc:
+            return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error=f"正则表达式无效: {exc}")
+
+        include_glob = str(params.get("include") or "").strip()
+        max_matches = max(1, int(params.get("max_matches") or 50))
+        matches: list[dict[str, Any]] = []
+
+        files = [target] if target.is_file() else sorted(target.rglob("*"))
+        for fp in files:
+            if not fp.is_file():
+                continue
+            if ".git" in fp.parts or "__pycache__" in fp.parts or "node_modules" in fp.parts:
+                continue
+            if include_glob and not fnmatch.fnmatch(fp.name, include_glob):
+                continue
+            try:
+                if fp.stat().st_size > 2 * 1024 * 1024:
+                    continue
+                content = fp.read_text(encoding="utf-8", errors="ignore")
+            except Exception:
+                continue
+            rel = fp.relative_to(root).as_posix()
+            for lineno, line in enumerate(content.splitlines(), start=1):
+                if rx.search(line):
+                    matches.append({"path": rel, "line": lineno, "text": line[:240]})
+                    if len(matches) >= max_matches:
+                        break
+            if len(matches) >= max_matches:
+                break
+
+        return StepResult(
+            ok=True,
+            duration_ms=int((time.monotonic() - t0) * 1000),
+            next_port="out",
+            actual={"pattern": pat, "count": len(matches), "matches": matches},
+        )
+
+
+def register(registry: PluginRegistry) -> None:
+    registry.register_step(WorkspaceOpenStep())
+    registry.register_step(WorkspaceDiffStep())
+    registry.register_step(FsListStep())
+    registry.register_step(FsReadStep())
+    registry.register_step(FsWriteStep())
+    registry.register_step(FsEditStep())
+    registry.register_step(FsGrepStep())
+
+
+__all__ = [
+    "PACK_META",
+    "WorkspaceOpenStep",
+    "WorkspaceDiffStep",
+    "FsListStep",
+    "FsReadStep",
+    "FsWriteStep",
+    "FsEditStep",
+    "FsGrepStep",
+    "resolve_workspace_root",
+    "register",
+]

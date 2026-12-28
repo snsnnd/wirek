@@ -72,9 +72,15 @@ export const ScriptEditorPane: React.FC<ScriptEditorPaneProps> = ({
     }
   };
 
+  const relPath =
+    detail?.rel_path ||
+    (/\.(sh|ps1|js|bat|cmd)$/i.test(scriptName) ? scriptName : `${scriptName}.py`);
+  const scriptLang = detail?.language || (relPath.endsWith(".py") ? "python" : "text");
+  const isPython = scriptLang === "python";
+
   useEffect(() => {
     if (!fsTick || fsTick.tick === 0) return;
-    if (fsTick.changed.includes(`scripts/${scriptName}.py`)) {
+    if (fsTick.changed.includes(`scripts/${relPath}`)) {
       if (!dirty) {
         setReloadNonce((n) => n + 1);
         showToast("已从磁盘同步最新脚本");
@@ -82,7 +88,7 @@ export const ScriptEditorPane: React.FC<ScriptEditorPaneProps> = ({
         showToast("脚本已在外部更新（当前有未保存修改）");
       }
     }
-  }, [fsTick, scriptName, dirty]);
+  }, [fsTick, relPath, dirty]);
 
   const saveRef = useRef(handleSave);
   saveRef.current = handleSave;
@@ -114,7 +120,10 @@ export const ScriptEditorPane: React.FC<ScriptEditorPaneProps> = ({
       <div className="flex-1 flex flex-col min-w-0 bg-white">
         <div className="px-4 py-2 border-b border-zinc-200/80 bg-zinc-50/60 flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2 text-xs min-w-0">
-            <span className="font-mono text-zinc-600 truncate">scripts/{scriptName}.py</span>
+            <span className="font-mono text-zinc-600 truncate">scripts/{relPath}</span>
+            <span className="px-1.5 py-0.5 rounded bg-zinc-200/70 text-zinc-600 text-[10px] font-mono uppercase">
+              {scriptLang}
+            </span>
             {dirty && (
               <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px]">
                 未保存
@@ -168,10 +177,12 @@ export const ScriptEditorPane: React.FC<ScriptEditorPaneProps> = ({
         <div className="flex-1 overflow-auto">
           <CodeEditor
             value={content}
+            language={scriptLang}
             onChange={(val) => {
               setContent(val);
               setDirty(val !== (detail?.content || ""));
             }}
+            onSave={() => saveRef.current()}
             height="100%"
           />
         </div>
@@ -242,8 +253,26 @@ export const ScriptEditorPane: React.FC<ScriptEditorPaneProps> = ({
               );
             })
           ) : (
-            <div className="p-4 text-center text-xs text-zinc-400">
-              使用 <code className="font-mono text-zinc-600">@action("ns.name")</code> 装饰函数即可自动注册为流程积木
+            <div className="p-4 text-center text-xs text-zinc-400 space-y-2">
+              {isPython ? (
+                <div>
+                  使用 <code className="font-mono text-zinc-600">@action("ns.name")</code> 装饰函数即可自动注册为流程积木
+                </div>
+              ) : (
+                <>
+                  <div>在脚本头部注释声明 JSON 元数据即可自动注册为积木：</div>
+                  <pre className="text-left text-[10px] font-mono bg-white border border-zinc-200 rounded-lg p-2 text-zinc-600 overflow-x-auto">
+{scriptLang === "javascript"
+  ? '// @action {"name":"ops.demo","params":{"x":"string"}}'
+  : scriptLang === "batch"
+  ? ':: @action {"name":"ops.demo","params":{"x":"string"}}'
+  : '# @action {"name":"ops.demo","params":{"x":"string"}}'}
+                  </pre>
+                  <div className="text-[11px] text-zinc-400">
+                    运行时通过 stdin 接收 JSON（同时提供 TESTHUB_PARAMS_JSON），stdout 输出 JSON
+                  </div>
+                </>
+              )}
             </div>
           )}
         </div>

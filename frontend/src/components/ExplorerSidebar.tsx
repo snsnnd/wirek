@@ -57,11 +57,55 @@ function buildFlowTree(flows: FlowListItem[], folders: string[]): FolderNode {
   return root;
 }
 
+
+interface ScriptFolderNode {
+  name: string;
+  path: string;
+  folders: ScriptFolderNode[];
+  scripts: ScriptSummary[];
+}
+
+function buildScriptTree(scripts: ScriptSummary[], folders: string[]): ScriptFolderNode {
+  const root: ScriptFolderNode = { name: "", path: "", folders: [], scripts: [] };
+  const folderMap = new Map<string, ScriptFolderNode>([["", root]]);
+
+  const ensureFolder = (folderPath: string): ScriptFolderNode => {
+    const clean = folderPath.replace(/^\/+|\/+$/g, "");
+    if (!clean) return root;
+    const existing = folderMap.get(clean);
+    if (existing) return existing;
+    const parts = clean.split("/");
+    let curPath = "";
+    let parent = root;
+    for (const part of parts) {
+      curPath = curPath ? `${curPath}/${part}` : part;
+      let node = folderMap.get(curPath);
+      if (!node) {
+        node = { name: part, path: curPath, folders: [], scripts: [] };
+        folderMap.set(curPath, node);
+        parent.folders.push(node);
+      }
+      parent = node;
+    }
+    return parent;
+  };
+
+  for (const f of folders || []) ensureFolder(f);
+  for (const sc of scripts || []) {
+    const folder =
+      sc.folder ?? (sc.name.includes("/") ? sc.name.slice(0, sc.name.lastIndexOf("/")) : "");
+    const target = ensureFolder(folder);
+    target.scripts.push(sc);
+  }
+  return root;
+}
+
 type ContextTarget =
   | { type: "flows_root" }
   | { type: "flow_folder"; path: string }
   | { type: "flow"; flow: FlowListItem }
   | { type: "scripts_root" }
+  | { type: "script_folder"; path: string }
   | { type: "script"; script: ScriptSummary }
   | { type: "envs_root" }
   | { type: "env"; name: string };
@@ -86,8 +130,9 @@ export interface ExplorerSidebarProps {
   onOpenEnv: (envName: string) => void;
   onInsertSubflow?: (flow: FlowListItem) => void;
   onCreateFlow: (folder?: string) => void;
-  onCreateScript: () => void;
+  onCreateScript: (prefix?: string) => void;
   onCreateFolder: (prefix?: string) => void;
+  onCreateScriptFolder: (prefix?: string) => void;
   onCreateEnv: () => void;
   onRenameItem: (kind: "flow" | "script" | "env", oldId: string) => void;
   onDeleteItem: (kind: "flow" | "script" | "env", id: string) => void;
@@ -110,6 +155,7 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
   onCreateFlow,
   onCreateScript,
   onCreateFolder,
+  onCreateScriptFolder,
   onCreateEnv,
   onRenameItem,
   onDeleteItem,
@@ -153,6 +199,10 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
 
   const flowRoot = useMemo(
     () => buildFlowTree(tree?.flows || [], tree?.flow_folders || []),
+    [tree]
+  );
+  const scriptRoot = useMemo(
+    () => buildScriptTree(tree?.scripts || [], tree?.script_folders || []),
     [tree]
   );
 
@@ -268,7 +318,7 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
     );
   };
 
-  const renderScriptItem = (sc: ScriptSummary) => {
+  const renderScriptItem = (sc: ScriptSummary, depth = 1) => {
     const tabKey = `script:${sc.name}`;
     const isActive = activeTabKey === tabKey;
     const expandKey = `script-actions:${sc.name}`;
@@ -280,7 +330,7 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
         <div
           onClick={() => onOpenScript(sc.name)}
           onContextMenu={(e) => openMenu(e, { type: "script", script: sc })}
-          style={{ paddingLeft: "22px" }}
+          style={{ paddingLeft: `${depth * 14 + 8}px` }}
           className={`group flex items-center gap-1.5 pr-2 py-1 text-[12px] cursor-pointer select-none rounded-sm transition-colors ${
             isActive
               ? "bg-zinc-200/75 text-zinc-900 font-medium"
@@ -303,7 +353,17 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
           )}
           <FileCode2
             className={`w-3.5 h-3.5 shrink-0 ${
-              sc.syntax_error ? "text-rose-500" : isActive ? "text-zinc-900" : "text-amber-600"
+              sc.syntax_error
+                ? "text-rose-500"
+                : isActive
+                ? "text-zinc-900"
+                : sc.language === "shell"
+                ? "text-teal-600"
+                : sc.language === "javascript"
+                ? "text-yellow-600"
+                : sc.language === "powershell" || sc.language === "batch"
+                ? "text-sky-600"
+                : "text-amber-600"
             }`}
           />
           <span className="truncate flex-1">{sc.filename}</span>
@@ -319,7 +379,7 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
               <div
                 key={act}
                 onClick={() => onOpenScript(sc.name)}
-                style={{ paddingLeft: "48px" }}
+                style={{ paddingLeft: `${depth * 14 + 34}px` }}
                 className="flex items-center gap-1.5 pr-2 py-0.5 text-[11px] text-zinc-500 hover:text-zinc-800 hover:bg-zinc-50 cursor-pointer font-mono"
               >
                 <Sparkles className="w-3 h-3 text-amber-500 shrink-0" />
@@ -329,6 +389,42 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
           </div>
         )}
       </div>
+    );
+  };
+
+
+  const renderScriptFolder = (node: ScriptFolderNode, depth: number) => {
+    return (
+      <React.Fragment key={`sf:${node.path}`}>
+        {node.folders.map((sub) => {
+          const fk = `sfolder:${sub.path}`;
+          const open = isExpanded(fk, true);
+          return (
+            <div key={fk}>
+              <div
+                onClick={() => toggle(fk, true)}
+                onContextMenu={(e) => openMenu(e, { type: "script_folder", path: sub.path })}
+                style={{ paddingLeft: `${depth * 14 + 8}px` }}
+                className="group flex items-center gap-1.5 pr-2 py-1 text-[12px] text-zinc-600 hover:bg-zinc-100 rounded-sm cursor-pointer select-none"
+              >
+                {open ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                )}
+                {open ? (
+                  <FolderOpen className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                ) : (
+                  <Folder className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                )}
+                <span className="truncate flex-1">{sub.name}</span>
+              </div>
+              {open && renderScriptFolder(sub, depth + 1)}
+            </div>
+          );
+        })}
+        {node.scripts.map((sc) => renderScriptItem(sc, depth))}
+      </React.Fragment>
     );
   };
 
@@ -366,8 +462,8 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
             </button>
             <button
               type="button"
-              onClick={onCreateScript}
-              title="新建脚本 (.py)"
+              onClick={() => onCreateScript("")}
+              title="新建脚本 (.py / .sh / .js / .ps1 / .bat)"
               className="p-1 rounded hover:bg-zinc-200/80 text-zinc-500 hover:text-zinc-800"
             >
               <FileCode2 className="w-3.5 h-3.5" />
@@ -446,8 +542,8 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
           </div>
           {scriptsOpen && (
             <div className="mt-0.5 space-y-0.5">
-              {(tree?.scripts || []).map(renderScriptItem)}
-              {(tree?.scripts.length || 0) === 0 && (
+              {renderScriptFolder(scriptRoot, 1)}
+              {(tree?.scripts.length || 0) === 0 && (tree?.script_folders?.length || 0) === 0 && (
                 <div className="pl-7 py-1 text-[11px] text-zinc-400">暂无脚本</div>
               )}
             </div>
@@ -670,17 +766,69 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
           })()}
 
           {menu.target.type === "scripts_root" && (
-            <button
-              type="button"
-              onClick={() => {
-                setMenu(null);
-                onCreateScript();
-              }}
-              className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
-            >
-              <FileCode2 className="w-3.5 h-3.5 text-amber-600" />
-              新建脚本 (.py)
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenu(null);
+                  onCreateScript("");
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
+              >
+                <FileCode2 className="w-3.5 h-3.5 text-amber-600" />
+                新建脚本 (.py)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenu(null);
+                  onCreateScriptFolder("");
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
+              >
+                <FolderPlus className="w-3.5 h-3.5 text-zinc-500" />
+                新建文件夹
+              </button>
+            </>
+          )}
+
+          {menu.target.type === "script_folder" && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const p = (menu.target as { type: "script_folder"; path: string }).path;
+                  setMenu(null);
+                  onCreateScript(p);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
+              >
+                <FileCode2 className="w-3.5 h-3.5 text-amber-600" />
+                在此新建脚本 (.py)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const p = (menu.target as { type: "script_folder"; path: string }).path;
+                  setMenu(null);
+                  onCreateScriptFolder(p);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
+              >
+                <FolderPlus className="w-3.5 h-3.5 text-zinc-500" />
+                新建子文件夹
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  copyText(`scripts/${(menu.target as { type: "script_folder"; path: string }).path}`)
+                }
+                className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
+              >
+                <Copy className="w-3.5 h-3.5 text-zinc-500" />
+                复制目录路径
+              </button>
+            </>
           )}
 
           {menu.target.type === "script" && (() => {
