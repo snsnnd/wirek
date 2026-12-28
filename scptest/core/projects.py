@@ -406,6 +406,10 @@ def annotate_plugins_meta(desc: dict[str, Any], enabled_plugins: list[str] | Non
         active_packs.add(pack_for_resource(r.get("resource_type", ""), eff_packs))
     for im in raw_importers:
         active_packs.add(pack_for_importer(im.get("importer_id", ""), eff_packs))
+    # 无步骤/资源的纯监听器/路由/CLI 插件包（如 reporters）也必须出现在项目插件中心
+    for p in eff_packs:
+        if p.get("listener_ids") or p.get("cli_hook_ids") or p.get("router_hook_ids"):
+            active_packs.add(p["id"])
     packs = [
         {**p, "enabled": p["id"] in en}
         for p in eff_packs

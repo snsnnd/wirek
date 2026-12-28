@@ -2426,6 +2426,18 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertTrue(pack_map["control"]["locked"])
         self.assertFalse(pack_map["reporters"]["locked"])
 
+        # 纯 listener/router/cli 插件包（reporters）也应出现在项目插件中心并接受项目开关
+        from scptest.core import annotate_plugins_meta, get_default_registry
+        meta_proj = annotate_plugins_meta(
+            get_default_registry().describe_all(),
+            enabled_plugins=["control", "reporters"],
+        )
+        meta_pack_map = {p["id"]: p for p in meta_proj["packs"]}
+        self.assertIn("reporters", meta_pack_map)
+        self.assertTrue(meta_pack_map["reporters"]["enabled"])
+        self.assertIn("testing", meta_pack_map)
+        self.assertFalse(meta_pack_map["testing"]["enabled"])
+
         # 无 PACK_META 的第三方插件也应自动推导包元数据
         class _DummyStep(StepPlugin):
             action = "custom_xyz.ping"
