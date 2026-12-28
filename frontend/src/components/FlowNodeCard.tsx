@@ -136,7 +136,7 @@ export const FlowNodeCard: React.FC<NodeProps> = ({ data, selected }) => {
 
       {ports.length === 1 ? (() => {
         const port = ports[0];
-        const lbl = d.portLabels?.[port] || (port === "out" ? "下一步" : port === "always" ? "顺序" : port);
+        const lbl = d.portLabels?.[port] || (port === "out" ? "下一步" : port);
         const isOkPort = port === "pass" || port === "true" || port === "done";
         const isFailPort = port === "fail" || port === "false";
         const dotClass = isOkPort

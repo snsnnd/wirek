@@ -512,7 +512,7 @@ def _emit_flow_function(
             lines.append(f"    flow_render(ctx, {_c_str(vval)}, _buf1, sizeof(_buf1));")
             lines.append(f"    flow_set_var(ctx, {_c_str(vname)}, _buf1);")
             lines.append("    ctx->passed++;")
-            lines.append(f"    {_next_jump('out', 'always')}")
+            lines.append(f"    {_next_jump('out')}")
 
         elif action == "control.sleep":
             ms = params.get("ms", params.get("duration_ms", 0))
@@ -522,7 +522,7 @@ def _emit_flow_function(
                 lines.append(f"    flow_render(ctx, {_c_str(ms)}, _buf1, sizeof(_buf1));")
                 lines.append("    flow_sleep_ms(atoi(_buf1));")
             lines.append("    ctx->passed++;")
-            lines.append(f"    {_next_jump('out', 'always')}")
+            lines.append(f"    {_next_jump('out')}")
 
         elif action == "control.collect":
             cname = str(params.get("name") or save_as or "samples")
@@ -530,7 +530,7 @@ def _emit_flow_function(
             lines.append(f"    flow_render(ctx, {_c_str(cval)}, _buf1, sizeof(_buf1));")
             lines.append(f"    flow_collect_append(ctx, {_c_str(cname)}, _buf1);")
             lines.append("    ctx->passed++;")
-            lines.append(f"    {_next_jump('out', 'always')}")
+            lines.append(f"    {_next_jump('out')}")
 
         elif action == "control.branch":
             actual_expr = params.get("actual", params.get("left", ""))
@@ -625,7 +625,7 @@ def _emit_flow_function(
                 else:
                     lines.append("        goto _flow_end;")
             lines.append("    }")
-            lines.append(f"    {_next_jump('out', 'always')}")
+            lines.append(f"    {_next_jump('out')}")
 
         elif action == "shell.exec":
             cmd = params.get("cmd", params.get("command", ""))
@@ -638,7 +638,7 @@ def _emit_flow_function(
                 else:
                     lines.append("        goto _flow_end;")
             lines.append("    }")
-            lines.append(f"    {_next_jump('out', 'always')}")
+            lines.append(f"    {_next_jump('out')}")
 
         elif action == "http.request":
             method = str(params.get("method") or "GET").upper()
@@ -654,14 +654,14 @@ def _emit_flow_function(
                 else:
                     lines.append("        goto _flow_end;")
             lines.append("    }")
-            lines.append(f"    {_next_jump('out', 'always')}")
+            lines.append(f"    {_next_jump('out')}")
 
         elif action in ("log", "echo", "print"):
             msg = params.get("message", params.get("text", params.get("msg", label)))
             lines.append(f"    flow_render(ctx, {_c_str(msg)}, _buf1, sizeof(_buf1));")
             lines.append(f'    printf("[LOG:{nid}] %s\\n", _buf1);')
             lines.append("    ctx->passed++;")
-            lines.append(f"    {_next_jump('out', 'always')}")
+            lines.append(f"    {_next_jump('out')}")
 
         elif action == "control.call_flow":
             sub_id = str(params.get("flow_id") or params.get("flow") or "subflow")
@@ -678,7 +678,7 @@ def _emit_flow_function(
             if on_error != "continue":
                 lines.append("        goto _flow_end;")
             lines.append("    }")
-            lines.append(f"    {_next_jump('out', 'always')}")
+            lines.append(f"    {_next_jump('out')}")
 
         else:
             # 未知或第三方自定义插件动作 -> 生成强类型桩函数
@@ -694,7 +694,7 @@ def _emit_flow_function(
                 else:
                     lines.append("        goto _flow_end;")
             lines.append("    }")
-            lines.append(f"    {_next_jump('out', 'always')}")
+            lines.append(f"    {_next_jump('out')}")
 
         lines.append("")
 

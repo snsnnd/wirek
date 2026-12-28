@@ -585,26 +585,14 @@ def _region_diff_stats(
 
 
 def _region_diff_ratio(rgb_a: bytes, rgb_b: bytes, pixel_tol: int = 18, width: int = 0) -> float:
-    """计算两帧等尺寸 RGB 区域中发生显著变化的像素占比（0.0~1.0）。
-
-    兼容旧调用：未传 width 且长度不等时退回到按最小长度逐像素统计。
-    """
-    if width > 0 and len(rgb_a) == len(rgb_b):
-        total = len(rgb_a) // 3
-        if total > 0 and total % width == 0:
-            ratio, _ = _region_diff_stats(rgb_a, rgb_b, width, total // width, pixel_tol, collect_bbox=False)
-            return ratio
-    total = min(len(rgb_a), len(rgb_b)) // 3
-    if total <= 0:
-        return 0.0
-    span = total * 3
-    if len(rgb_a) >= span and len(rgb_b) >= span and rgb_a[:span] == rgb_b[:span]:
-        return 0.0
-    changed = sum(
-        1 for i in range(0, span, 3)
-        if max(abs(rgb_a[i] - rgb_b[i]), abs(rgb_a[i + 1] - rgb_b[i + 1]), abs(rgb_a[i + 2] - rgb_b[i + 2])) > pixel_tol
-    )
-    return changed / total
+    """计算两帧等尺寸 RGB 区域中发生显著变化的像素占比（0.0~1.0）。"""
+    if width <= 0 or len(rgb_a) != len(rgb_b):
+        raise ValueError("width 必须为正且两帧 RGB 长度一致")
+    total = len(rgb_a) // 3
+    if total <= 0 or total % width != 0:
+        raise ValueError("RGB 数据长度与 width 不匹配")
+    ratio, _ = _region_diff_stats(rgb_a, rgb_b, width, total // width, pixel_tol, collect_bbox=False)
+    return ratio
 
 
 def _bgra_to_rgb(bgra: bytes, width: int, height: int) -> bytes:

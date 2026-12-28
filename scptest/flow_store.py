@@ -101,7 +101,6 @@ BUILTIN_NODE_SPECS: list[dict[str, Any]] = [
 
 PORT_LABELS: dict[str, str] = {
     "out": "",
-    "always": "",
     "body": "循环体",
     "done": "完成后",
     "true": "满足",
@@ -161,7 +160,7 @@ def create_flow_folder(folder_path: str, project_id: str = "hub") -> dict[str, A
 DEFAULT_CATEGORY_ORDER: tuple[str, ...] = ()
 
 
-def _load_project_category_config(project_id: str) -> tuple[list[str], list[dict[str, Any]]]:
+def load_project_category_config(project_id: str) -> tuple[list[str], list[dict[str, Any]]]:
     """从项目 project.yaml 读取分类顺序与可选自动归类规则（核心代码零业务关键词硬编码）。"""
     try:
         meta_path = flows_dir(project_id).parent / "project.yaml"
@@ -175,8 +174,6 @@ def _load_project_category_config(project_id: str) -> tuple[list[str], list[dict
     except Exception:
         return [], []
 
-
-load_project_category_config = _load_project_category_config
 
 
 def infer_category(
@@ -206,8 +203,6 @@ def infer_category(
     return "其他"
 
 
-_infer_category = infer_category
-
 
 def _natural_sort_key(text: str) -> list[Any]:
     return [int(tok) if tok.isdigit() else tok.lower() for tok in re.split(r"(\d+)", str(text or ""))]
@@ -222,16 +217,12 @@ def _parse_order(val: Any) -> int | None:
         return None
 
 
-def _load_project_category_order(project_id: str) -> list[str]:
-    return _load_project_category_config(project_id)[0]
-
-
 def list_flows(q: str = "", project_id: str = "hub", root_dir: Path | None = None) -> list[dict[str, Any]]:
     fd = flows_dir(project_id, root_dir=root_dir)
     if not fd.is_dir():
         return []
     ql = q.strip().lower()
-    cat_order, cat_rules = _load_project_category_config(project_id)
+    cat_order, cat_rules = load_project_category_config(project_id)
     cat_rank = {c: i for i, c in enumerate(cat_order)}
 
     out: list[dict[str, Any]] = []
@@ -296,10 +287,17 @@ def load_flow(fid: str, project_id: str = "hub", root_dir: Path | None = None) -
     d.setdefault("description", "")
     d.setdefault("mode", "once")
     d.setdefault("resources", {})
+    was_linear = not d.get("nodes") and bool(d.get("steps"))
+    had_legacy_port = any(
+        isinstance(e, dict) and str(e.get("port") or "out") == "always"
+        for e in (d.get("edges") or [])
+    )
     nodes, edges = normalize_graph(d)
     d["nodes"] = nodes
     d["edges"] = edges
     d.pop("steps", None)
+    if was_linear or had_legacy_port:
+        d["_linear"] = True
     return d
 
 
@@ -335,6 +333,7 @@ def save_flow(data: dict[str, Any], project_id: str = "hub", root_dir: Path | No
             old_order = None
 
     payload = dict(data)
+    payload.pop("_linear", None)
     payload["id"] = fid
     payload["project_id"] = project_id
     payload.setdefault("name", fid)

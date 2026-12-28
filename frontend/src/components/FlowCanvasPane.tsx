@@ -415,12 +415,13 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
           };
         });
         const rfEdges: Edge[] = (doc.edges || []).map((e, i) => {
-          const lbl = e.port && curPortLabels[e.port] ? curPortLabels[e.port] : undefined;
+          const port = !e.port || e.port === "always" ? "out" : e.port;
+          const lbl = curPortLabels[port] ? curPortLabels[port] : undefined;
           return {
-            id: `e_${e.from}_${e.to}_${e.port || "out"}_${i}`,
+            id: `e_${e.from}_${e.to}_${port}_${i}`,
             source: e.from,
             target: e.to,
-            sourceHandle: e.port || "out",
+            sourceHandle: port,
             label: lbl,
             type: "smoothstep",
             markerEnd: { type: MarkerType.ArrowClosed, color: "#94a3b8" },
@@ -771,7 +772,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     edges: edges.map((e) => ({
       from: e.source,
       to: e.target,
-      port: e.sourceHandle || "out",
+      port: !e.sourceHandle || e.sourceHandle === "always" ? "out" : e.sourceHandle,
     })),
   });
 

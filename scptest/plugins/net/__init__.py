@@ -271,7 +271,7 @@ def encode_modbus_request(
         return struct.pack(">BHH", fc, address, qty)
     if fc == 6:
         if value is None:
-            raise ValueError("FC06 缺少 value_or_qty/写入值")
+            raise ValueError("FC06 缺少 value（写入值）")
         if not 0 <= int(value) <= 0xFFFF:
             raise ValueError(f"FC06 写入值超出范围: {value}")
         return struct.pack(">BHH", fc, address, int(value))
@@ -388,8 +388,8 @@ class NetModbusExchangeStep(StepPlugin):
             "unit_id": {"type": "integer", "title": "从站地址", "default": 1},
             "fc": {"type": "integer", "title": "功能码（如 3 / 4 / 6 / 16 / 99）", "default": 3},
             "address": {"type": "integer", "title": "起始地址（0-based）", "default": 0},
-            "value_or_qty": {"type": "integer", "title": "兼容参数：数量（FC04）或写入值（FC06）", "default": 4},
-            "quantity": {"type": "integer", "title": "寄存器数量（FC04/FC16）"},
+            "quantity": {"type": "integer", "title": "寄存器数量（FC03/FC04/FC16）", "default": 4},
+            "value": {"type": "integer", "title": "写入值（FC06）"},
             "registers": {"type": "array", "items": {"type": "integer"}, "title": "FC16 寄存器值数组"},
             "raw_pdu": {"type": "string", "title": "原始 PDU HEX（可选，用于异常测试）"},
             "transaction_id": {"type": "integer", "title": "事务号", "default": 1},
@@ -411,8 +411,8 @@ class NetModbusExchangeStep(StepPlugin):
         addr = int(params.get("address", 0))
         quantity = params.get("quantity")
         if quantity in (None, "") and fc in (3, 4):
-            quantity = params.get("value_or_qty", 4)
-        value = params.get("value_or_qty") if fc == 6 else None
+            quantity = 4
+        value = params.get("value") if fc == 6 else None
         registers = params.get("registers")
         raw_pdu_text = str(params.get("raw_pdu") or "").strip()
         try:

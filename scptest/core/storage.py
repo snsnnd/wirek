@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 统一存储抽象层（Storage / Repository Interface）
-- 当前默认实现：LocalFileStorage（完全兼容现有 profiles/、flows/、interfaces/、runs/ 目录）
+- 当前默认实现：LocalFileStorage（落盘到 projects/<project_id>/{flows,environments,interfaces,runs,scripts}）
 - 未来多人协作平台：只需新增 DatabaseStorage / ObjectStorage 实现同一套接口，无需改动内核与插件
 """
 from __future__ import annotations

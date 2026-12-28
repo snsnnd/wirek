@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-TestHub Studio Web 后端（项目为中心，零旧版兼容映射）：
+TestHub Studio Web 后端（项目 / 流程 / 插件化工作台）：
   - 项目管理：/api/projects/*（含 plugin 开关 enabled_plugins）
   - 环境管理：/api/projects/{pid}/environments/*（完整 CRUD + 密钥掩码保护）
   - 接口库：  /api/projects/{pid}/interfaces/*（基于 ImporterPlugin 统一管理）
@@ -55,13 +55,11 @@ from .core import (
 )
 from .core.storage import _safe_child
 
-WEB_DIR = Path(__file__).resolve().parent / "web"
-DIST_DIR = WEB_DIR / "dist"
+DIST_DIR = Path(__file__).resolve().parent / "web" / "dist"
 
 app = FastAPI(title="Studio · 通用插件化工作台")
 if (DIST_DIR / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=str(DIST_DIR / "assets")), name="assets")
-app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
 JOB_MANAGER = JobManager()
 
 
@@ -125,7 +123,10 @@ def index():
     dist_idx = DIST_DIR / "index.html"
     if dist_idx.is_file():
         return HTMLResponse(dist_idx.read_text(encoding="utf-8"))
-    return HTMLResponse((WEB_DIR / "index.html").read_text(encoding="utf-8"))
+    return HTMLResponse(
+        "前端产物缺失，请先在 frontend/ 目录执行 npm ci && npm run build",
+        status_code=503,
+    )
 
 
 # ---- 0. 健康检查 & 插件元数据 ----
@@ -160,7 +161,6 @@ def api_get_project(project_id: str):
 
 
 @app.put("/api/projects")
-@app.post("/api/projects")
 def api_save_project(data: dict[str, Any]):
     try:
         return save_project(_root(), data)
@@ -189,11 +189,6 @@ def api_project_plugins(project_id: str):
 
 
 # ---- 2. 项目级环境管理（完整 CRUD） ----
-@app.get("/api/environments")
-def api_list_environments_legacy(project_id: str = "hub"):
-    return [e["name"] for e in list_envs(_root(), project_id)]
-
-
 @app.get("/api/projects/{project_id}/environments")
 def api_project_envs(project_id: str):
     try:

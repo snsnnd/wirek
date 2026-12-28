@@ -22,7 +22,6 @@ from . import flow_store
 from .core import GenericEngine, LocalFileStorage, build_project_registry, classify_run_status, default_root_dir, get_default_registry, load_project
 
 ROOT_DIR = default_root_dir()
-RUNS_DIR = ROOT_DIR / "runs"
 
 
 def _emit(payload: dict[str, Any], as_json: bool) -> None:

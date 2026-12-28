@@ -4,6 +4,7 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 .pytest_cache/
+node_modules/
 
 # Local runtime artifacts & raw captures
 runs/
@@ -24,7 +25,7 @@ Thumbs.db
 .vscode/
 .idea/
 
-# Project-specific test data, legacy SCP configs & local docs (keep source-only repo)
+# Project-specific local data (source-only repo)
 projects/
 docs/
 profiles/

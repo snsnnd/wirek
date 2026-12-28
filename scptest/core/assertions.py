@@ -1,24 +1,9 @@
 # -*- coding: utf-8 -*-
-"""
-条件断言求值模块（后续随 testing 插件整体抽离）：
-  - eval_condition — 通用条件断言求值
-
-注：通用底座工具函数已拆至 scptest/core/utils.py，此处保留向后兼容重导出。
-"""
+"""条件断言求值模块：eval_condition — 通用条件断言求值。"""
 from __future__ import annotations
 
 import re
 from typing import Any
-
-from .utils import (  # noqa: F401 - backward-compatible re-exports
-    _check_type,
-    _matches_json_type,
-    default_root_dir,
-    redact_sensitive,
-    redact_text,
-    validate_json_schema,
-    validate_params,
-)
 
 _FALSY_STRINGS = frozenset({"", "false", "0", "no", "fail", "failed", "error", "err", "none", "null"})
 

@@ -87,9 +87,18 @@ def _is_template(val: Any) -> bool:
 
 
 def normalize_graph(plan: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
-    """统一将线性 steps 转换为 nodes + edges（容错缺失 action/id，由 validate_plan 报错）。"""
+    """统一将线性 steps 转换为 nodes + edges（容错缺失 action/id，由 validate_plan 报错）。
+
+    兼容旧流程中的默认端口写法 port: always -> out，使图结构与画布 out 端口一致。
+    """
     if plan.get("nodes"):
-        return list(plan["nodes"]), list(plan.get("edges") or [])
+        nodes = list(plan["nodes"])
+        edges: list[dict[str, str]] = []
+        for e in plan.get("edges") or []:
+            if isinstance(e, dict) and str(e.get("port") or "out") == "always":
+                e = {**e, "port": "out"}
+            edges.append(e)
+        return nodes, edges
     steps = plan.get("steps") or []
     nodes: list[dict[str, Any]] = []
     edges: list[dict[str, str]] = []
@@ -113,12 +122,10 @@ def normalize_graph(plan: dict[str, Any]) -> tuple[list[dict[str, Any]], list[di
                 node[k] = st[k]
         nodes.append(node)
         if prev_id:
-            edges.append({"from": prev_id, "to": nid, "port": "always"})
+            edges.append({"from": prev_id, "to": nid, "port": "out"})
         prev_id = nid
     return nodes, edges
 
-
-_normalize_graph = normalize_graph
 
 
 def _detect_cycles(node_ids: list[str], out_edges: dict[str, dict[str, list[str]]]) -> list[str]:
@@ -311,7 +318,7 @@ class GenericEngine:
                         except (TypeError, ValueError):
                             errors.append(f"repeat.{key} 非法数值: {rcfg[key]!r}")
 
-        nodes, edges = _normalize_graph(plan)
+        nodes, edges = normalize_graph(plan)
         seen_ids: set[str] = set()
         node_ids: list[str] = []
         node_map: dict[str, dict[str, Any]] = {}
@@ -977,7 +984,8 @@ class GenericEngine:
         root_dir: Any = None,
         allow_external_dataset: bool = True,
     ) -> tuple[list[dict[str, Any]], bool, bool, list[str]]:
-        nodes, edges = _normalize_graph(plan)
+        nodes, edges = normalize_graph(plan)
+        linear_plan = bool(plan.get("_linear")) or (not plan.get("nodes") and bool(plan.get("steps")))
         node_map = {n["id"]: n for n in nodes if isinstance(n, dict) and n.get("id")}
         out_edges: dict[str, dict[str, list[str]]] = {}
         in_edges: dict[str, list[str]] = {nid: [] for nid in node_map}
@@ -1288,7 +1296,7 @@ class GenericEngine:
                     cur_branch,
                 )
                 edge_map = out_edges.get(nid, {})
-                next_tgts = edge_map.get("always") or edge_map.get("out") or []
+                next_tgts = edge_map.get("out") or []
                 _run_targets(
                     v_ctx, next_tgts, cur_branch, depth + 1, from_nid=nid,
                     parallel=bool(node.get("parallel", False)),
@@ -1623,7 +1631,7 @@ class GenericEngine:
                 edge_map = out_edges.get(nid, {})
                 targets = edge_map.get(port)
                 if targets is None:
-                    targets = edge_map.get("always") or edge_map.get("out") or []
+                    targets = edge_map.get("out") or []
                 _run_targets(
                     v_ctx, targets, cur_branch, depth + 1, from_nid=nid,
                     parallel=fan_parallel, max_workers=fan_workers,
@@ -1789,9 +1797,9 @@ class GenericEngine:
             port = res.next_port or "out"
             edge_map = out_edges.get(nid, {})
             if explicit_ports:
-                targets = edge_map.get(port) or edge_map.get("always") or []
+                targets = edge_map.get(port) or (edge_map.get("out") if linear_plan else []) or []
             else:
-                targets = edge_map.get(port) or edge_map.get("always") or edge_map.get("out") or []
+                targets = edge_map.get(port) or edge_map.get("out") or []
             _run_targets(
                 v_ctx, targets, cur_branch, depth + 1, from_nid=nid,
                 parallel=fan_parallel, max_workers=fan_workers,

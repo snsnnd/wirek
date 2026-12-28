@@ -2046,8 +2046,8 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertAlmostEqual(_color_match_ratio(img_a, "red"), 0.2, places=3)
         self.assertAlmostEqual(_color_match_ratio(img_a, "green"), 0.0, places=3)
         self.assertAlmostEqual(_color_match_ratio(img_a, "#DC1E1E", tol=5), 0.2, places=3)
-        self.assertAlmostEqual(_region_diff_ratio(img_a, img_b, pixel_tol=18), 0.2, places=3)
-        self.assertAlmostEqual(_region_diff_ratio(img_b, img_b, pixel_tol=18), 0.0, places=3)
+        self.assertAlmostEqual(_region_diff_ratio(img_a, img_b, pixel_tol=18, width=10), 0.2, places=3)
+        self.assertAlmostEqual(_region_diff_ratio(img_b, img_b, pixel_tol=18, width=10), 0.0, places=3)
         # ROI 矩形标记框绘制验证
         boxed = _draw_rect_rgb(img_b, 10, 10, 1, 1, 6, 6, (239, 68, 68), thickness=1)
         self.assertEqual(tuple(boxed[(1 * 10 + 1) * 3 : (1 * 10 + 1) * 3 + 3]), (239, 68, 68))
@@ -2347,11 +2347,19 @@ class KernelRegressionTests(unittest.TestCase):
                 self.assertNotIn("steps", loaded)
                 self.assertEqual(len(loaded["nodes"]), 2)
                 self.assertEqual(len(loaded["edges"]), 1)
-                self.assertEqual(loaded["edges"][0], {"from": "s1", "to": "s2", "port": "always"})
+                self.assertEqual(loaded["edges"][0], {"from": "s1", "to": "s2", "port": "out"})
                 self.assertEqual(loaded["nodes"][0]["save_as"], "v1")
                 self.assertEqual(loaded["nodes"][0]["timeout_s"], 5)
                 self.assertEqual(loaded["nodes"][1]["when"], "True")
                 self.assertEqual(loaded["nodes"][1]["on_error"], "continue")
+
+                # 旧节点图里的 port: always 也会规范化为 out
+                from scptest.core import normalize_graph
+                _, legacy_edges = normalize_graph({
+                    "nodes": [{"id": "a", "action": "control.set_var"}, {"id": "b", "action": "control.set_var"}],
+                    "edges": [{"from": "a", "to": "b", "port": "always"}],
+                })
+                self.assertEqual(legacy_edges[0]["port"], "out")
 
                 # 磁盘原文件在仅读取时不被修改
                 on_disk_before = yaml.safe_load(fpath.read_text(encoding="utf-8"))
@@ -2548,11 +2556,12 @@ class KernelRegressionTests(unittest.TestCase):
         from scptest.core import assertions as core_assertions
         from scptest.core import utils as core_utils
 
-        # 1. core.utils 拆分与 assertions 兼容转发
-        self.assertIs(core_assertions.default_root_dir, core_utils.default_root_dir)
-        self.assertIs(core_assertions.validate_params, core_utils.validate_params)
-        self.assertIs(core_assertions.redact_sensitive, core_utils.redact_sensitive)
-        self.assertIs(core_assertions.validate_json_schema, core_utils.validate_json_schema)
+        # 1. core.utils 提供通用工具；assertions 只保留条件断言求值
+        self.assertTrue(callable(core_utils.default_root_dir))
+        self.assertTrue(callable(core_utils.validate_params))
+        self.assertTrue(callable(core_assertions.eval_condition))
+        self.assertFalse(hasattr(core_assertions, "default_root_dir"))
+        self.assertFalse(hasattr(core_assertions, "validate_params"))
 
         # 2. 带参/无参 Listener 工厂与按 pack 过滤排序装配
         class _NoArgListener(ResultListener):
@@ -2647,6 +2656,7 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertIn("/api/projects/{project_id}/summary_cases.json", route_paths)
         self.assertIn("/api/projects/{project_id}/summary_report.html", route_paths)
         self.assertNotIn("/api/device/image", route_paths)
+        self.assertNotIn("/api/environments", route_paths)
 
         # projects._detect_items_kind 不再默认回退为 "scp"
         self.assertEqual(_detect_items_kind({"items": []}, source="configs"), "config_set")
