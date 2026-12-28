@@ -31,9 +31,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from .assertions import redact_sensitive, validate_params
+from .utils import redact_sensitive, validate_params
 from .context import _MISSING, _VAR_RE, CancelToken, RunContext, resolve_var_path
-from .contracts import ResourcePlugin, ResultListener, StepResult
+from .contracts import ResourcePlugin, ResultListener, StepResult, record_ok
 from .env_data import load_dataset_file, load_env_profile, merge_env_into_plan
 from .expr import check_expr_syntax, safe_eval_expr
 from .registry import PluginRegistry, get_default_registry
@@ -267,9 +267,11 @@ class GenericEngine:
         self,
         registry: PluginRegistry | None = None,
         flow_loader: Callable[[str], dict[str, Any]] | None = None,
+        env_loader: Callable[[str], dict[str, Any]] | None = None,
     ) -> None:
         self.registry = registry or get_default_registry()
         self.flow_loader = flow_loader
+        self.env_loader = env_loader
 
     def validate_plan(
         self,
@@ -526,6 +528,7 @@ class GenericEngine:
             on_progress=on_progress,
             strict_vars=strict_vars,
             env=str(env or "").strip(),
+            registry=self.registry,
         )
 
         # ---- Phase 0: 静态预检（无需连接外部资源） ----
@@ -690,60 +693,80 @@ class GenericEngine:
             if not nid:
                 continue
             st = node_status.setdefault(nid, {
-                "count": 0, "passed_count": 0, "failed_count": 0,
-                "passed": True, "last_actual": "", "total_ms": 0.0,
+                "count": 0,
+                "ok_count": 0, "error_count": 0, "ok": True,
+                "passed_count": 0, "failed_count": 0, "passed": True,
+                "last_actual": "", "total_ms": 0.0,
             })
             st["count"] += 1
-            if rec.get("passed"):
+            if record_ok(rec):
+                st["ok_count"] += 1
                 st["passed_count"] += 1
             else:
+                st["error_count"] += 1
                 st["failed_count"] += 1
+                st["ok"] = False
                 st["passed"] = False
             st["last_actual"] = str(rec.get("actual", ""))[:160]
             st["total_ms"] = round(st["total_ms"] + float(rec.get("duration_ms", 0.0)), 2)
 
-        passed = sum(1 for r in records if r["passed"])
-        failed = len(records) - passed
+        ok_count = sum(1 for r in records if record_ok(r))
+        error_count = len(records) - ok_count
         skipped = sum(1 for r in records if (r.get("meta") or {}).get("skipped") is True)
         total = len(records)
         if extra["error"]:
+            exec_status = "error"
             status = "error"
         elif extra["cancelled"]:
+            exec_status = "cancelled"
             status = "cancelled"
         elif extra["truncated"]:
+            exec_status = "truncated"
             status = "truncated"
         elif extra["aborted"]:
+            exec_status = "aborted"
             status = "aborted"
-        elif failed > 0:
+        elif error_count > 0:
+            exec_status = "error"
             status = "failed"
         elif total == 0:
+            exec_status = "empty"
             status = "empty"
         else:
+            exec_status = "completed"
             status = "passed"
 
-        overall_passed = (status == "passed")
+        overall_ok = (exec_status == "completed")
         summary: dict[str, Any] = {
-            "status": status,
+            # 中性执行语义字段（底座规范）
+            "exec_status": exec_status,
+            "ok": overall_ok,
             "total": total,
-            "passed": passed,
-            "failed": failed,
+            "ok_count": ok_count,
+            "error_count": error_count,
             "skipped": skipped,
-            "pass_rate": round(passed / total * 100, 1) if total else 0.0,
-            "overall_passed": overall_passed,
             "duration_ms": round((time.perf_counter() - t_all) * 1000, 2),
             "config_changed_count": len(diff),
+            # 测试域兼容字段（待 testing 插件独立接管后逐步淘汰）
+            "status": status,
+            "passed": ok_count,
+            "failed": error_count,
+            "pass_rate": round(ok_count / total * 100, 1) if total else 0.0,
+            "overall_passed": overall_ok,
         }
         if extra["cancelled"]:
             summary["cancelled"] = True
             summary["cancel_reason"] = ctx.cancel_token.reason
         if extra["error"]:
             summary["error"] = extra["error"]
-        teardown_failed = any(
-            (not r.get("passed", True)) and str(r.get("branch", "")).endswith("teardown")
+        teardown_error = any(
+            (not record_ok(r)) and str(r.get("branch", "")).endswith("teardown")
             for r in records
         )
-        if teardown_failed:
+        if teardown_error:
+            extra["teardown_error"] = True
             extra["teardown_failed"] = True
+            summary["teardown_error"] = True
             summary["teardown_failed"] = True
         if "repeat_stats" in extra:
             summary["repeat_stats"] = extra["repeat_stats"]
@@ -815,7 +838,7 @@ class GenericEngine:
             )
             records.extend(s_recs)
             conflicts.extend(s_conf)
-            if s_stop or s_trunc or any(not r["passed"] for r in s_recs):
+            if s_stop or s_trunc or any(not record_ok(r) for r in s_recs):
                 setup_failed = True
                 aborted = True
                 truncated = truncated or s_trunc
@@ -1326,7 +1349,7 @@ class GenericEngine:
                 if capped:
                     with state_lock:
                         state["truncated"] = True
-                v_ctx.last_ok = loop_res.passed
+                v_ctx.last_ok = loop_res.is_ok
                 _emit_rec(v_ctx, nid, action, label, params, loop_res, cur_branch)
                 body_targets = out_edges.get(nid, {}).get("body") or []
                 for idx in range(1, count + 1):
@@ -1391,7 +1414,7 @@ class GenericEngine:
                 if capped:
                     with state_lock:
                         state["truncated"] = True
-                v_ctx.last_ok = fe_res.passed
+                v_ctx.last_ok = fe_res.is_ok
                 _emit_rec(v_ctx, nid, action, label, params, fe_res, cur_branch)
                 body_targets = out_edges.get(nid, {}).get("body") or []
                 for idx, item in enumerate(run_items, 1):
@@ -1539,8 +1562,17 @@ class GenericEngine:
                         with state_lock:
                             sub_budget = max(0, max_steps - len(records))
                             sub_start_no = state["n"]
-                        saved_vars = dict(v_ctx.vars) if bool(params.get("isolate_vars", False)) else None
+                        sub_env_name = str(params.get("env") or sub_plan.get("default_env") or "").strip()
+                        isolate = bool(params.get("isolate_vars", False))
+                        saved_vars = dict(v_ctx.vars) if (isolate or sub_env_name) else None
                         sub_extra: dict[str, Any] = {}
+                        if sub_env_name and self.env_loader is not None:
+                            try:
+                                sub_env_data = self.env_loader(sub_env_name) or {}
+                                for ek, ev in (sub_env_data.get("vars") or {}).items():
+                                    v_ctx.vars[ek] = ev
+                            except Exception as exc:
+                                v_ctx.log(f"加载子流程环境 {sub_env_name} 失败: {exc}")
                         if sub_plan.get("vars"):
                             for k, v in sub_plan["vars"].items():
                                 v_ctx.vars.setdefault(k, v)
@@ -1574,16 +1606,16 @@ class GenericEngine:
                             sub_conflicts = sub_extra.get("parallel_conflicts") or []
                             if sub_conflicts:
                                 state["parallel_conflicts"].extend(sub_conflicts)
-                        ok_sub = all(r["passed"] for r in sub_recs) and not sub_stop and not sub_trunc and not sub_cancel
+                        ok_sub = all(record_ok(r) for r in sub_recs) and not sub_stop and not sub_trunc and not sub_cancel
                         res = StepResult(
                             ok=True,
                             passed=ok_sub,
                             actual=f"{sum(1 for r in sub_recs if r['passed'])}/{len(sub_recs)} passed",
                             next_port="pass" if ok_sub else "fail",
                         )
-                v_ctx.last_ok = res.passed
+                v_ctx.last_ok = res.is_ok
                 _emit_rec(v_ctx, nid, action, label, params, res, cur_branch)
-                if not res.passed and on_error == "stop":
+                if not res.is_ok and on_error == "stop":
                     with state_lock:
                         state["stop"] = True
                     return
@@ -1681,7 +1713,7 @@ class GenericEngine:
                             res.meta["retry_suppressed_after_timeout"] = True
                             v_ctx.log("kernel", f"步骤 {nid} 超时且后台线程未退出，中止重试以防并发污染")
                             break
-                        if res.passed:
+                        if res.is_ok:
                             break
                         if attempt < retry:
                             if retry_on_status is not None:
@@ -1710,7 +1742,7 @@ class GenericEngine:
             if retry_delays_ms:
                 res.meta["retry_delays_ms"] = retry_delays_ms
 
-            v_ctx.last_ok = res.passed
+            v_ctx.last_ok = res.is_ok
             if res.output_var is not None:
                 v_ctx.vars["last"] = res.output_var
                 save_as = str(node.get("save_as") or params.get("save_as") or "").strip()
@@ -1727,7 +1759,7 @@ class GenericEngine:
                         continue
                     s_id = str(sub.get("id") or f"c{s_idx}")
                     s_label = str(sub.get("label") or sub.get("name") or s_id)
-                    s_passed = bool(sub.get("passed", False))
+                    s_passed = bool(sub.get("ok", True)) and bool(sub.get("passed", True)) if ("ok" in sub or "passed" in sub) else False
                     s_ok = bool(sub.get("ok", True))
                     s_actual = sub.get("actual", "")
                     s_err = str(sub.get("error") or "")
@@ -1749,7 +1781,7 @@ class GenericEngine:
                     )
                     _emit_rec(v_ctx, f"{nid}.{s_id}", str(sub.get("action") or f"{action}.case"), s_label, {}, s_res, sub_branch)
 
-            if not res.passed and on_error == "stop":
+            if not res.is_ok and on_error == "stop":
                 with state_lock:
                     state["stop"] = True
                 return

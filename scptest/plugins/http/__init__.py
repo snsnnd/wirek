@@ -20,7 +20,7 @@ from typing import Any
 
 import yaml
 
-from ...core.assertions import default_root_dir, validate_json_schema
+from ...core.utils import default_root_dir, validate_json_schema
 from ...core.context import _MISSING
 from ...core.contracts import ImporterPlugin, Metric, ResourcePlugin, StepPlugin, StepResult
 from ...core.registry import PluginRegistry
@@ -440,18 +440,24 @@ class HttpRequestStep(StepPlugin):
         if save_body_to:
             meta["saved_body_to"] = save_body_to
 
-        actual_preview = (
-            f"{status} <binary {len(raw_bytes)}B sha256={actual_sha256[:12]}>"
-            if is_binary
-            else f"{status} {resp_body[:140]}"
-        )
+        if parsed_json is not None:
+            meta["body_json"] = parsed_json
+            actual_val: Any = parsed_json
+            output_val: Any = parsed_json
+        elif is_binary:
+            actual_val = f"{status} <binary {len(raw_bytes)}B sha256={actual_sha256[:12]}>"
+            output_val = actual_sha256
+        else:
+            actual_val = resp_body[:65536]
+            output_val = resp_body
+
         return StepResult(
             ok=True,
             passed=passed,
-            actual=actual_preview,
+            actual=actual_val,
             error=err,
             duration_ms=float(out["duration_ms"]),
-            output_var=actual_sha256 if is_binary else resp_body,
+            output_var=output_val,
             metrics={"status_code": status, "latency_ms": round(float(out["duration_ms"]), 2), "bytes": len(raw_bytes)},
             measurements=[
                 Metric(name="http_latency", value=round(float(out["duration_ms"]), 2), unit="ms", passed=True),

@@ -18,15 +18,33 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 
-def classify_run_status(summary: dict[str, Any] | None) -> str:
-    """统一运行结果状态归类（pass / warn / fail），供后端 API、综合报告与 Web UI 共用。"""
+def record_ok(rec: dict[str, Any]) -> bool:
+    """判断单条执行记录是否成功（兼容中性字段 ok 与测试插件字段 passed）。"""
+    return bool(rec.get("ok", True)) and bool(rec.get("passed", True))
+
+
+def classify_execution_status(summary: dict[str, Any] | None) -> str:
+    """通用中性执行状态归类（ok / warn / error），供底座 API 与非测试插件使用。"""
     s = summary or {}
-    st = str(s.get("status") or ("passed" if s.get("overall_passed") else "failed")).lower()
-    if s.get("overall_passed") is True and not s.get("teardown_failed"):
-        return "pass"
+    td_err = bool(s.get("teardown_error") or s.get("teardown_failed"))
+    if s.get("ok") is True and not td_err:
+        return "ok"
+    if "ok" not in s and s.get("overall_passed") is True and not td_err:
+        return "ok"
+    st = str(
+        s.get("exec_status")
+        or s.get("status")
+        or ("completed" if s.get("ok") or s.get("overall_passed") else "error")
+    ).lower()
     if st in ("cancelled", "aborted", "truncated"):
         return "warn"
-    return "fail"
+    return "error"
+
+
+def classify_run_status(summary: dict[str, Any] | None) -> str:
+    """测试域状态归类适配（pass / warn / fail），后续随 testing 插件整体迁出。"""
+    cls = classify_execution_status(summary)
+    return "pass" if cls == "ok" else ("warn" if cls == "warn" else "fail")
 
 
 @dataclass
@@ -75,9 +93,9 @@ class Attachment:
 
 @dataclass
 class StepResult:
-    """统一原子步骤执行结果。"""
+    """统一原子步骤执行结果（中性字段为 ok；passed 为测试插件兼容字段，未显式传值时默认等于 ok）。"""
     ok: bool = True
-    passed: bool = True
+    passed: bool | None = None
     actual: Any = ""
     error: str = ""
     duration_ms: float = 0.0
@@ -88,6 +106,15 @@ class StepResult:
     attachments: list[Attachment] = field(default_factory=list)
     meta: dict[str, Any] = field(default_factory=dict)
     sub_steps: list[dict[str, Any]] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if self.passed is None:
+            self.passed = bool(self.ok)
+
+    @property
+    def is_ok(self) -> bool:
+        """规范执行成功判定：中性 ok 与测试兼容字段 passed 均须为真。"""
+        return bool(self.ok) and bool(self.passed)
 
     def to_record(
         self,

@@ -51,6 +51,7 @@ BUILTIN_NODE_SPECS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "flow_id": {"type": "string", "title": "子流程 ID"},
+                "env": {"type": "string", "title": "运行环境（留空继承父流程）", "default": ""},
                 "isolate_vars": {"type": "boolean", "title": "隔离子流程变量", "default": False},
             },
             "required": ["flow_id"],
@@ -110,25 +111,51 @@ PORT_LABELS: dict[str, str] = {
 }
 
 
+def _safe_segment(seg: str) -> str:
+    cleaned = re.sub(r"[^0-9A-Za-z._\-\u4e00-\u9fa5]+", "_", seg.strip()).strip("_")
+    if not cleaned or cleaned in (".", ".."):
+        raise ValueError(f"非法路径段: {seg!r}")
+    return cleaned
+
+
 def _safe_id(s: str) -> str:
-    return re.sub(r"[^0-9A-Za-z._\-\u4e00-\u9fa5]+", "_", s.strip()).strip("_") or "flow"
+    raw = str(s or "").strip().replace("\\", "/").strip("/")
+    if not raw:
+        return "flow"
+    if raw.lower().endswith((".yaml", ".yml")):
+        raw = raw.rsplit(".", 1)[0]
+    parts = [p for p in raw.split("/") if p]
+    if not parts:
+        return "flow"
+    return "/".join(_safe_segment(p) for p in parts)
 
 
-def flows_dir(project_id: str) -> Path:
-    return project_subdir(ROOT_DIR, project_id, "flows")
+def flows_dir(project_id: str, root_dir: Path | None = None) -> Path:
+    return project_subdir(Path(root_dir) if root_dir is not None else ROOT_DIR, project_id, "flows")
 
 
 def runs_dir(project_id: str) -> Path:
     return project_subdir(ROOT_DIR, project_id, "runs")
 
 
-def _flow_path(fid: str, project_id: str) -> Path:
-    fd = flows_dir(project_id)
+def _flow_path(fid: str, project_id: str, root_dir: Path | None = None) -> Path:
+    fd = flows_dir(project_id, root_dir=root_dir).resolve()
     safe = _safe_id(fid)
     p = (fd / f"{safe}.yaml").resolve()
-    if p.parent != fd.resolve():
+    if fd not in p.parents:
         raise ValueError(f"非法流程 ID: {fid!r}")
     return p
+
+
+def create_flow_folder(folder_path: str, project_id: str = "hub") -> dict[str, Any]:
+    fd = flows_dir(project_id).resolve()
+    fd.mkdir(parents=True, exist_ok=True)
+    safe = _safe_id(folder_path)
+    target = (fd / safe).resolve()
+    if fd not in target.parents:
+        raise ValueError(f"非法文件夹路径: {folder_path!r}")
+    target.mkdir(parents=True, exist_ok=True)
+    return {"ok": True, "path": safe}
 
 
 DEFAULT_CATEGORY_ORDER: tuple[str, ...] = ()
@@ -199,8 +226,8 @@ def _load_project_category_order(project_id: str) -> list[str]:
     return _load_project_category_config(project_id)[0]
 
 
-def list_flows(q: str = "", project_id: str = "hub") -> list[dict[str, Any]]:
-    fd = flows_dir(project_id)
+def list_flows(q: str = "", project_id: str = "hub", root_dir: Path | None = None) -> list[dict[str, Any]]:
+    fd = flows_dir(project_id, root_dir=root_dir)
     if not fd.is_dir():
         return []
     ql = q.strip().lower()
@@ -208,12 +235,18 @@ def list_flows(q: str = "", project_id: str = "hub") -> list[dict[str, Any]]:
     cat_rank = {c: i for i, c in enumerate(cat_order)}
 
     out: list[dict[str, Any]] = []
-    for p in sorted(fd.glob("*.yaml")):
+    for p in sorted(fd.rglob("*.yaml")):
+        if not p.is_file():
+            continue
         try:
             d = yaml.safe_load(p.read_text(encoding="utf-8-sig")) or {}
         except Exception:
             continue
-        fid = str(d.get("id") or p.stem)
+        rel_no_ext = p.relative_to(fd).with_suffix("").as_posix()
+        fid = rel_no_ext
+        folder = p.relative_to(fd).parent.as_posix()
+        if folder == ".":
+            folder = ""
         name = str(d.get("name") or fid)
         desc = str(d.get("description") or "")
         tags = [str(t) for t in (d.get("tags") or []) if t]
@@ -229,6 +262,7 @@ def list_flows(q: str = "", project_id: str = "hub") -> list[dict[str, Any]]:
         is_destructive = any(str(t).lower() in ("destructive", "danger") for t in tags) or category == "破坏性隔离"
         out.append({
             "id": fid,
+            "folder": folder,
             "project_id": project_id,
             "name": name,
             "description": desc,
@@ -251,8 +285,8 @@ def list_flows(q: str = "", project_id: str = "hub") -> list[dict[str, Any]]:
     return out
 
 
-def load_flow(fid: str, project_id: str = "hub") -> dict[str, Any]:
-    p = _flow_path(fid, project_id)
+def load_flow(fid: str, project_id: str = "hub", root_dir: Path | None = None) -> dict[str, Any]:
+    p = _flow_path(fid, project_id, root_dir=root_dir)
     if not p.is_file():
         raise FileNotFoundError(f"项目 {project_id} 中找不到流程: {fid}")
     d = yaml.safe_load(p.read_text(encoding="utf-8-sig")) or {}
@@ -269,11 +303,11 @@ def load_flow(fid: str, project_id: str = "hub") -> dict[str, Any]:
     return d
 
 
-def _next_flow_order(project_id: str) -> int:
-    fd = flows_dir(project_id)
+def _next_flow_order(project_id: str, root_dir: Path | None = None) -> int:
+    fd = flows_dir(project_id, root_dir=root_dir)
     if not fd.is_dir():
         return 1
-    files = list(fd.glob("*.yaml"))
+    files = list(fd.rglob("*.yaml"))
     explicit_orders: list[int] = []
     for p in files:
         try:
@@ -286,11 +320,11 @@ def _next_flow_order(project_id: str) -> int:
     return max(explicit_orders, default=len(files)) + 1
 
 
-def save_flow(data: dict[str, Any], project_id: str = "hub") -> dict[str, Any]:
-    fd = flows_dir(project_id)
+def save_flow(data: dict[str, Any], project_id: str = "hub", root_dir: Path | None = None) -> dict[str, Any]:
+    fd = flows_dir(project_id, root_dir=root_dir)
     fd.mkdir(parents=True, exist_ok=True)
     fid = _safe_id(str(data.get("id") or data.get("name") or "flow"))
-    fpath = _flow_path(fid, project_id)
+    fpath = _flow_path(fid, project_id, root_dir=root_dir)
     existed = fpath.is_file()
     old_order: int | None = None
     if existed:
@@ -315,13 +349,14 @@ def save_flow(data: dict[str, Any], project_id: str = "hub") -> dict[str, Any]:
     if req_order is not None:
         payload["order"] = req_order
     elif not existed:
-        payload["order"] = _next_flow_order(project_id)
+        payload["order"] = _next_flow_order(project_id, root_dir=root_dir)
     elif old_order is not None:
         payload["order"] = old_order
     else:
         payload.pop("order", None)
 
     payload["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    fpath.parent.mkdir(parents=True, exist_ok=True)
     fpath.write_text(
         yaml.safe_dump(payload, allow_unicode=True, sort_keys=False),
         encoding="utf-8",
@@ -342,7 +377,7 @@ def delete_flow(fid: str, project_id: str = "hub") -> bool:
     p.unlink()
     if deleted_order is not None:
         fd = flows_dir(project_id)
-        for other in sorted(fd.glob("*.yaml")):
+        for other in sorted(fd.rglob("*.yaml")):
             try:
                 od = yaml.safe_load(other.read_text(encoding="utf-8-sig")) or {}
                 cur_ord = _parse_order(od.get("order"))
@@ -418,3 +453,14 @@ def delete_flow_report(run_id: str, project_id: str = "hub") -> bool:
         return False
     shutil.rmtree(d, ignore_errors=True)
     return True
+
+
+def list_flow_folders(project_id: str = "hub", root_dir: Path | None = None) -> list[str]:
+    fd = flows_dir(project_id, root_dir=root_dir)
+    if not fd.is_dir():
+        return []
+    out: list[str] = []
+    for p in sorted(fd.rglob("*")):
+        if p.is_dir() and not p.name.startswith("."):
+            out.append(p.relative_to(fd).as_posix())
+    return out

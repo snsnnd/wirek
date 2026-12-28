@@ -3,12 +3,13 @@
 TestHub Studio Web 后端（项目为中心，零旧版兼容映射）：
   - 项目管理：/api/projects/*（含 plugin 开关 enabled_plugins）
   - 环境管理：/api/projects/{pid}/environments/*（完整 CRUD + 密钥掩码保护）
-  - 接口库：  /api/projects/{pid}/interfaces/*（区分 HTTP OpenAPI 与 SCP 硬件配置集）
+  - 接口库：  /api/projects/{pid}/interfaces/*（基于 ImporterPlugin 统一管理）
   - 流程编排：/api/flow/*（按 project_id 隔离）
   - 执行与报告：/api/plans/validate、/api/jobs*、/api/runs*（按 project_id 隔离）
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 from pathlib import Path
@@ -25,30 +26,41 @@ from .core import (
     JobManager,
     LocalFileStorage,
     annotate_plugins_meta,
+    build_project_registry,
     default_root_dir,
     delete_env,
     delete_project,
     delete_project_interface,
+    delete_project_script,
     find_plan_template_vars,
     get_default_registry,
+    load_plugin_dirs,
+    reload_default_registry,
+    save_plugin_dirs,
     list_envs,
     list_project_interfaces,
+    list_project_scripts,
     list_projects,
     load_env,
     load_project,
     load_project_interface,
+    load_project_script,
+    normalize_enabled_plugins,
     plan_used_packs,
     project_subdir,
     save_env,
     save_project,
     save_project_interface,
+    save_project_script,
 )
 from .core.storage import _safe_child
-from .plugins.reporters import HtmlReportListener, ReproBundleListener
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
+DIST_DIR = WEB_DIR / "dist"
 
-app = FastAPI(title="TestHub Studio · 通用插件化自动化测试工作台")
+app = FastAPI(title="Studio · 通用插件化工作台")
+if (DIST_DIR / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=str(DIST_DIR / "assets")), name="assets")
 app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
 JOB_MANAGER = JobManager()
 
@@ -61,33 +73,33 @@ class RunPlanReq(BaseModel):
     strict_vars: bool = False
 
 
-class RunIfReq(BaseModel):
-    config_name: str
-    categories: list[str] | None = None
-    ip: str = ""
-    port: int = 18066
-    source_ip: str = ""
-
-
 class RunFlowReq(BaseModel):
     flow_id: str
     project_id: str = "hub"
     env: str = ""
-    ip: str = ""
-    port: int = 18066
-    source_ip: str = ""
+    resources_config: dict[str, dict[str, Any]] | None = None
+
+
+class SaveScriptReq(BaseModel):
+    content: str = ""
+    validate_syntax: bool = True
 
 
 def _root() -> Path:
     return default_root_dir()
 
 
+def _project_registry(project_id: str = ""):
+    base = get_default_registry()
+    pid = str(project_id or "").strip()
+    return build_project_registry(_root(), pid, base_registry=base) if pid else base
+
+
 def _make_listeners(project_id: str) -> list[Any]:
     st = LocalFileStorage(_root())
-    return [
-        ReproBundleListener(storage=st, project_id=project_id),
-        HtmlReportListener(storage=st, project_id=project_id),
-    ]
+    reg = get_default_registry()
+    enabled = _safe_project_enabled(project_id)
+    return reg.create_listeners_for_packs(enabled, storage=st, project_id=project_id)
 
 
 def _safe_project_enabled(project_id: str) -> list[str] | None:
@@ -97,8 +109,22 @@ def _safe_project_enabled(project_id: str) -> list[str] | None:
         return None
 
 
+get_default_registry().mount_routers(
+    app,
+    {
+        "registry": get_default_registry(),
+        "root_dir": _root,
+        "jobs": JOB_MANAGER,
+        "safe_project_enabled": _safe_project_enabled,
+    },
+)
+
+
 @app.get("/", response_class=HTMLResponse)
 def index():
+    dist_idx = DIST_DIR / "index.html"
+    if dist_idx.is_file():
+        return HTMLResponse(dist_idx.read_text(encoding="utf-8"))
     return HTMLResponse((WEB_DIR / "index.html").read_text(encoding="utf-8"))
 
 
@@ -112,7 +138,7 @@ def api_health():
 
 @app.get("/api/plugins")
 def api_list_plugins(project_id: str = ""):
-    desc = get_default_registry().describe_all()
+    desc = _project_registry(project_id).describe_all()
     enabled = _safe_project_enabled(project_id) if project_id else None
     return annotate_plugins_meta(desc, enabled_plugins=enabled)
 
@@ -158,7 +184,7 @@ def api_project_plugins(project_id: str):
         proj = load_project(_root(), project_id)
     except FileNotFoundError as e:
         raise HTTPException(404, str(e))
-    desc = get_default_registry().describe_all()
+    desc = _project_registry(project_id).describe_all()
     return annotate_plugins_meta(desc, enabled_plugins=proj["enabled_plugins"])
 
 
@@ -204,7 +230,7 @@ def api_project_env_delete(project_id: str, env_name: str):
         raise HTTPException(400, str(e))
 
 
-# ---- 3. 项目级接口库（区分 OpenAPI / SCP） ----
+# ---- 3. 项目级接口库（基于 ImporterPlugin 统一管理） ----
 @app.get("/api/projects/{project_id}/interfaces")
 def api_project_interfaces(project_id: str):
     try:
@@ -299,20 +325,67 @@ async def api_openapi_draft(
         raise HTTPException(400, str(e))
 
 
+
+# ---- 3b. 项目级自定义脚本管理（scripts/*.py） ----
+@app.get("/api/projects/{project_id}/scripts")
+def api_project_scripts_list(project_id: str):
+    try:
+        return list_project_scripts(_root(), project_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/projects/{project_id}/scripts/{name}")
+def api_project_script_get(project_id: str, name: str):
+    try:
+        return load_project_script(_root(), project_id, name)
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.put("/api/projects/{project_id}/scripts/{name}")
+def api_project_script_save(project_id: str, name: str, req: SaveScriptReq):
+    try:
+        return save_project_script(
+            _root(),
+            project_id,
+            name,
+            req.content,
+            validate_syntax=req.validate_syntax,
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/projects/{project_id}/scripts/{name}")
+def api_project_script_delete(project_id: str, name: str):
+    try:
+        ok = delete_project_script(_root(), project_id, name)
+        if not ok:
+            raise HTTPException(404, f"脚本不存在: {name}")
+        return {"ok": True}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
 # ---- 4. 计划校验 / 异步任务 / 实时进度 SSE / 取消 ----
 @app.post("/api/plans/validate")
 def api_validate_plan(req: RunPlanReq):
     pid = req.project_id or str(req.plan.get("project_id") or "hub")
+    proj_reg = _project_registry(pid)
     engine = GenericEngine(
-        get_default_registry(),
+        proj_reg,
         flow_loader=lambda fid: flow_store.load_flow(fid, project_id=pid),
     )
     chk = engine.validate_plan(req.plan, resources_config=req.resources_config)
     warnings = list(chk.get("warnings") or [])
 
     # 检查项目插件开关
-    used_packs = plan_used_packs(req.plan)
-    enabled = _safe_project_enabled(pid)
+    proj_packs = proj_reg.list_packs()
+    used_packs = plan_used_packs(req.plan, packs=proj_packs)
+    raw_enabled = _safe_project_enabled(pid)
+    enabled = normalize_enabled_plugins(raw_enabled, packs=proj_packs) if raw_enabled is not None else None
     disabled_used = [p for p in used_packs if enabled is not None and p not in enabled]
     if disabled_used:
         warnings.append(f"当前项目未启用插件包: {', '.join(disabled_used)}（可在插件中心开启）")
@@ -344,8 +417,9 @@ def api_run_plan(req: RunPlanReq):
     plan = dict(req.plan)
     plan["project_id"] = pid
     engine = GenericEngine(
-        get_default_registry(),
+        _project_registry(pid),
         flow_loader=lambda fid: flow_store.load_flow(fid, project_id=pid),
+        env_loader=lambda ename: load_env(_root(), pid, ename, reveal=True),
     )
     try:
         return engine.run(
@@ -367,7 +441,7 @@ def api_start_job(req: RunPlanReq):
     plan = dict(req.plan)
     plan["project_id"] = pid
     engine = GenericEngine(
-        get_default_registry(),
+        _project_registry(pid),
         flow_loader=lambda fid: flow_store.load_flow(fid, project_id=pid),
     )
     return JOB_MANAGER.start(
@@ -441,82 +515,7 @@ def api_job_events(
     )
 
 
-# ---- 5. 统一运行记录（按 project_id 隔离） ----
-@app.get("/api/projects/{project_id}/offline_report.zip")
-def api_project_offline_report_zip(project_id: str, env: str = ""):
-    from urllib.parse import quote
-    from .plugins.reporters.project_summary import build_project_offline_zip
-
-    proj = load_project(_root(), project_id)
-    if proj is None:
-        raise HTTPException(404, "项目不存在")
-    st = LocalFileStorage(_root())
-    flows = flow_store.list_flows(project_id=project_id)
-    runs = st.list_runs(project_id=project_id)
-    runs_dir = st._kind_dir("runs", project_id)
-    zbytes = build_project_offline_zip(proj, flows, runs, runs_dir, env_filter=env)
-    suffix = f"_{env.replace(' ', '').replace('·', '-')}" if env and env != "all" else ""
-    fname = f"{project_id}{suffix}_完整离线测试报告.zip"
-    encoded = quote(fname)
-    return Response(
-        content=zbytes,
-        media_type="application/zip",
-        headers={"Content-Disposition": f"attachment; filename=\"{project_id}_offline_report.zip\"; filename*=UTF-8''{encoded}"},
-    )
-
-
-@app.get("/api/projects/{project_id}/summary_cases.csv")
-def api_project_summary_cases_csv(project_id: str, request: Request):
-    from .plugins.reporters.project_summary import build_project_cases_csv
-
-    proj = load_project(_root(), project_id)
-    if proj is None:
-        raise HTTPException(404, "项目不存在")
-    st = LocalFileStorage(_root())
-    flows = flow_store.list_flows(project_id=project_id)
-    runs = st.list_runs(project_id=project_id)
-    runs_dir = st._kind_dir("runs", project_id)
-    base_url = str(request.base_url).rstrip("/")
-    csv_text = build_project_cases_csv(proj, flows, runs, runs_dir, base_url=base_url)
-    return Response(
-        content=csv_text.encode("utf-8"),
-        media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{project_id}_all_cases.csv"'},
-    )
-
-
-@app.get("/api/projects/{project_id}/summary_cases.json")
-def api_project_summary_cases(project_id: str):
-    from .plugins.reporters.project_summary import build_project_cases_payload
-
-    proj = load_project(_root(), project_id)
-    if proj is None:
-        raise HTTPException(404, "项目不存在")
-    st = LocalFileStorage(_root())
-    flows = flow_store.list_flows(project_id=project_id)
-    runs = st.list_runs(project_id=project_id)
-    runs_dir = st._kind_dir("runs", project_id)
-    return build_project_cases_payload(proj, flows, runs, runs_dir)
-
-
-@app.get("/api/projects/{project_id}/summary_report.html")
-def api_project_summary_report(project_id: str, download: int = 0, env: str = ""):
-    from .plugins.reporters.project_summary import build_project_summary_html
-
-    proj = load_project(_root(), project_id)
-    if proj is None:
-        raise HTTPException(404, "项目不存在")
-    st = LocalFileStorage(_root())
-    flows = flow_store.list_flows(project_id=project_id)
-    runs = st.list_runs(project_id=project_id)
-    runs_dir = st._kind_dir("runs", project_id)
-    doc = build_project_summary_html(proj, flows, runs, runs_dir, env_filter=env)
-    headers: dict[str, str] = {}
-    if download:
-        headers["Content-Disposition"] = f'attachment; filename="{project_id}_summary_report.html"'
-    return Response(content=doc, media_type="text/html; charset=utf-8", headers=headers)
-
-
+# ---- 5. 统一运行记录（按 project_id 隔离；汇总导出路由由 reporters 插件通过 mount_routers 挂载） ----
 @app.get("/api/runs")
 def api_list_runs(project_id: str = "hub"):
     st = LocalFileStorage(_root())
@@ -636,7 +635,7 @@ def api_run_file(run_id: str, filename: str, project_id: str = "hub"):
 # ---- 6. 流程 (Flow，按 project_id 隔离) ----
 @app.get("/api/flow/meta")
 def api_flow_meta(project_id: str = ""):
-    reg = get_default_registry()
+    reg = _project_registry(project_id)
     desc = reg.describe_all()
     enabled = _safe_project_enabled(project_id) if project_id else None
     meta = annotate_plugins_meta(desc, enabled_plugins=enabled)
@@ -704,12 +703,222 @@ def api_plugin_examples(action: str, project_id: str = "hub", limit: int = 3):
     return examples[: max(1, int(limit))]
 
 
+
+class CreateFolderReq(BaseModel):
+    path: str
+
+
+@app.get("/api/projects/{project_id}/tree")
+def api_project_tree(project_id: str):
+    """返回项目完整目录树（flows 嵌套目录、scripts、environments），供工作台资源管理器渲染。"""
+    try:
+        flows = flow_store.list_flows(project_id=project_id)
+        folders = flow_store.list_flow_folders(project_id=project_id)
+        scripts = list_project_scripts(_root(), project_id)
+        envs = list_envs(_root(), project_id)
+        raw_ifaces = list_project_interfaces(_root(), project_id)
+        interfaces_catalog = []
+        for meta in raw_ifaces:
+            entry = dict(meta)
+            try:
+                detail = load_project_interface(_root(), project_id, meta["name"], source=meta.get("source", "root"))
+                if detail.get("kind") == "openapi":
+                    entry["endpoints"] = detail.get("endpoints") or []
+                else:
+                    # 通用 items 转成可插入画布的接口列表
+                    eps = []
+                    for it in (detail.get("items") or []):
+                        if not isinstance(it, dict):
+                            continue
+                        eps.append({
+                            "method": str(it.get("method") or "GET").upper(),
+                            "path": str(it.get("path") or it.get("url") or it.get("name") or ""),
+                            "summary": str(it.get("summary") or it.get("name") or it.get("description") or ""),
+                            "tags": list(it.get("tags") or []),
+                            "headers": list(it.get("headers") or []) if isinstance(it.get("headers"), list) else [],
+                            "has_body": bool(it.get("body") or it.get("json") or it.get("has_body")),
+                            "body": it.get("json") if it.get("json") is not None else it.get("body"),
+                        })
+                    entry["endpoints"] = eps
+            except Exception:
+                entry["endpoints"] = []
+            interfaces_catalog.append(entry)
+        return {
+            "project_id": project_id,
+            "flows": flows,
+            "flow_folders": folders,
+            "scripts": scripts,
+            "environments": envs,
+            "interfaces": interfaces_catalog,
+        }
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class PluginDirsReq(BaseModel):
+    dirs: list[str] = []
+
+
+@app.get("/api/plugins/dirs")
+def api_get_plugin_dirs():
+    reg = get_default_registry(root_dir=_root())
+    return {
+        "dirs": load_plugin_dirs(_root()),
+        "load_errors": list(getattr(reg, "_load_errors", [])),
+    }
+
+
+@app.put("/api/plugins/dirs")
+def api_save_plugin_dirs(req: PluginDirsReq):
+    saved = save_plugin_dirs(req.dirs, _root())
+    reg = reload_default_registry(_root())
+    return {
+        "ok": True,
+        "dirs": saved,
+        "packs_count": len(reg.list_packs()),
+        "steps_count": len(reg._steps),
+        "load_errors": list(getattr(reg, "_load_errors", [])),
+    }
+
+
+@app.post("/api/plugins/reload")
+def api_reload_plugins():
+    reg = reload_default_registry(_root())
+    return {
+        "ok": True,
+        "dirs": load_plugin_dirs(_root()),
+        "packs_count": len(reg.list_packs()),
+        "steps_count": len(reg._steps),
+        "load_errors": list(getattr(reg, "_load_errors", [])),
+    }
+
+
+@app.post("/api/projects/{project_id}/folders")
+def api_project_create_folder(project_id: str, req: CreateFolderReq):
+    try:
+        return flow_store.create_flow_folder(req.path, project_id=project_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class RenameItemReq(BaseModel):
+    kind: str  # "flow" | "script" | "env"
+    old_id: str
+    new_id: str
+
+
+@app.post("/api/projects/{project_id}/rename")
+def api_project_rename_item(project_id: str, req: RenameItemReq):
+    """重命名项目内的流程、脚本或环境文件。"""
+    kind = req.kind.strip().lower()
+    try:
+        if kind == "flow":
+            old_p = flow_store._flow_path(req.old_id, project_id)
+            if not old_p.is_file():
+                raise HTTPException(404, f"流程不存在: {req.old_id}")
+            new_id = flow_store._safe_id(req.new_id)
+            new_p = flow_store._flow_path(new_id, project_id)
+            if new_p.exists() and new_p != old_p:
+                raise HTTPException(409, f"目标流程已存在: {new_id}")
+            new_p.parent.mkdir(parents=True, exist_ok=True)
+            data = flow_store.load_flow(req.old_id, project_id=project_id)
+            data["id"] = new_id
+            flow_store.save_flow(data, project_id=project_id)
+            if old_p != new_p and old_p.is_file():
+                old_p.unlink()
+            return {"ok": True, "kind": "flow", "old_id": req.old_id, "new_id": new_id}
+        if kind == "script":
+            old_name = req.old_id.strip().removesuffix(".py")
+            new_name = req.new_id.strip().removesuffix(".py")
+            detail = load_project_script(_root(), project_id, old_name)
+            save_project_script(_root(), project_id, new_name, detail["content"], validate_syntax=False)
+            if old_name != new_name:
+                delete_project_script(_root(), project_id, old_name)
+            return {"ok": True, "kind": "script", "old_id": old_name, "new_id": new_name}
+        if kind == "env":
+            old_name = req.old_id.strip().removesuffix(".yaml").removesuffix(".yml")
+            new_name = req.new_id.strip().removesuffix(".yaml").removesuffix(".yml")
+            detail = load_env(_root(), project_id, old_name, reveal_secrets=True)
+            save_env(
+                _root(),
+                project_id,
+                new_name,
+                {
+                    "description": detail.get("description", ""),
+                    "vars": detail.get("vars", {}),
+                    "resources": detail.get("resources", {}),
+                },
+            )
+            if old_name != new_name:
+                delete_env(_root(), project_id, old_name)
+            return {"ok": True, "kind": "env", "old_id": old_name, "new_id": new_name}
+        raise HTTPException(400, f"不支持的重命名类型: {kind}")
+    except HTTPException:
+        raise
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+def _project_fs_snapshot(root_dir: Path, project_id: str) -> dict[str, tuple[int, int]]:
+    """采集项目目录（flows/scripts/environments/project.yaml）的轻量文件指纹。"""
+    pdir = project_subdir(root_dir, project_id, "flows").parent
+    snap: dict[str, tuple[int, int]] = {}
+    if not pdir.is_dir():
+        return snap
+    meta = pdir / "project.yaml"
+    if meta.is_file():
+        st = meta.stat()
+        snap["project.yaml"] = (st.st_mtime_ns, st.st_size)
+    for sub, exts in (("flows", (".yaml", ".yml")), ("scripts", (".py",)), ("environments", (".yaml", ".yml", ".json"))):
+        sdir = pdir / sub
+        if not sdir.is_dir():
+            continue
+        for f in sdir.rglob("*"):
+            if f.is_file() and f.suffix.lower() in exts and not f.name.startswith("."):
+                try:
+                    st = f.stat()
+                    snap[f.relative_to(pdir).as_posix()] = (st.st_mtime_ns, st.st_size)
+                except OSError:
+                    continue
+    return snap
+
+
+@app.get("/api/projects/{project_id}/events")
+async def api_project_events(project_id: str):
+    """SSE 实时文件变更流：当外部 Agent/CLI/MCP 修改项目磁盘文件时，即时推送给 Web 工作台刷新。"""
+    async def event_stream():
+        prev = _project_fs_snapshot(_root(), project_id)
+        yield f"data: {json.dumps({'type': 'connected', 'project_id': project_id})}\n\n"
+        ticks = 0
+        while True:
+            await asyncio.sleep(0.8)
+            ticks += 1
+            cur = _project_fs_snapshot(_root(), project_id)
+            if cur != prev:
+                changed = sorted(
+                    {k for k in set(cur) | set(prev) if cur.get(k) != prev.get(k)}
+                )
+                prev = cur
+                payload = {"type": "fs_changed", "changed": changed}
+                yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+            elif ticks % 20 == 0:
+                yield ": ping\n\n"
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 @app.get("/api/flow/list")
 def api_flow_list(q: str = "", project_id: str = "hub"):
     return flow_store.list_flows(q=q, project_id=project_id)
 
 
-@app.get("/api/flow/items/{fid}")
+@app.get("/api/flow/items/{fid:path}")
 def api_flow_get(fid: str, project_id: str = "hub"):
     try:
         return flow_store.load_flow(fid, project_id=project_id)
@@ -723,7 +932,7 @@ def api_flow_save(data: dict[str, Any], project_id: str = ""):
     return flow_store.save_flow(data, project_id=pid)
 
 
-@app.delete("/api/flow/items/{fid}")
+@app.delete("/api/flow/items/{fid:path}")
 def api_flow_delete(fid: str, project_id: str = "hub"):
     flow_store.delete_flow(fid, project_id=project_id)
     return {"ok": True}
@@ -735,17 +944,12 @@ def api_flow_run(req: RunFlowReq):
         pid = req.project_id or "hub"
         plan = flow_store.load_flow(req.flow_id, project_id=pid)
         engine = GenericEngine(
-            get_default_registry(),
+            _project_registry(pid),
             flow_loader=lambda fid: flow_store.load_flow(fid, project_id=pid),
-        )
-        res_override = (
-            {"default": {"host": req.ip, "port": req.port, "source_ip": req.source_ip}}
-            if req.ip
-            else None
         )
         res = engine.run(
             plan,
-            resources_config=res_override,
+            resources_config=req.resources_config,
             listeners=_make_listeners(pid),
             env=req.env,
             root_dir=_root(),
@@ -758,29 +962,3 @@ def api_flow_run(req: RunFlowReq):
         raise HTTPException(404, str(e))
     except Exception as e:
         raise HTTPException(500, str(e))
-
-
-# ---- 7. 可选硬件插件抓图辅助（需安装 testhub-plugin-scp） ----
-@app.get("/api/device/image")
-def api_device_image(ip: str, port: int = 18066, source_ip: str = "", inspector: str = ""):
-    if not inspector:
-        raise HTTPException(400, "缺少 inspector 参数（图像检测器组件名）")
-    import tempfile
-    try:
-        from testhub_plugin_scp.protocol import SCPClient
-    except ModuleNotFoundError:
-        raise HTTPException(501, "未安装 SCP 插件包 (testhub-plugin-scp)")
-    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
-        tmp_path = Path(tf.name)
-    try:
-        with SCPClient(ip, port, timeout=5.0, source_ip=source_ip) as c:
-            res = c.capture_image(inspector, save_path=tmp_path)
-        if not res["ok"]:
-            raise HTTPException(502, res.get("error", "抓图失败"))
-        return Response(
-            content=tmp_path.read_bytes(),
-            media_type="image/png",
-            headers={"X-Image-Width": str(res["width"]), "X-Image-Height": str(res["height"])},
-        )
-    finally:
-        tmp_path.unlink(missing_ok=True)

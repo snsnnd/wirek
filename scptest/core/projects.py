@@ -5,7 +5,7 @@
   ├── project.yaml        # 名称、描述、default_env、enabled_plugins
   ├── environments/       # 项目专属环境配置（*.local.yaml gitignore）
   ├── flows/              # 项目专属流程
-  ├── interfaces/         # 项目专属接口库（OpenAPI / SCP XML 配置集）
+  ├── interfaces/         # 项目专属接口库（OpenAPI / 通用协议配置集）
   └── runs/               # 项目专属运行记录与复现包
 """
 from __future__ import annotations
@@ -64,7 +64,7 @@ def project_subdir(root_dir: Path, project_id: str, kind: str) -> Path:
 
 
 def _ensure_subdirs(pdir: Path) -> None:
-    for sub in ("environments", "flows", "interfaces", "runs"):
+    for sub in ("environments", "flows", "interfaces", "runs", "scripts"):
         (pdir / sub).mkdir(parents=True, exist_ok=True)
 
 
@@ -87,16 +87,51 @@ def normalize_enabled_plugins(plugins: list[str] | None, packs: list[dict[str, A
     return ordered
 
 
-def _count_files(path: Path, exts: tuple[str, ...]) -> int:
+def _count_files(path: Path, exts: tuple[str, ...], recursive: bool = False) -> int:
     if not path.is_dir():
         return 0
-    return sum(1 for p in path.iterdir() if p.is_file() and p.suffix.lower() in exts)
+    it = path.rglob("*") if recursive else path.iterdir()
+    return sum(1 for p in it if p.is_file() and p.suffix.lower() in exts)
 
 
 def _count_runs(path: Path) -> int:
     if not path.is_dir():
         return 0
     return sum(1 for p in path.iterdir() if p.is_dir() and (p / "manifest.json").is_file())
+
+
+def _count_scripts(path: Path) -> int:
+    if not path.is_dir():
+        return 0
+    return sum(1 for p in path.iterdir() if p.is_file() and p.suffix.lower() == ".py" and not p.name.startswith("_"))
+
+
+def build_project_registry(
+    root_dir: Path,
+    project_id: str,
+    base_registry: Any | None = None,
+) -> Any:
+    """构建项目隔离的 PluginRegistry：若项目存在 scripts/*.py 则 fork 基础注册表并自动加载 @action。"""
+    from .registry import get_default_registry
+
+    base = base_registry if base_registry is not None else get_default_registry()
+    pid = str(project_id or "").strip()
+    if not pid:
+        return base
+    try:
+        sdir = project_subdir(root_dir, pid, "scripts")
+    except ValueError:
+        return base
+    if _count_scripts(sdir) == 0:
+        return base
+    reg = base.fork()
+    try:
+        from ..plugins.logic.decorator import load_project_scripts
+    except Exception as exc:
+        reg.record_load_error("project_scripts", f"{type(exc).__name__}: {exc}")
+        return reg
+    load_project_scripts(sdir, reg)
+    return reg
 
 
 def list_projects(root_dir: Path) -> list[dict[str, Any]]:
@@ -124,10 +159,11 @@ def list_projects(root_dir: Path) -> list[dict[str, Any]]:
             "description": str(data.get("description") or ""),
             "default_env": str(data.get("default_env") or ""),
             "enabled_plugins": normalize_enabled_plugins(data.get("enabled_plugins")),
-            "flow_count": _count_files(d / "flows", (".yaml", ".yml")),
+            "flow_count": _count_files(d / "flows", (".yaml", ".yml"), recursive=True),
             "env_count": _count_files(d / "environments", (".yaml", ".yml", ".json")),
             "interface_count": if_count,
             "run_count": _count_runs(d / "runs"),
+            "script_count": _count_scripts(d / "scripts"),
             "updated_at": str(data.get("updated_at") or ""),
         })
     return items
@@ -398,15 +434,15 @@ def annotate_plugins_meta(desc: dict[str, Any], enabled_plugins: list[str] | Non
     }
 
 
-def plan_used_packs(plan: dict[str, Any]) -> list[str]:
+def plan_used_packs(plan: dict[str, Any], packs: list[dict[str, Any]] | None = None) -> list[str]:
     used: set[str] = set()
     for section in ("nodes", "steps", "setup", "teardown"):
         for item in (plan.get(section) or []):
             if isinstance(item, dict) and item.get("action"):
-                used.add(pack_for_action(str(item["action"])))
+                used.add(pack_for_action(str(item["action"]), packs))
     for rcfg in (plan.get("resources") or {}).values():
         if isinstance(rcfg, dict) and rcfg.get("type"):
-            used.add(pack_for_resource(str(rcfg["type"])))
+            used.add(pack_for_resource(str(rcfg["type"]), packs))
     return sorted(used)
 
 
@@ -464,7 +500,7 @@ def find_plan_template_vars(plan: dict[str, Any]) -> list[str]:
     return sorted(referenced - defined - builtin)
 
 
-# ---- 项目级接口库（区分 HTTP OpenAPI 与 SCP 硬件配置集） ----
+# ---- 项目级接口库（领域无关：优先尊重显式 kind，无硬编码私有协议回退） ----
 def _detect_items_kind(obj: dict[str, Any], source: str = "root") -> str:
     explicit = str(obj.get("kind") or "").strip().lower()
     if explicit:
@@ -472,8 +508,8 @@ def _detect_items_kind(obj: dict[str, Any], source: str = "root") -> str:
     src = str(obj.get("source") or "").strip().lower()
     if src.startswith("probe:"):
         return "probe"
-    if source == "configs" or src.startswith("online:") or "model" in obj:
-        return "scp"
+    if source == "configs":
+        return "config_set"
     return "items"
 
 
@@ -521,11 +557,11 @@ def list_project_interfaces(root_dir: Path, project_id: str) -> list[dict[str, A
             try:
                 obj = yaml.safe_load(p.read_text(encoding="utf-8-sig")) or {}
                 items = obj.get("items") or []
-                kind = _detect_items_kind(obj, source="configs") if isinstance(obj, dict) else "scp"
+                kind = _detect_items_kind(obj, source="configs") if isinstance(obj, dict) else "config_set"
                 protocol = str((obj or {}).get("protocol") or "") if isinstance(obj, dict) else ""
                 env_tag = str((obj or {}).get("env") or "").strip() if isinstance(obj, dict) else ""
             except Exception:
-                obj, items, kind, protocol, env_tag = {}, [], "scp", "", ""
+                obj, items, kind, protocol, env_tag = {}, [], "config_set", "", ""
             out.append({
                 "name": p.stem,
                 "filename": f"configs/{p.name}",
@@ -649,6 +685,143 @@ def save_project_interface(
 def delete_project_interface(root_dir: Path, project_id: str, name: str, source: str = "root") -> bool:
     p = _find_interface_file(root_dir, project_id, name, source=source)
     if p is None:
+        return False
+    p.unlink()
+    return True
+
+
+def _normalize_script_name(name: str) -> str:
+    raw = str(name or "").strip()
+    if raw.lower().endswith(".py"):
+        raw = raw[:-3]
+    if not raw or raw in (".", "..") or "/" in raw or "\\" in raw or "\x00" in raw:
+        raise ValueError(f"非法脚本名: {name!r}")
+    if not re.fullmatch(r"[0-9A-Za-z_][0-9A-Za-z0-9_\-]*", raw):
+        raise ValueError(f"脚本名仅支持字母、数字、下划线与横线，且不能以横线开头: {name!r}")
+    return raw
+
+
+def _inspect_script_ast(source: str, filename: str) -> tuple[list[str], str]:
+    """静态解析脚本 AST：提取 @action(...) 声明的动作名并检测语法错误（不执行用户代码）。"""
+    import ast
+
+    try:
+        tree = ast.parse(source, filename=filename)
+    except SyntaxError as exc:
+        line_no = f"第 {exc.lineno} 行" if exc.lineno else ""
+        msg = exc.msg or str(exc)
+        return [], f"SyntaxError ({line_no}): {msg}" if line_no else f"SyntaxError: {msg}"
+
+    actions: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for dec in node.decorator_list:
+            if not isinstance(dec, ast.Call):
+                continue
+            func = dec.func
+            is_action = (isinstance(func, ast.Name) and func.id == "action") or (
+                isinstance(func, ast.Attribute) and func.attr == "action"
+            )
+            if not is_action:
+                continue
+            act_name: str | None = None
+            if dec.args and isinstance(dec.args[0], ast.Constant) and isinstance(dec.args[0].value, str):
+                act_name = dec.args[0].value.strip()
+            else:
+                for kw in dec.keywords:
+                    if kw.arg == "name" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                        act_name = kw.value.value.strip()
+                        break
+            if act_name and act_name not in actions:
+                actions.append(act_name)
+    return actions, ""
+
+
+def list_project_scripts(root_dir: Path, project_id: str) -> list[dict[str, Any]]:
+    sdir = project_subdir(root_dir, project_id, "scripts")
+    if not sdir.is_dir():
+        return []
+    items: list[dict[str, Any]] = []
+    for p in sorted(sdir.glob("*.py")):
+        if not p.is_file():
+            continue
+        try:
+            content = p.read_text(encoding="utf-8-sig")
+        except Exception:
+            content = ""
+        actions, syntax_err = _inspect_script_ast(content, p.name)
+        st = p.stat()
+        items.append({
+            "name": p.stem,
+            "filename": p.name,
+            "autoload": not p.name.startswith("_"),
+            "actions": actions,
+            "syntax_error": syntax_err,
+            "size": st.st_size,
+            "updated_at": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+        })
+    return items
+
+
+def load_project_script(root_dir: Path, project_id: str, name: str) -> dict[str, Any]:
+    stem = _normalize_script_name(name)
+    sdir = project_subdir(root_dir, project_id, "scripts")
+    p = _safe_child(sdir, f"{stem}.py")
+    if not p.is_file():
+        raise FileNotFoundError(f"项目 {project_id} 中未找到脚本: {stem}.py")
+    content = p.read_text(encoding="utf-8-sig")
+    actions, syntax_err = _inspect_script_ast(content, p.name)
+    st = p.stat()
+    return {
+        "name": stem,
+        "filename": p.name,
+        "autoload": not p.name.startswith("_"),
+        "content": content,
+        "actions": actions,
+        "syntax_error": syntax_err,
+        "size": st.st_size,
+        "updated_at": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
+def save_project_script(
+    root_dir: Path,
+    project_id: str,
+    name: str,
+    content: str,
+    *,
+    validate_syntax: bool = True,
+) -> dict[str, Any]:
+    stem = _normalize_script_name(name)
+    text = str(content if content is not None else "")
+    filename = f"{stem}.py"
+    actions, syntax_err = _inspect_script_ast(text, filename)
+    if validate_syntax and syntax_err:
+        raise ValueError(f"Python 语法校验未通过: {syntax_err}")
+
+    sdir = project_subdir(root_dir, project_id, "scripts")
+    sdir.mkdir(parents=True, exist_ok=True)
+    p = _safe_child(sdir, filename)
+    p.write_text(text, encoding="utf-8")
+
+    out = load_project_script(root_dir, project_id, stem)
+    # 若为自动加载脚本且无语法错误，尝试加载以返回最新推导出的动作 Schema 与运行时加载错误
+    if out["autoload"] and not out["syntax_error"]:
+        reg = build_project_registry(root_dir, project_id)
+        out["load_errors"] = [e for e in reg.list_load_errors() if e.get("source") == f"project_script:{filename}"]
+        out["actions_meta"] = [reg.get_step(a).describe() for a in actions if reg.has_step(a)]
+    else:
+        out["load_errors"] = []
+        out["actions_meta"] = []
+    return out
+
+
+def delete_project_script(root_dir: Path, project_id: str, name: str) -> bool:
+    stem = _normalize_script_name(name)
+    sdir = project_subdir(root_dir, project_id, "scripts")
+    p = _safe_child(sdir, f"{stem}.py")
+    if not p.is_file():
         return False
     p.unlink()
     return True

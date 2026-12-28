@@ -17,7 +17,7 @@ from .charts import extract_charts, render_charts_section
 
 import yaml
 
-from ...core.assertions import default_root_dir
+from ...core.utils import default_root_dir
 from ...core.contracts import Metric, ResultListener
 from ...core.registry import PluginRegistry
 from ...core.storage import LocalFileStorage, StorageBackend
@@ -340,11 +340,15 @@ PACK_META = {
     "id": "reporters",
     "name": "报告与复现包",
     "description": "离线 HTML 报告、JSONL 步骤记录与 1:1 复现包归档（基础能力）",
-    "locked": True,
+    "locked": False,
     "order": 2,
 }
 
 
 def register(registry: PluginRegistry) -> None:
-    registry.register_listener_factory("repro_bundle", ReproBundleListener)
-    registry.register_listener_factory("html_report", HtmlReportListener)
+    from .extensions import build_reporters_router, register_reporters_cli
+
+    registry.register_listener_factory("repro_bundle", ReproBundleListener, auto_attach=True, order=10)
+    registry.register_listener_factory("html_report", HtmlReportListener, auto_attach=True, order=20)
+    registry.register_cli_hook("reporters_cli", register_reporters_cli)
+    registry.register_router_hook("reporters_api", build_reporters_router)

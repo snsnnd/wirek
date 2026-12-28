@@ -1,0 +1,832 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Database,
+  FileCode2,
+  Files,
+  GitBranch,
+  History,
+  Puzzle,
+  Settings,
+  Settings2,
+  X,
+} from "lucide-react";
+import {
+  api,
+  FlowListItem,
+  LiveRunOutput,
+  PluginPack,
+  ProjectSummary,
+  ProjectTree,
+  StepMeta,
+} from "./api";
+import { EnvEditorPane } from "./components/EnvEditorPane";
+import { ExplorerSidebar } from "./components/ExplorerSidebar";
+import { FlowCanvasPane } from "./components/FlowCanvasPane";
+import { InterfacesView } from "./components/InterfacesView";
+import { OutputPanel } from "./components/OutputPanel";
+import { ResizeHandle } from "./components/ResizeHandle";
+import { PluginsView } from "./components/PluginsView";
+import { RunsView } from "./components/RunsView";
+import { ScriptEditorPane } from "./components/ScriptEditorPane";
+import { SettingsView } from "./components/SettingsView";
+import { loadShortcuts, matchesShortcut, saveShortcuts, ShortcutConfig } from "./shortcuts";
+
+type Activity = "explorer" | "plugins" | "interfaces" | "runs" | "settings";
+
+interface EditorTab {
+  key: string; // "flow:<id>" | "script:<name>"
+  kind: "flow" | "script" | "env";
+  id: string;
+  label: string;
+}
+
+interface CreateModalState {
+  kind: "flow" | "script" | "folder" | "env";
+  prefix?: string;
+}
+
+export function App() {
+  const [activity, setActivity] = useState<Activity>("explorer");
+  const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [projectId, setProjectId] = useState<string>("");
+  const [tree, setTree] = useState<ProjectTree | null>(null);
+  const [atoms, setAtoms] = useState<StepMeta[]>([]);
+  const [packs, setPacks] = useState<PluginPack[]>([]);
+  const [portLabels, setPortLabels] = useState<Record<string, string>>({});
+
+  // Multi-tab editor state
+  const [tabs, setTabs] = useState<EditorTab[]>([]);
+  const [activeTabKey, setActiveTabKey] = useState<string>("");
+  const [dirtyTabs, setDirtyTabs] = useState<Record<string, boolean>>({});
+  const setTabDirty = useCallback((key: string, isDirty: boolean) => {
+    setDirtyTabs((prev) => (prev[key] === isDirty ? prev : { ...prev, [key]: isDirty }));
+  }, []);
+  const [pendingInsertSubflow, setPendingInsertSubflow] = useState<{
+    flow: FlowListItem;
+    seq: number;
+  } | null>(null);
+
+  // Live bottom Output panel (core mechanism, independent of reporters plugin)
+  const [liveOutput, setLiveOutput] = useState<LiveRunOutput | null>(null);
+  const [outputOpen, setOutputOpen] = useState<boolean>(false);
+  const [explorerOpen, setExplorerOpen] = useState<boolean>(true);
+  const [shortcuts, setShortcuts] = useState<ShortcutConfig>(() => loadShortcuts());
+
+  const handleUpdateShortcuts = useCallback((next: ShortcutConfig) => {
+    setShortcuts(next);
+    saveShortcuts(next);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      const isEditable =
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        Boolean((e.target as HTMLElement | null)?.closest?.(".cm-editor"));
+      if (isEditable) return;
+      if (matchesShortcut(e, shortcuts.toggleExplorer)) {
+        e.preventDefault();
+        setActivity("explorer");
+        setExplorerOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [shortcuts.toggleExplorer]);
+  const [explorerWidth, setExplorerWidth] = useState<number>(248);
+  const [outputHeight, setOutputHeight] = useState<number>(212);
+  const [activeEnv, setActiveEnv] = useState<string>("");
+  const [fsTick, setFsTick] = useState<{ tick: number; changed: string[] }>({ tick: 0, changed: [] });
+  const [renameModal, setRenameModal] = useState<{ kind: "flow" | "script" | "env"; oldId: string } | null>(null);
+  const [renameInput, setRenameInput] = useState("");
+  const [renameError, setRenameError] = useState("");
+
+  // Create modal
+  const [createModal, setCreateModal] = useState<CreateModalState | null>(null);
+  const [createInput, setCreateInput] = useState("");
+  const [createError, setCreateError] = useState("");
+
+  // Whether optional "reporters" plugin is enabled for the active project
+  const reportersEnabled = useMemo(() => {
+    const rep = packs.find((p) => p.id === "reporters");
+    return Boolean(rep?.enabled);
+  }, [packs]);
+
+  // If reporters gets disabled while viewing Runs, jump back to Explorer
+  useEffect(() => {
+    if (activity === "runs" && !reportersEnabled) {
+      setActivity("explorer");
+    }
+  }, [activity, reportersEnabled]);
+
+  // Map action name -> defining script name (for Go-to-Definition on @action nodes)
+  const scriptActionMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const sc of tree?.scripts || []) {
+      for (const act of sc.actions || []) {
+        map[act] = sc.name;
+      }
+    }
+    return map;
+  }, [tree]);
+
+  const loadWorkspace = useCallback(async (pid: string, openDefaultTab = false) => {
+    if (!pid) return;
+    const [treeData, metaData] = await Promise.all([
+      api.getProjectTree(pid),
+      api.getFlowMeta(pid),
+    ]);
+    setTree(treeData);
+    setAtoms(metaData.atoms || []);
+    setPacks(metaData.packs || []);
+    setPortLabels(metaData.port_labels || {});
+
+    if (openDefaultTab) {
+      setActiveEnv(treeData.environments?.[0]?.name || "");
+      const initialTabs: EditorTab[] = [];
+      if (treeData.flows.length > 0) {
+        const first = treeData.flows[0];
+        const base = first.id.includes("/") ? first.id.slice(first.id.lastIndexOf("/") + 1) : first.id;
+        initialTabs.push({
+          key: `flow:${first.id}`,
+          kind: "flow",
+          id: first.id,
+          label: `${base}.yaml`,
+        });
+      }
+      if (treeData.scripts.length > 0) {
+        const sc = treeData.scripts[0];
+        initialTabs.push({
+          key: `script:${sc.name}`,
+          kind: "script",
+          id: sc.name,
+          label: sc.filename,
+        });
+      }
+      setTabs(initialTabs);
+      setActiveTabKey(initialTabs[0]?.key || "");
+    }
+  }, []);
+
+  // Initial projects fetch
+  useEffect(() => {
+    api.listProjects().then((list) => {
+      setProjects(list);
+      if (list.length > 0) {
+        const firstId = list[0].id;
+        setProjectId(firstId);
+        loadWorkspace(firstId, true);
+      }
+    });
+  }, [loadWorkspace]);
+
+  // Live SSE sync: auto-refresh tree & open tabs when external Agent/CLI/MCP edits project files
+  useEffect(() => {
+    if (!projectId || typeof EventSource === "undefined") return;
+    let closed = false;
+    const es = new EventSource(`/api/projects/${encodeURIComponent(projectId)}/events`);
+    es.onmessage = (ev) => {
+      if (closed) return;
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg?.type === "fs_changed") {
+          loadWorkspace(projectId, false);
+          setFsTick((prev) => ({ tick: prev.tick + 1, changed: msg.changed || [] }));
+        }
+      } catch {
+        // ignore
+      }
+    };
+    return () => {
+      closed = true;
+      es.close();
+    };
+  }, [projectId, loadWorkspace]);
+
+  const handleSelectProject = (pid: string) => {
+    setProjectId(pid);
+    setTabs([]);
+    setActiveTabKey("");
+    setDirtyTabs({});
+    setLiveOutput(null);
+    loadWorkspace(pid, true);
+  };
+
+  const openFlowTab = useCallback((flowId: string) => {
+    const key = `flow:${flowId}`;
+    const base = flowId.includes("/") ? flowId.slice(flowId.lastIndexOf("/") + 1) : flowId;
+    setTabs((prev) =>
+      prev.some((t) => t.key === key)
+        ? prev
+        : [...prev, { key, kind: "flow", id: flowId, label: `${base}.yaml` }]
+    );
+    setActiveTabKey(key);
+    setActivity("explorer");
+  }, []);
+
+  const openScriptTab = useCallback((scriptName: string) => {
+    const key = `script:${scriptName}`;
+    setTabs((prev) =>
+      prev.some((t) => t.key === key)
+        ? prev
+        : [...prev, { key, kind: "script", id: scriptName, label: `${scriptName}.py` }]
+    );
+    setActiveTabKey(key);
+    setActivity("explorer");
+  }, []);
+
+  const openEnvTab = useCallback((envName: string) => {
+    const key = `env:${envName}`;
+    setTabs((prev) =>
+      prev.some((t) => t.key === key)
+        ? prev
+        : [...prev, { key, kind: "env", id: envName, label: `${envName}.yaml` }]
+    );
+    setActiveTabKey(key);
+    setActivity("explorer");
+  }, []);
+
+  const closeTab = (key: string, force = false) => {
+    if (!force && dirtyTabs[key]) {
+      if (!window.confirm("当前文件有未保存的修改，确定要关闭吗？")) return;
+    }
+    setDirtyTabs((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    setTabs((prev) => {
+      const idx = prev.findIndex((t) => t.key === key);
+      const next = prev.filter((t) => t.key !== key);
+      if (activeTabKey === key) {
+        const fallback = next[Math.min(idx, next.length - 1)]?.key || "";
+        setActiveTabKey(fallback);
+      }
+      return next;
+    });
+  };
+
+  const activeTab = useMemo(
+    () => tabs.find((t) => t.key === activeTabKey) || null,
+    [tabs, activeTabKey]
+  );
+
+  const handleTogglePack = async (packId: string, enabled: boolean) => {
+    const cur = projects.find((p) => p.id === projectId);
+    if (!cur) return;
+    const set = new Set(cur.enabled_plugins || []);
+    if (enabled) set.add(packId);
+    else set.delete(packId);
+    const updated = await api.saveProject({
+      ...cur,
+      id: projectId,
+      enabled_plugins: Array.from(set),
+    });
+    setProjects((prev) => prev.map((p) => (p.id === projectId ? updated : p)));
+    await loadWorkspace(projectId, false);
+  };
+
+  const handleDeleteItem = async (kind: "flow" | "script" | "env", id: string) => {
+    if (!projectId) return;
+    try {
+      if (kind === "flow") await api.deleteFlow(projectId, id);
+      else if (kind === "script") await api.deleteScript(projectId, id);
+      else if (kind === "env") {
+        await api.deleteEnv(projectId, id);
+        if (activeEnv === id) setActiveEnv("");
+      }
+      closeTab(`${kind}:${id}`, true);
+      await loadWorkspace(projectId, false);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleRenameSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!renameModal || !projectId) return;
+    const nextId = renameInput.trim();
+    if (!nextId) {
+      setRenameError("新名称不能为空");
+      return;
+    }
+    setRenameError("");
+    try {
+      const res = await api.renameItem(projectId, renameModal.kind, renameModal.oldId, nextId);
+      const oldKey = `${renameModal.kind}:${renameModal.oldId}`;
+      const newKey = `${renameModal.kind}:${res.new_id}`;
+      const base = res.new_id.includes("/") ? res.new_id.slice(res.new_id.lastIndexOf("/") + 1) : res.new_id;
+      const ext = renameModal.kind === "script" ? ".py" : ".yaml";
+      setTabs((prev) =>
+        prev.map((t) => (t.key === oldKey ? { ...t, key: newKey, id: res.new_id, label: `${base}${ext}` } : t))
+      );
+      setDirtyTabs((prev) => {
+        if (!(oldKey in prev)) return prev;
+        const next = { ...prev, [newKey]: prev[oldKey] };
+        delete next[oldKey];
+        return next;
+      });
+      if (activeTabKey === oldKey) setActiveTabKey(newKey);
+      if (renameModal.kind === "env" && activeEnv === renameModal.oldId) setActiveEnv(res.new_id);
+      await loadWorkspace(projectId, false);
+      setRenameModal(null);
+    } catch (err: any) {
+      setRenameError(err.message || "重命名失败");
+    }
+  };
+
+  const handleCreateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!createModal || !projectId) return;
+    const val = createInput.trim();
+    if (!val) {
+      setCreateError("名称不能为空");
+      return;
+    }
+    setCreateError("");
+    try {
+      if (createModal.kind === "folder") {
+        const fp = createModal.prefix ? `${createModal.prefix}/${val}` : val;
+        await api.createFlowFolder(projectId, fp);
+        await loadWorkspace(projectId, false);
+      } else if (createModal.kind === "flow") {
+        const fid = createModal.prefix ? `${createModal.prefix}/${val}` : val;
+        await api.saveFlow(projectId, {
+          id: fid,
+          name: val.split("/").pop() || val,
+          nodes: [],
+          edges: [],
+        });
+        await loadWorkspace(projectId, false);
+        openFlowTab(fid);
+      } else if (createModal.kind === "script") {
+        const clean = val.replace(/\.py$/i, "");
+        const template = `from scptest.plugins.logic import action\n\n@action("custom.${clean}", label="${clean}")\ndef run(ctx, value: str = "hello"):\n    return {"echo": value}\n`;
+        await api.saveScript(projectId, clean, template, true);
+        await loadWorkspace(projectId, false);
+        openScriptTab(clean);
+      } else if (createModal.kind === "env") {
+        const clean = val.replace(/\.(yaml|yml)$/i, "");
+        await api.saveEnv(projectId, clean, { description: "", vars: {}, resources: {} });
+        await loadWorkspace(projectId, false);
+        openEnvTab(clean);
+      }
+      setCreateModal(null);
+      setCreateInput("");
+    } catch (err: any) {
+      setCreateError(err.message || "创建失败");
+    }
+  };
+
+  return (
+    <div className="h-screen w-screen flex bg-white text-zinc-900 overflow-hidden">
+      {/* Far-Left Activity Bar (clean light zinc rail, zero logo clutter) */}
+      <nav className="w-11 shrink-0 bg-zinc-100/90 border-r border-zinc-200/90 text-zinc-400 flex flex-col items-center py-2 justify-between select-none">
+        <div className="flex flex-col items-center gap-1 w-full">
+          <button
+            type="button"
+            title="资源管理器"
+            onClick={() => {
+              if (activity === "explorer") {
+                setExplorerOpen((v) => !v);
+              } else {
+                setActivity("explorer");
+                setExplorerOpen(true);
+              }
+            }}
+            className={`relative w-full h-10 flex items-center justify-center transition-colors ${
+              activity === "explorer"
+                ? "text-zinc-900"
+                : "text-zinc-400 hover:text-zinc-700"
+            }`}
+          >
+            {activity === "explorer" && (
+              <span className="absolute left-0 top-2 bottom-2 w-0.5 bg-zinc-900 rounded-r" />
+            )}
+            <Files className="w-[18px] h-[18px]" />
+          </button>
+
+          <button
+            type="button"
+            title="插件与积木"
+            onClick={() => setActivity("plugins")}
+            className={`relative w-full h-10 flex items-center justify-center transition-colors ${
+              activity === "plugins"
+                ? "text-zinc-900"
+                : "text-zinc-400 hover:text-zinc-700"
+            }`}
+          >
+            {activity === "plugins" && (
+              <span className="absolute left-0 top-2 bottom-2 w-0.5 bg-zinc-900 rounded-r" />
+            )}
+            <Puzzle className="w-[18px] h-[18px]" />
+          </button>
+
+          <button
+            type="button"
+            title="接口库"
+            onClick={() => setActivity("interfaces")}
+            className={`relative w-full h-10 flex items-center justify-center transition-colors ${
+              activity === "interfaces"
+                ? "text-zinc-900"
+                : "text-zinc-400 hover:text-zinc-700"
+            }`}
+          >
+            {activity === "interfaces" && (
+              <span className="absolute left-0 top-2 bottom-2 w-0.5 bg-zinc-900 rounded-r" />
+            )}
+            <Database className="w-[18px] h-[18px]" />
+          </button>
+
+          {/* Dynamic Plugin-Gated Activity: Runs view appears ONLY when reporters plugin is enabled */}
+          {reportersEnabled && (
+            <button
+              type="button"
+              title="运行记录 (reporters 插件)"
+              onClick={() => setActivity("runs")}
+              className={`relative w-full h-10 flex items-center justify-center transition-colors ${
+                activity === "runs"
+                  ? "text-zinc-900"
+                  : "text-zinc-400 hover:text-zinc-700"
+              }`}
+            >
+              {activity === "runs" && (
+                <span className="absolute left-0 top-2 bottom-2 w-0.5 bg-zinc-900 rounded-r" />
+              )}
+              <History className="w-[18px] h-[18px]" />
+            </button>
+          )}
+        </div>
+
+        {/* Bottom Settings Button */}
+        <button
+          type="button"
+          title="设置"
+          onClick={() => setActivity("settings")}
+          className={`relative w-full h-10 flex items-center justify-center transition-colors ${
+            activity === "settings"
+              ? "text-zinc-900"
+              : "text-zinc-400 hover:text-zinc-700"
+          }`}
+        >
+          {activity === "settings" && (
+            <span className="absolute left-0 top-2 bottom-2 w-0.5 bg-zinc-900 rounded-r" />
+          )}
+          <Settings className="w-[18px] h-[18px]" />
+        </button>
+      </nav>
+
+      {/* Main Content Area */}
+      {activity === "explorer" && (
+        <div className="flex-1 min-w-0 flex overflow-hidden">
+          {explorerOpen && (
+            <>
+          <ExplorerSidebar
+            width={explorerWidth}
+            projects={projects}
+            projectId={projectId}
+            onSelectProject={handleSelectProject}
+            tree={tree}
+            activeTabKey={activeTabKey}
+            activeFlowId={activeTab?.kind === "flow" ? activeTab.id : null}
+            onOpenFlow={openFlowTab}
+            onOpenScript={openScriptTab}
+            onOpenEnv={openEnvTab}
+            activeRunEnv={activeEnv}
+            onInsertSubflow={(flow) =>
+              setPendingInsertSubflow({ flow, seq: Date.now() })
+            }
+            onCreateFlow={(folder) => {
+              setCreateModal({ kind: "flow", prefix: folder || "" });
+              setCreateInput("");
+              setCreateError("");
+            }}
+            onCreateScript={() => {
+              setCreateModal({ kind: "script" });
+              setCreateInput("");
+              setCreateError("");
+            }}
+            onCreateFolder={(prefix) => {
+              setCreateModal({ kind: "folder", prefix: prefix || "" });
+              setCreateInput("");
+              setCreateError("");
+            }}
+            onCreateEnv={() => {
+              setCreateModal({ kind: "env" });
+              setCreateInput("");
+              setCreateError("");
+            }}
+            onRenameItem={(kind, oldId) => {
+              setRenameModal({ kind, oldId });
+              setRenameInput(oldId);
+              setRenameError("");
+            }}
+            onDeleteItem={handleDeleteItem}
+            onRefresh={() => loadWorkspace(projectId, false)}
+          />
+          <ResizeHandle
+            direction="horizontal"
+            value={explorerWidth}
+            min={180}
+            max={440}
+            onChange={setExplorerWidth}
+          />
+            </>
+          )}
+
+          {/* Center Multi-Tab Workbench + Bottom Output Panel */}
+          <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+            {/* VS Code Editor Tabs */}
+            <div className="h-9 bg-zinc-100 border-b border-zinc-200 flex items-center overflow-x-auto shrink-0 select-none">
+              {tabs.map((tab) => {
+                const active = tab.key === activeTabKey;
+                const isDirty = Boolean(dirtyTabs[tab.key]);
+                return (
+                  <div
+                    key={tab.key}
+                    onClick={() => setActiveTabKey(tab.key)}
+                    title={tab.kind === "flow" ? `flows/${tab.id}.yaml` : tab.kind === "script" ? `scripts/${tab.id}.py` : `environments/${tab.id}.yaml`}
+                    className={`group h-full px-3 flex items-center gap-2 border-r border-zinc-200/80 cursor-pointer text-xs shrink-0 transition-colors ${
+                      active
+                        ? "bg-white text-zinc-900 font-medium border-t-2 border-t-zinc-900"
+                        : "bg-zinc-100 text-zinc-600 hover:bg-zinc-50"
+                    }`}
+                  >
+                    {tab.kind === "flow" ? (
+                      <GitBranch className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                    ) : tab.kind === "script" ? (
+                      <FileCode2 className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    ) : (
+                      <Settings2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    )}
+                    <span className="truncate max-w-[160px]">{tab.label}</span>
+                    <button
+                      type="button"
+                      title={isDirty ? "有未保存修改 · 点击关闭" : "关闭标签"}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        closeTab(tab.key);
+                      }}
+                      className="relative w-4 h-4 flex items-center justify-center rounded hover:bg-zinc-200 text-zinc-400 hover:text-zinc-700"
+                    >
+                      {isDirty && (
+                        <span className="w-2 h-2 rounded-full bg-amber-500 group-hover:hidden" />
+                      )}
+                      <X
+                        className={`w-3 h-3 ${
+                          isDirty ? "hidden group-hover:block" : "opacity-60 group-hover:opacity-100"
+                        }`}
+                      />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Active Editor Pane */}
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+              {activeTab?.kind === "flow" ? (
+                <FlowCanvasPane
+                  key={`${projectId}:${activeTab.id}`}
+                  projectId={projectId}
+                  flowId={activeTab.id}
+                  atoms={atoms}
+                  packs={packs}
+                  portLabels={portLabels}
+                  allFlows={tree?.flows || []}
+                  interfaces={tree?.interfaces || []}
+                  environments={tree?.environments || []}
+                  activeEnv={activeEnv}
+                  onSelectEnv={setActiveEnv}
+                  scriptActionMap={scriptActionMap}
+                  pendingInsertSubflow={pendingInsertSubflow}
+                  onOpenFlowTab={openFlowTab}
+                  onOpenScriptTab={openScriptTab}
+                  onRunOutput={(out) => {
+                    setLiveOutput(out);
+                  }}
+                  shortcuts={shortcuts}
+                  fsTick={fsTick}
+                  onDirtyChange={(d) => setTabDirty(activeTab.key, d)}
+                  onSaved={() => loadWorkspace(projectId, false)}
+                />
+              ) : activeTab?.kind === "script" ? (
+                <ScriptEditorPane
+                  key={`${projectId}:${activeTab.id}`}
+                  projectId={projectId}
+                  scriptName={activeTab.id}
+                  atoms={atoms}
+                  fsTick={fsTick}
+                  onDirtyChange={(d) => setTabDirty(activeTab.key, d)}
+                  onSaved={() => loadWorkspace(projectId, false)}
+                  onDeleted={(name) => {
+                    closeTab(`script:${name}`, true);
+                    loadWorkspace(projectId, false);
+                  }}
+                />
+              ) : activeTab?.kind === "env" ? (
+                <EnvEditorPane
+                  key={`${projectId}:${activeTab.id}`}
+                  projectId={projectId}
+                  envName={activeTab.id}
+                  isActiveRunEnv={activeEnv === activeTab.id}
+                  onSetActiveRunEnv={setActiveEnv}
+                  fsTick={fsTick}
+                  onDirtyChange={(d) => setTabDirty(activeTab.key, d)}
+                  onSaved={() => loadWorkspace(projectId, false)}
+                  onDeleted={(name) => {
+                    closeTab(`env:${name}`, true);
+                    if (activeEnv === name) setActiveEnv("");
+                    loadWorkspace(projectId, false);
+                  }}
+                />
+              ) : (
+                <div className="flex-1 flex flex-col items-center justify-center text-zinc-400 text-xs gap-2 bg-zinc-50/40">
+                  <Files className="w-8 h-8 text-zinc-300" />
+                  <div>从左侧目录树打开流程或脚本，或新建文件开始编辑</div>
+                </div>
+              )}
+            </div>
+
+            {/* Collapsible + Resizable Bottom Output Panel */}
+            {outputOpen && (
+              <ResizeHandle
+                direction="vertical"
+                invert
+                value={outputHeight}
+                min={120}
+                max={460}
+                onChange={setOutputHeight}
+              />
+            )}
+            <OutputPanel
+              output={liveOutput}
+              open={outputOpen}
+              height={outputHeight}
+              onToggleOpen={() => setOutputOpen((v) => !v)}
+              onClear={() => setLiveOutput(null)}
+            />
+          </div>
+        </div>
+      )}
+
+      {activity === "plugins" && (
+        <div className="flex-1 min-w-0 flex overflow-hidden bg-white">
+          <PluginsView
+            project={projects.find((p) => p.id === projectId) || null}
+            packs={packs}
+            atoms={atoms}
+            onUpdated={async () => {
+              const list = await api.listProjects();
+              setProjects(list);
+              await loadWorkspace(projectId, false);
+            }}
+            onToast={() => {}}
+          />
+        </div>
+      )}
+
+      {activity === "interfaces" && (
+        <div className="flex-1 min-w-0 flex overflow-hidden bg-white">
+          <InterfacesView
+            projectId={projectId}
+            activeEnv={activeEnv}
+            environments={tree?.environments || []}
+          />
+        </div>
+      )}
+
+      {activity === "runs" && reportersEnabled && (
+        <div className="flex-1 min-w-0 flex overflow-hidden">
+          <RunsView projectId={projectId} refreshTick={0} />
+        </div>
+      )}
+
+      {activity === "settings" && (
+        <SettingsView
+          project={projects.find((p) => p.id === projectId) || null}
+          projects={projects}
+          environments={tree?.environments || []}
+          onProjectSaved={(updated) => {
+            setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+            if (updated.default_env) setActiveEnv(updated.default_env);
+          }}
+          onProjectCreated={(created) => {
+            setProjects((prev) => [...prev, created]);
+            handleSelectProject(created.id);
+            setActivity("explorer");
+          }}
+          onProjectDeleted={(deletedId) => {
+            const next = projects.filter((p) => p.id !== deletedId);
+            setProjects(next);
+            if (next.length > 0) {
+              handleSelectProject(next[0].id);
+            }
+            setActivity("explorer");
+          }}
+                    shortcuts={shortcuts}
+            onChangeShortcuts={handleUpdateShortcuts}
+          />
+      )}
+
+      {/* Clean Create Modal */}
+      {createModal && (
+        <div
+          onClick={() => setCreateModal(null)}
+          className="fixed inset-0 z-50 bg-zinc-900/30 backdrop-blur-[1px] flex items-center justify-center"
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleCreateSubmit}
+            className="w-96 bg-white rounded-xl border border-zinc-200 shadow-2xl p-4 space-y-3"
+          >
+            <div className="text-sm font-semibold text-zinc-900">
+              {createModal.kind === "flow"
+                ? `新建流程${createModal.prefix ? ` (${createModal.prefix}/)` : ""}`
+                : createModal.kind === "script"
+                ? "新建 Python 脚本"
+                : createModal.kind === "env"
+                ? "新建运行环境"
+                : "新建流程文件夹"}
+            </div>
+            <input
+              autoFocus
+              value={createInput}
+              onChange={(e) => setCreateInput(e.target.value)}
+              placeholder={
+                createModal.kind === "flow"
+                  ? "例如 common/auth 或 main_pipeline"
+                  : createModal.kind === "script"
+                  ? "例如 pid_ops"
+                  : createModal.kind === "env"
+                  ? "例如 dev / staging / prod"
+                  : "例如 common 或 pipelines"
+              }
+              className="w-full px-3 py-2 text-xs font-mono border border-zinc-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+            {createError && <div className="text-xs text-rose-600">{createError}</div>}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setCreateModal(null)}
+                className="px-3 py-1.5 text-xs rounded-lg border border-zinc-200 text-zinc-600 hover:bg-zinc-50"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                className="px-3.5 py-1.5 text-xs rounded-lg bg-zinc-900 text-white font-medium hover:bg-zinc-800"
+              >
+                创建
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      {/* Clean Rename Modal */}
+      {renameModal && (
+        <div
+          onClick={() => setRenameModal(null)}
+          className="fixed inset-0 z-50 bg-zinc-900/30 backdrop-blur-[1px] flex items-center justify-center"
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleRenameSubmit}
+            className="w-96 bg-white rounded-xl border border-zinc-200 shadow-2xl p-4 space-y-3"
+          >
+            <div className="text-sm font-semibold text-zinc-900">
+              重命名 ({renameModal.oldId})
+            </div>
+            <input
+              autoFocus
+              value={renameInput}
+              onChange={(e) => setRenameInput(e.target.value)}
+              className="w-full px-3 py-2 text-xs font-mono border border-zinc-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-zinc-400"
+            />
+            {renameError && <div className="text-xs text-rose-600">{renameError}</div>}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setRenameModal(null)}
+                className="px-3 py-1.5 text-xs rounded-lg border border-zinc-200 text-zinc-600 hover:bg-zinc-50"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                className="px-3.5 py-1.5 text-xs rounded-lg bg-zinc-900 text-white font-medium hover:bg-zinc-800"
+              >
+                确认
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;

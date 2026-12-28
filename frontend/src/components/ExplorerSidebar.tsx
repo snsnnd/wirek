@@ -1,0 +1,803 @@
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  FileCode2,
+  FilePlus2,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  GitBranch,
+  Layers,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Settings2,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
+import { FlowListItem, ProjectSummary, ProjectTree, ScriptSummary } from "../api";
+
+interface FolderNode {
+  name: string;
+  path: string;
+  children: Map<string, FolderNode>;
+  flows: FlowListItem[];
+}
+
+function buildFlowTree(flows: FlowListItem[], folders: string[]): FolderNode {
+  const root: FolderNode = { name: "flows", path: "", children: new Map(), flows: [] };
+
+  const ensureFolder = (folderPath: string): FolderNode => {
+    const clean = folderPath.replace(/^\/+|\/+$/g, "");
+    if (!clean) return root;
+    const parts = clean.split("/").filter(Boolean);
+    let cur = root;
+    let acc = "";
+    for (const part of parts) {
+      acc = acc ? `${acc}/${part}` : part;
+      let next = cur.children.get(part);
+      if (!next) {
+        next = { name: part, path: acc, children: new Map(), flows: [] };
+        cur.children.set(part, next);
+      }
+      cur = next;
+    }
+    return cur;
+  };
+
+  for (const f of folders || []) ensureFolder(f);
+  for (const flow of flows || []) {
+    const folder =
+      flow.folder ?? (flow.id.includes("/") ? flow.id.slice(0, flow.id.lastIndexOf("/")) : "");
+    const target = ensureFolder(folder);
+    target.flows.push(flow);
+  }
+  return root;
+}
+
+type ContextTarget =
+  | { type: "flows_root" }
+  | { type: "flow_folder"; path: string }
+  | { type: "flow"; flow: FlowListItem }
+  | { type: "scripts_root" }
+  | { type: "script"; script: ScriptSummary }
+  | { type: "envs_root" }
+  | { type: "env"; name: string };
+
+interface ContextMenuState {
+  x: number;
+  y: number;
+  target: ContextTarget;
+}
+
+export interface ExplorerSidebarProps {
+  width: number;
+  projects: ProjectSummary[];
+  projectId: string;
+  onSelectProject: (id: string) => void;
+  tree: ProjectTree | null;
+  activeTabKey: string;
+  activeFlowId: string | null;
+  activeRunEnv: string;
+  onOpenFlow: (flowId: string) => void;
+  onOpenScript: (scriptName: string) => void;
+  onOpenEnv: (envName: string) => void;
+  onInsertSubflow?: (flow: FlowListItem) => void;
+  onCreateFlow: (folder?: string) => void;
+  onCreateScript: () => void;
+  onCreateFolder: (prefix?: string) => void;
+  onCreateEnv: () => void;
+  onRenameItem: (kind: "flow" | "script" | "env", oldId: string) => void;
+  onDeleteItem: (kind: "flow" | "script" | "env", id: string) => void;
+  onRefresh: () => void;
+}
+
+export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
+  width,
+  projects,
+  projectId,
+  onSelectProject,
+  tree,
+  activeTabKey,
+  activeFlowId,
+  activeRunEnv,
+  onOpenFlow,
+  onOpenScript,
+  onOpenEnv,
+  onInsertSubflow,
+  onCreateFlow,
+  onCreateScript,
+  onCreateFolder,
+  onCreateEnv,
+  onRenameItem,
+  onDeleteItem,
+  onRefresh,
+}) => {
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({
+    "root:flows": true,
+    "root:scripts": true,
+    "root:envs": true,
+  });
+  const [menu, setMenu] = useState<ContextMenuState | null>(null);
+
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenu(null);
+    };
+    window.addEventListener("click", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [menu]);
+
+  const openMenu = (e: React.MouseEvent, target: ContextTarget) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const x = Math.min(e.clientX, window.innerWidth - 200);
+    const y = Math.min(e.clientY, window.innerHeight - 220);
+    setMenu({ x, y, target });
+  };
+
+  const copyText = (text: string) => {
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).catch(() => {});
+    }
+    setMenu(null);
+  };
+
+  const flowRoot = useMemo(
+    () => buildFlowTree(tree?.flows || [], tree?.flow_folders || []),
+    [tree]
+  );
+
+  const isExpanded = (key: string, defaultOpen = true) =>
+    expanded[key] !== undefined ? expanded[key] : defaultOpen;
+
+  const toggle = (key: string, defaultOpen = true) => {
+    setExpanded((prev) => ({
+      ...prev,
+      [key]: !(prev[key] !== undefined ? prev[key] : defaultOpen),
+    }));
+  };
+
+  const renderFlowFolder = (node: FolderNode, depth: number) => {
+    const sortedFolders = Array.from(node.children.values()).sort((a, b) =>
+      a.name.localeCompare(b.name)
+    );
+    const sortedFlows = [...node.flows].sort((a, b) => a.id.localeCompare(b.id));
+
+    return (
+      <>
+        {sortedFolders.map((sub) => {
+          const k = `dir:${sub.path}`;
+          const open = isExpanded(k, true);
+          return (
+            <div key={k}>
+              <div
+                onClick={() => toggle(k, true)}
+                onContextMenu={(e) => openMenu(e, { type: "flow_folder", path: sub.path })}
+                style={{ paddingLeft: `${depth * 14 + 8}px` }}
+                className="group flex items-center gap-1.5 pr-2 py-1 text-[12px] text-zinc-700 hover:bg-zinc-100 cursor-pointer select-none rounded-sm"
+              >
+                {open ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                )}
+                {open ? (
+                  <FolderOpen className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                ) : (
+                  <Folder className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                )}
+                <span className="truncate font-medium flex-1">{sub.name}</span>
+                <button
+                  type="button"
+                  title={`在 ${sub.path}/ 中新建流程`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onCreateFlow(sub.path);
+                  }}
+                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-zinc-200 text-zinc-500"
+                >
+                  <Plus className="w-3 h-3" />
+                </button>
+              </div>
+              {open && renderFlowFolder(sub, depth + 1)}
+            </div>
+          );
+        })}
+
+        {sortedFlows.map((flow) => {
+          const tabKey = `flow:${flow.id}`;
+          const isActive = activeTabKey === tabKey;
+          const baseName = flow.id.includes("/")
+            ? flow.id.slice(flow.id.lastIndexOf("/") + 1)
+            : flow.id;
+          const canCall = Boolean(activeFlowId && activeFlowId !== flow.id && onInsertSubflow);
+          return (
+            <div
+              key={tabKey}
+              draggable
+              onDragStart={(e) => {
+                e.dataTransfer.setData(
+                  "application/x-testhub-flow",
+                  JSON.stringify({ id: flow.id, name: flow.name })
+                );
+                e.dataTransfer.effectAllowed = "copy";
+              }}
+              onClick={() => onOpenFlow(flow.id)}
+              onContextMenu={(e) => openMenu(e, { type: "flow", flow })}
+              style={{ paddingLeft: `${depth * 14 + 22}px` }}
+              title={`${flow.name} (${flow.id}.yaml)\n右键更多操作 · 拖拽到画布可作为子流程调用`}
+              className={`group flex items-center gap-1.5 pr-2 py-1 text-[12px] cursor-pointer select-none rounded-sm transition-colors ${
+                isActive
+                  ? "bg-zinc-200/75 text-zinc-900 font-medium"
+                  : "text-zinc-700 hover:bg-zinc-100"
+              }`}
+            >
+              <GitBranch
+                className={`w-3.5 h-3.5 shrink-0 ${isActive ? "text-zinc-900" : "text-blue-500"}`}
+              />
+              <span className="truncate flex-1">
+                {baseName}
+                <span className="text-zinc-400 font-normal">.yaml</span>
+              </span>
+              {canCall && (
+                <button
+                  type="button"
+                  title={`在当前画布中调用 ${flow.id}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onInsertSubflow?.(flow);
+                  }}
+                  className="opacity-0 group-hover:opacity-100 px-1.5 py-0.5 text-[10px] rounded bg-indigo-100 text-indigo-700 hover:bg-indigo-200 font-medium shrink-0"
+                >
+                  + 调用
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </>
+    );
+  };
+
+  const renderScriptItem = (sc: ScriptSummary) => {
+    const tabKey = `script:${sc.name}`;
+    const isActive = activeTabKey === tabKey;
+    const expandKey = `script-actions:${sc.name}`;
+    const hasActions = (sc.actions?.length || 0) > 0;
+    const open = isExpanded(expandKey, false);
+
+    return (
+      <div key={tabKey}>
+        <div
+          onClick={() => onOpenScript(sc.name)}
+          onContextMenu={(e) => openMenu(e, { type: "script", script: sc })}
+          style={{ paddingLeft: "22px" }}
+          className={`group flex items-center gap-1.5 pr-2 py-1 text-[12px] cursor-pointer select-none rounded-sm transition-colors ${
+            isActive
+              ? "bg-zinc-200/75 text-zinc-900 font-medium"
+              : "text-zinc-700 hover:bg-zinc-100"
+          }`}
+        >
+          {hasActions ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                toggle(expandKey, false);
+              }}
+              className="p-0 text-zinc-400 hover:text-zinc-600 shrink-0"
+            >
+              {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+            </button>
+          ) : (
+            <span className="w-3.5 shrink-0" />
+          )}
+          <FileCode2
+            className={`w-3.5 h-3.5 shrink-0 ${
+              sc.syntax_error ? "text-rose-500" : isActive ? "text-zinc-900" : "text-amber-600"
+            }`}
+          />
+          <span className="truncate flex-1">{sc.filename}</span>
+          {hasActions && (
+            <span className="px-1.5 py-0 text-[10px] rounded-full bg-amber-50 text-amber-700 border border-amber-200/80 font-mono">
+              {sc.actions.length}
+            </span>
+          )}
+        </div>
+        {hasActions && open && (
+          <div className="space-y-0.5">
+            {sc.actions.map((act) => (
+              <div
+                key={act}
+                onClick={() => onOpenScript(sc.name)}
+                style={{ paddingLeft: "48px" }}
+                className="flex items-center gap-1.5 pr-2 py-0.5 text-[11px] text-zinc-500 hover:text-zinc-800 hover:bg-zinc-50 cursor-pointer font-mono"
+              >
+                <Sparkles className="w-3 h-3 text-amber-500 shrink-0" />
+                <span className="truncate">{act}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const flowsOpen = isExpanded("root:flows", true);
+  const scriptsOpen = isExpanded("root:scripts", true);
+  const envsOpen = isExpanded("root:envs", true);
+
+  return (
+    <aside
+      style={{ width: `${width}px` }}
+      className="shrink-0 bg-zinc-50/80 flex flex-col h-full select-none relative"
+    >
+      {/* Header + Project selector */}
+      <div className="px-3 pt-2.5 pb-2 border-b border-zinc-200/80 space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+            资源管理器
+          </span>
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => onCreateFlow("")}
+              title="新建流程 (.yaml)"
+              className="p-1 rounded hover:bg-zinc-200/80 text-zinc-500 hover:text-zinc-800"
+            >
+              <FilePlus2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onCreateFolder("")}
+              title="新建流程文件夹"
+              className="p-1 rounded hover:bg-zinc-200/80 text-zinc-500 hover:text-zinc-800"
+            >
+              <FolderPlus className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onCreateScript}
+              title="新建脚本 (.py)"
+              className="p-1 rounded hover:bg-zinc-200/80 text-zinc-500 hover:text-zinc-800"
+            >
+              <FileCode2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onRefresh}
+              title="刷新目录树"
+              className="p-1 rounded hover:bg-zinc-200/80 text-zinc-500 hover:text-zinc-800"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <select
+          value={projectId}
+          onChange={(e) => onSelectProject(e.target.value)}
+          className="w-full text-xs font-medium text-zinc-800 bg-white border border-zinc-200 rounded-md px-2 py-1.5 focus:outline-none focus:ring-1 focus:ring-zinc-400"
+        >
+          {projects.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name || p.id}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {/* Tree Content */}
+      <div className="flex-1 overflow-y-auto px-1.5 py-2 space-y-1">
+        {/* flows/ */}
+        <div>
+          <div
+            onClick={() => toggle("root:flows", true)}
+            onContextMenu={(e) => openMenu(e, { type: "flows_root" })}
+            className="flex items-center gap-1.5 px-1.5 py-1 text-[11px] font-semibold text-zinc-600 hover:bg-zinc-200/60 rounded cursor-pointer"
+          >
+            {flowsOpen ? (
+              <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />
+            )}
+            <Layers className="w-3.5 h-3.5 text-indigo-500" />
+            <span className="flex-1">flows</span>
+            <span className="text-[10px] font-normal text-zinc-400">
+              {tree?.flows.length || 0}
+            </span>
+          </div>
+          {flowsOpen && (
+            <div className="mt-0.5 space-y-0.5">
+              {renderFlowFolder(flowRoot, 1)}
+              {(tree?.flows.length || 0) === 0 && (tree?.flow_folders.length || 0) === 0 && (
+                <div className="pl-7 py-1 text-[11px] text-zinc-400">暂无流程</div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* scripts/ */}
+        <div>
+          <div
+            onClick={() => toggle("root:scripts", true)}
+            onContextMenu={(e) => openMenu(e, { type: "scripts_root" })}
+            className="flex items-center gap-1.5 px-1.5 py-1 text-[11px] font-semibold text-zinc-600 hover:bg-zinc-200/60 rounded cursor-pointer"
+          >
+            {scriptsOpen ? (
+              <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />
+            )}
+            <FileCode2 className="w-3.5 h-3.5 text-amber-600" />
+            <span className="flex-1">scripts</span>
+            <span className="text-[10px] font-normal text-zinc-400">
+              {tree?.scripts.length || 0}
+            </span>
+          </div>
+          {scriptsOpen && (
+            <div className="mt-0.5 space-y-0.5">
+              {(tree?.scripts || []).map(renderScriptItem)}
+              {(tree?.scripts.length || 0) === 0 && (
+                <div className="pl-7 py-1 text-[11px] text-zinc-400">暂无脚本</div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* environments/ */}
+        <div>
+          <div
+            onClick={() => toggle("root:envs", true)}
+            onContextMenu={(e) => openMenu(e, { type: "envs_root" })}
+            className="group flex items-center gap-1.5 px-1.5 py-1 text-[11px] font-semibold text-zinc-600 hover:bg-zinc-200/60 rounded cursor-pointer"
+          >
+            {envsOpen ? (
+              <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />
+            )}
+            <Settings2 className="w-3.5 h-3.5 text-emerald-600" />
+            <span className="flex-1">environments</span>
+            <button
+              type="button"
+              title="新建环境 (.yaml)"
+              onClick={(e) => {
+                e.stopPropagation();
+                onCreateEnv();
+              }}
+              className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-zinc-200 text-zinc-500"
+            >
+              <Plus className="w-3 h-3" />
+            </button>
+            <span className="text-[10px] font-normal text-zinc-400">
+              {tree?.environments.length || 0}
+            </span>
+          </div>
+          {envsOpen && (
+            <div className="mt-0.5 space-y-0.5">
+              {(tree?.environments || []).map((env) => {
+                const tabKey = `env:${env.name}`;
+                const isActive = activeTabKey === tabKey;
+                const isRun = activeRunEnv === env.name;
+                return (
+                  <div
+                    key={env.name}
+                    onClick={() => onOpenEnv(env.name)}
+                    onContextMenu={(e) => openMenu(e, { type: "env", name: env.name })}
+                    title={`environments/${env.name}.yaml`}
+                    style={{ paddingLeft: "26px" }}
+                    className={`flex items-center gap-1.5 pr-2 py-1 text-[12px] cursor-pointer rounded-sm transition-colors ${
+                      isActive
+                        ? "bg-zinc-200/75 text-zinc-900 font-medium"
+                        : "text-zinc-600 hover:bg-zinc-100"
+                    }`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        isRun ? "bg-emerald-500" : "bg-zinc-300"
+                      }`}
+                    />
+                    <span className="truncate flex-1">
+                      {env.name}
+                      <span className="text-zinc-400 font-normal">.yaml</span>
+                    </span>
+                    {isRun && (
+                      <span className="text-[9px] px-1 py-0 rounded bg-emerald-50 text-emerald-700 font-medium">
+                        运行
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+              {(tree?.environments.length || 0) === 0 && (
+                <div className="pl-7 py-1 text-[11px] text-zinc-400">暂无环境</div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Subtle hint */}
+      <div className="px-3 py-2 border-t border-zinc-200/80 text-[10px] text-zinc-400">
+        右键文件/目录查看更多操作 · 拖拽流程可调用
+      </div>
+
+      {/* Right-Click Context Menu */}
+      {menu && (
+        <div
+          style={{ left: menu.x, top: menu.y }}
+          onClick={(e) => e.stopPropagation()}
+          className="fixed z-50 w-48 py-1 rounded-lg bg-white border border-zinc-200 shadow-xl text-xs text-zinc-700"
+        >
+          {menu.target.type === "flows_root" && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenu(null);
+                  onCreateFlow("");
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
+              >
+                <FilePlus2 className="w-3.5 h-3.5 text-zinc-500" />
+                新建流程
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenu(null);
+                  onCreateFolder("");
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
+              >
+                <FolderPlus className="w-3.5 h-3.5 text-zinc-500" />
+                新建文件夹
+              </button>
+            </>
+          )}
+
+          {menu.target.type === "flow_folder" && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const p = (menu.target as { type: "flow_folder"; path: string }).path;
+                  setMenu(null);
+                  onCreateFlow(p);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
+              >
+                <FilePlus2 className="w-3.5 h-3.5 text-zinc-500" />
+                在此新建流程
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const p = (menu.target as { type: "flow_folder"; path: string }).path;
+                  setMenu(null);
+                  onCreateFolder(p);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
+              >
+                <FolderPlus className="w-3.5 h-3.5 text-zinc-500" />
+                新建子文件夹
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  copyText(`flows/${(menu.target as { type: "flow_folder"; path: string }).path}`)
+                }
+                className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
+              >
+                <Copy className="w-3.5 h-3.5 text-zinc-500" />
+                复制目录路径
+              </button>
+            </>
+          )}
+
+          {menu.target.type === "flow" && (() => {
+            const fl = menu.target.flow;
+            const canCall = Boolean(activeFlowId && activeFlowId !== fl.id && onInsertSubflow);
+            return (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenu(null);
+                    onOpenFlow(fl.id);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
+                >
+                  <GitBranch className="w-3.5 h-3.5 text-blue-500" />
+                  打开流程
+                </button>
+                {canCall && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenu(null);
+                      onInsertSubflow?.(fl);
+                    }}
+                    className="w-full px-3 py-1.5 text-left hover:bg-indigo-50 text-indigo-700 flex items-center gap-2"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    作为子流程插入画布
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenu(null);
+                    onRenameItem("flow", fl.id);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
+                >
+                  <Pencil className="w-3.5 h-3.5 text-zinc-500" />
+                  重命名
+                </button>
+                <button
+                  type="button"
+                  onClick={() => copyText(fl.id)}
+                  className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
+                >
+                  <Copy className="w-3.5 h-3.5 text-zinc-500" />
+                  复制流程 ID
+                </button>
+                <div className="my-1 border-t border-zinc-100" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenu(null);
+                    onDeleteItem("flow", fl.id);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-rose-50 text-rose-600 flex items-center gap-2"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  删除流程
+                </button>
+              </>
+            );
+          })()}
+
+          {menu.target.type === "scripts_root" && (
+            <button
+              type="button"
+              onClick={() => {
+                setMenu(null);
+                onCreateScript();
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
+            >
+              <FileCode2 className="w-3.5 h-3.5 text-amber-600" />
+              新建脚本 (.py)
+            </button>
+          )}
+
+          {menu.target.type === "script" && (() => {
+            const sc = menu.target.script;
+            return (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenu(null);
+                    onOpenScript(sc.name);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
+                >
+                  <FileCode2 className="w-3.5 h-3.5 text-amber-600" />
+                  打开脚本
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenu(null);
+                    onRenameItem("script", sc.name);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
+                >
+                  <Pencil className="w-3.5 h-3.5 text-zinc-500" />
+                  重命名
+                </button>
+                <button
+                  type="button"
+                  onClick={() => copyText(`scripts/${sc.filename}`)}
+                  className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
+                >
+                  <Copy className="w-3.5 h-3.5 text-zinc-500" />
+                  复制路径
+                </button>
+                <div className="my-1 border-t border-zinc-100" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenu(null);
+                    onDeleteItem("script", sc.name);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-rose-50 text-rose-600 flex items-center gap-2"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  删除脚本
+                </button>
+              </>
+            );
+          })()}
+
+          {menu.target.type === "envs_root" && (
+            <button
+              type="button"
+              onClick={() => {
+                setMenu(null);
+                onCreateEnv();
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
+            >
+              <Settings2 className="w-3.5 h-3.5 text-emerald-600" />
+              新建环境 (.yaml)
+            </button>
+          )}
+
+          {menu.target.type === "env" && (() => {
+            const ename = menu.target.name;
+            return (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenu(null);
+                    onOpenEnv(ename);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
+                >
+                  <Settings2 className="w-3.5 h-3.5 text-emerald-600" />
+                  打开环境配置
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenu(null);
+                    onRenameItem("env", ename);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
+                >
+                  <Pencil className="w-3.5 h-3.5 text-zinc-500" />
+                  重命名
+                </button>
+                <button
+                  type="button"
+                  onClick={() => copyText(`environments/${ename}.yaml`)}
+                  className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
+                >
+                  <Copy className="w-3.5 h-3.5 text-zinc-500" />
+                  复制路径
+                </button>
+                <div className="my-1 border-t border-zinc-100" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenu(null);
+                    onDeleteItem("env", ename);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-rose-50 text-rose-600 flex items-center gap-2"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  删除环境
+                </button>
+              </>
+            );
+          })()}
+        </div>
+      )}
+    </aside>
+  );
+};

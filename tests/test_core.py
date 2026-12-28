@@ -55,7 +55,7 @@ class CoreEngineTests(unittest.TestCase):
                 {"id": "n1", "action": "unit.flaky", "retry": 2, "retry_delay_ms": 1},
                 {"id": "n2", "action": "control.loop", "params": {"count": 2, "var": "i"}},
                 {"id": "n3", "action": "control.set_var", "params": {"name": "v", "value": "k_{{i}}"}},
-                {"id": "n4", "action": "control.assert", "params": {"actual": "{{v}}", "op": "contains", "expected": "k_"}},
+                {"id": "n4", "action": "testing.assert", "params": {"actual": "{{v}}", "op": "contains", "expected": "k_"}},
             ],
             "edges": [
                 {"from": "n1", "to": "n2", "port": "out"},
@@ -96,11 +96,11 @@ class CoreEngineTests(unittest.TestCase):
             "setup": [{"id": "p", "action": "control.set_var", "params": {"name": "tok", "value": "xyz"}}],
             "teardown": [{"id": "q", "action": "control.set_var", "params": {"name": "clean", "value": "1"}}],
             "subflows": {
-                "sub1": {"steps": [{"id": "c1", "action": "control.assert", "params": {"actual": "{{tok}}", "op": "eq", "expected": "xyz"}}]}
+                "sub1": {"steps": [{"id": "c1", "action": "testing.assert", "params": {"actual": "{{tok}}", "op": "eq", "expected": "xyz"}}]}
             },
             "steps": [
                 {"id": "s1", "action": "control.call_flow", "params": {"flow_id": "sub1"}},
-                {"id": "s2", "action": "control.assert", "params": {"actual": "a", "op": "eq", "expected": "b"}, "on_error": "stop"},
+                {"id": "s2", "action": "testing.assert", "params": {"actual": "a", "op": "eq", "expected": "b"}, "on_error": "stop"},
                 {"id": "s3", "action": "control.set_var", "params": {"name": "skip", "value": "1"}},
             ],
         }
@@ -173,7 +173,7 @@ class CoreEngineTests(unittest.TestCase):
                 "mode": "dataset",
                 "dataset_file": str(csv_file),
                 "steps": [
-                    {"id": "s1", "action": "control.assert", "params": {"actual": "{{prefix}}-{{code}}", "op": "eq", "expected": "{{expect}}"}},
+                    {"id": "s1", "action": "testing.assert", "params": {"actual": "{{prefix}}-{{code}}", "op": "eq", "expected": "{{expect}}"}},
                 ],
             }
             res = self.engine.run(plan, initial_vars=merged_vars)
@@ -197,10 +197,11 @@ class CoreEngineTests(unittest.TestCase):
 class KernelRegressionTests(unittest.TestCase):
     def setUp(self) -> None:
         from scptest.core import PluginRegistry
-        from scptest.plugins import control as builtin_control, reporters as builtin_listeners
+        from scptest.plugins import control as builtin_control, reporters as builtin_listeners, testing as builtin_testing
 
         self.reg = PluginRegistry()
         builtin_control.register(self.reg)
+        builtin_testing.register(self.reg)
         builtin_listeners.register(self.reg)
         self.reg.register_step(_SlowStep())
         self.engine = GenericEngine(self.reg)
@@ -222,7 +223,7 @@ class KernelRegressionTests(unittest.TestCase):
                 {"id": "a", "action": "control.set_var", "params": {"name": "x", "value": "1"}},
                 {"id": "b1", "action": "control.set_var", "params": {"name": "x1", "value": "A"}},
                 {"id": "b2", "action": "control.set_var", "params": {"name": "x2", "value": "B"}},
-                {"id": "j", "action": "control.assert", "params": {"actual": "{{x1}}{{x2}}", "op": "eq", "expected": "AB"}, "join": True},
+                {"id": "j", "action": "testing.assert", "params": {"actual": "{{x1}}{{x2}}", "op": "eq", "expected": "AB"}, "join": True},
             ],
             "edges": [
                 {"from": "a", "to": "b1", "port": "out"},
@@ -241,7 +242,7 @@ class KernelRegressionTests(unittest.TestCase):
                 {"id": "lp", "action": "control.loop", "params": {"count": 3, "var": "i"}},
                 {"id": "b1", "action": "control.set_var", "params": {"name": "a", "value": "{{i}}"}},
                 {"id": "b2", "action": "control.set_var", "params": {"name": "b", "value": "{{i}}"}},
-                {"id": "j", "action": "control.assert", "params": {"actual": "{{a}}{{b}}", "op": "eq", "expected": "{{i}}{{i}}"}, "join": True},
+                {"id": "j", "action": "testing.assert", "params": {"actual": "{{a}}{{b}}", "op": "eq", "expected": "{{i}}{{i}}"}, "join": True},
             ],
             "edges": [
                 {"from": "lp", "to": "b1", "port": "body"},
@@ -258,7 +259,7 @@ class KernelRegressionTests(unittest.TestCase):
             "id": "reg_empty_str",
             "steps": [
                 {"id": "s1", "action": "control.set_var", "params": {"name": "emp", "value": ""}},
-                {"id": "s2", "action": "control.assert", "params": {"actual": "{{emp}}", "op": "eq", "expected": ""}},
+                {"id": "s2", "action": "testing.assert", "params": {"actual": "{{emp}}", "op": "eq", "expected": ""}},
             ],
         })
         self.assertTrue(res["summary"]["overall_passed"])
@@ -457,7 +458,7 @@ class KernelRegressionTests(unittest.TestCase):
                     "id": "mcp_proj_iso",
                     "steps": [
                         {"id": "s1", "action": "control.set_var", "params": {"name": "a", "value": "ok"}},
-                        {"id": "s2", "action": "control.assert", "params": {"actual": "{{a}}", "op": "eq", "expected": "ok"}},
+                        {"id": "s2", "action": "testing.assert", "params": {"actual": "{{a}}", "op": "eq", "expected": "ok"}},
                     ],
                 },
             })
@@ -593,7 +594,7 @@ class KernelRegressionTests(unittest.TestCase):
         res_port = self.engine.run({
             "id": "reg_no_fb",
             "nodes": [
-                {"id": "a", "action": "control.assert", "params": {"actual": "1", "op": "eq", "expected": "2"}},
+                {"id": "a", "action": "testing.assert", "params": {"actual": "1", "op": "eq", "expected": "2"}},
                 {"id": "o", "action": "control.set_var", "params": {"name": "out", "value": "BAD"}},
             ],
             "edges": [{"from": "a", "to": "o", "port": "out"}],
@@ -604,9 +605,9 @@ class KernelRegressionTests(unittest.TestCase):
         res_eq = self.engine.run({
             "id": "reg_eq_strict",
             "steps": [
-                {"id": "s1", "action": "control.assert", "params": {"actual": "ABC \r\n", "op": "eq", "expected": "ABC"}},
-                {"id": "s2", "action": "control.assert", "params": {"actual": "ABC \r\n", "op": "eq_trim", "expected": "ABC"}},
-                {"id": "s3", "action": "control.assert", "params": {"actual": "false", "op": "fail"}},
+                {"id": "s1", "action": "testing.assert", "params": {"actual": "ABC \r\n", "op": "eq", "expected": "ABC"}},
+                {"id": "s2", "action": "testing.assert", "params": {"actual": "ABC \r\n", "op": "eq_trim", "expected": "ABC"}},
+                {"id": "s3", "action": "testing.assert", "params": {"actual": "false", "op": "fail"}},
             ],
         })
         self.assertFalse(res_eq["steps"][0]["passed"])
@@ -749,7 +750,7 @@ class KernelRegressionTests(unittest.TestCase):
                 "id": "reg_expr_inline",
                 "steps": [
                     {"id": "s1", "action": "control.set_var", "params": {"name": "sumv", "value": "{{= sum(items) + 1 }}"}},
-                    {"id": "s2", "action": "control.assert", "params": {"actual": "{{sumv}}", "op": "eq", "expected": 61}},
+                    {"id": "s2", "action": "testing.assert", "params": {"actual": "{{sumv}}", "op": "eq", "expected": 61}},
                 ],
             },
             initial_vars={"items": [10, 20, 30]},
@@ -766,7 +767,7 @@ class KernelRegressionTests(unittest.TestCase):
                     {"id": "a", "action": "control.set_var", "params": {"name": "total", "value": 0}},
                     {"id": "fe", "action": "control.for_each", "params": {"items": "{{nums}}", "var": "x", "index_var": "idx"}},
                     {"id": "add", "action": "control.set_var", "params": {"name": "total", "value": "{{= total + x }}"}},
-                    {"id": "ck", "action": "control.assert", "params": {"actual": "{{total}}", "op": "eq", "expected": 60}},
+                    {"id": "ck", "action": "testing.assert", "params": {"actual": "{{total}}", "op": "eq", "expected": 60}},
                 ],
                 "edges": [
                     {"from": "a", "to": "fe"},
@@ -814,7 +815,7 @@ class KernelRegressionTests(unittest.TestCase):
                 {"id": "init", "action": "control.set_var", "params": {"name": "c", "value": 0}},
                 {"id": "w", "action": "control.while", "params": {"condition": "c < 3", "max_iters": 10}},
                 {"id": "inc", "action": "control.set_var", "params": {"name": "c", "value": "{{= c + 1 }}"}},
-                {"id": "ck", "action": "control.assert", "params": {"actual": "{{c}}", "op": "eq", "expected": 3}},
+                {"id": "ck", "action": "testing.assert", "params": {"actual": "{{c}}", "op": "eq", "expected": 3}},
             ],
             "edges": [
                 {"from": "init", "to": "w"},
@@ -871,7 +872,7 @@ class KernelRegressionTests(unittest.TestCase):
                     {"id": "p1", "action": "reg.sleep_tag", "params": {"key": "a", "val": "A"}},
                     {"id": "p2", "action": "reg.sleep_tag", "params": {"key": "b", "val": "B"}},
                     {"id": "p3", "action": "reg.sleep_tag", "params": {"key": "shared", "val": "FROM_3"}},
-                    {"id": "j", "action": "control.assert", "params": {"actual": "{{a}}{{b}}{{shared}}", "op": "eq", "expected": "ABFROM_3"}, "join": True, "join_mode": "all"},
+                    {"id": "j", "action": "testing.assert", "params": {"actual": "{{a}}{{b}}{{shared}}", "op": "eq", "expected": "ABFROM_3"}, "join": True, "join_mode": "all"},
                 ],
                 "edges": [
                     {"from": "s", "to": "p1"},
@@ -898,7 +899,7 @@ class KernelRegressionTests(unittest.TestCase):
                     {"id": "s", "action": "control.set_var", "params": {"name": "base", "value": "1"}, "parallel": True},
                     {"id": "p1", "action": "control.set_var", "params": {"name": "same", "value": "V1"}},
                     {"id": "p2", "action": "control.set_var", "params": {"name": "same", "value": "V2"}},
-                    {"id": "j", "action": "control.assert", "params": {"actual": "{{same}}", "op": "eq", "expected": "V2"}, "join": True},
+                    {"id": "j", "action": "testing.assert", "params": {"actual": "{{same}}", "op": "eq", "expected": "V2"}, "join": True},
                 ],
                 "edges": [
                     {"from": "s", "to": "p1"},
@@ -1005,7 +1006,7 @@ class KernelRegressionTests(unittest.TestCase):
             res = self.engine.run(
                 {
                     "id": "reg_td_fail",
-                    "teardown": [{"id": "td1", "action": "control.assert", "params": {"actual": "a", "op": "eq", "expected": "b"}}],
+                    "teardown": [{"id": "td1", "action": "testing.assert", "params": {"actual": "a", "op": "eq", "expected": "b"}}],
                     "steps": [{"id": "s1", "action": "control.set_var", "params": {"name": "ok", "value": "1"}}],
                 },
                 listeners=[lis],
@@ -1044,8 +1045,8 @@ class KernelRegressionTests(unittest.TestCase):
                 {"id": "s3", "action": "control.set_var", "params": {"name": "after_skip", "value": "YES"}},
             ],
             "teardown": [
-                {"id": "td1", "action": "control.assert", "params": {"actual": "{{never_created_id}}", "op": "eq", "expected": "x"}, "skip_if_undefined": True},
-                {"id": "td2", "action": "control.assert", "params": {"actual": "{{after_skip}}", "op": "eq", "expected": "YES"}, "skip_if_undefined": ["after_skip"]},
+                {"id": "td1", "action": "testing.assert", "params": {"actual": "{{never_created_id}}", "op": "eq", "expected": "x"}, "skip_if_undefined": True},
+                {"id": "td2", "action": "testing.assert", "params": {"actual": "{{after_skip}}", "op": "eq", "expected": "YES"}, "skip_if_undefined": ["after_skip"]},
             ],
         })
         self.assertTrue(res["summary"]["overall_passed"])
@@ -1103,7 +1104,7 @@ class KernelRegressionTests(unittest.TestCase):
             "id": "reg_job_ok",
             "steps": [
                 {"id": "s1", "action": "control.set_var", "params": {"name": "x", "value": 1}},
-                {"id": "s2", "action": "control.assert", "params": {"actual": "{{x}}", "op": "eq", "expected": 1}},
+                {"id": "s2", "action": "testing.assert", "params": {"actual": "{{x}}", "op": "eq", "expected": 1}},
             ],
         })
         events = list(jm.iter_events(job["job_id"], heartbeat_s=1.0))
@@ -1195,7 +1196,7 @@ class KernelRegressionTests(unittest.TestCase):
             "project_id": "proj_alpha",
             "steps": [
                 {"id": "s1", "action": "control.set_var", "params": {"name": "x", "value": 1}},
-                {"id": "s2", "action": "control.assert", "params": {"actual": "{{x}}", "op": "eq", "expected": 1}},
+                {"id": "s2", "action": "testing.assert", "params": {"actual": "{{x}}", "op": "eq", "expected": 1}},
             ],
         })
         snap = jm.wait(job["job_id"], timeout_s=5.0)
@@ -1272,7 +1273,7 @@ class KernelRegressionTests(unittest.TestCase):
                 "project_id": "proj_alpha",
                 "steps": [
                     {"id": "s1", "action": "control.set_var", "params": {"name": "x", "value": 1}},
-                    {"id": "s2", "action": "control.assert", "params": {"actual": "{{x}}", "op": "eq", "expected": 1}},
+                    {"id": "s2", "action": "testing.assert", "params": {"actual": "{{x}}", "op": "eq", "expected": 1}},
                 ],
             })
             snap = ui_server.JOB_MANAGER.wait(job["job_id"], timeout_s=5.0)
@@ -1324,7 +1325,7 @@ class KernelRegressionTests(unittest.TestCase):
                     {"id": "s", "action": "control.set_var", "params": {"name": "base", "value": "1"}, "parallel": True},
                     {"id": "p1", "action": "control.set_var", "params": {"name": "same", "value": "V1"}},
                     {"id": "p2", "action": "control.set_var", "params": {"name": "same", "value": "V2"}},
-                    {"id": "j", "action": "control.assert", "params": {"actual": "{{same}}", "op": "eq", "expected": "V2"}, "join": True},
+                    {"id": "j", "action": "testing.assert", "params": {"actual": "{{same}}", "op": "eq", "expected": "V2"}, "join": True},
                 ],
                 "edges": [
                     {"from": "s", "to": "p1"},
@@ -1366,7 +1367,7 @@ class KernelRegressionTests(unittest.TestCase):
                     {"id": "s", "action": "control.set_var", "params": {"name": "k", "value": "1"}, "parallel": True},
                     {"id": "p1", "action": "reg.nested_mut", "params": {"val": "A"}},
                     {"id": "p2", "action": "reg.nested_mut", "params": {"val": "B", "fail": True}},
-                    {"id": "j", "action": "control.assert", "params": {"actual": "{{bag.items}}", "op": "eq", "expected": ["B"]}, "join": True, "join_mode": "all"},
+                    {"id": "j", "action": "testing.assert", "params": {"actual": "{{bag.items}}", "op": "eq", "expected": ["B"]}, "join": True, "join_mode": "all"},
                 ],
                 "edges": [
                     {"from": "s", "to": "p1"},
@@ -1429,7 +1430,7 @@ class KernelRegressionTests(unittest.TestCase):
         res = self.engine.run({
             "id": "r_fail",
             "resources": {"default": {"type": "spy_res", "tag": "fail"}},
-            "steps": [{"id": "s1", "action": "control.assert", "params": {"actual": "1", "op": "eq", "expected": "2"}}],
+            "steps": [{"id": "s1", "action": "testing.assert", "params": {"actual": "1", "op": "eq", "expected": "2"}}],
         })
         self.assertFalse(res["summary"]["overall_passed"])
         self.assertEqual(log, [("fail", "connect"), ("fail", "disconnect")])
@@ -1786,7 +1787,7 @@ class KernelRegressionTests(unittest.TestCase):
                 "enabled_plugins": ["http"],
             })
             self.assertIn("control", p["enabled_plugins"])
-            self.assertIn("reporters", p["enabled_plugins"])
+            self.assertNotIn("reporters", p["enabled_plugins"])
             self.assertIn("http", p["enabled_plugins"])
             self.assertNotIn("scp", p["enabled_plugins"])
             self.assertEqual(len(list_projects(root)), 1)
@@ -1837,7 +1838,7 @@ class KernelRegressionTests(unittest.TestCase):
 
     def test_diff_check_track_and_ignore_keys(self) -> None:
         from types import SimpleNamespace
-        from scptest.plugins.control import DiffCheckStep
+        from scptest.plugins.testing import DiffCheckStep
 
         class _FakeRes:
             def __init__(self, data):
@@ -2253,10 +2254,10 @@ class KernelRegressionTests(unittest.TestCase):
             "net.tcp_exchange",
             "net.udp_exchange",
             "net.modbus_exchange",
-            "control.all_equal",
+            "testing.all_equal",
             "control.collect",
-            "control.aggregate",
-            "control.compare_ledgers",
+            "testing.aggregate",
+            "testing.compare_ledgers",
         ):
             self.assertTrue(reg.has_step(act), f"missing {act}")
 
@@ -2299,13 +2300,13 @@ class KernelRegressionTests(unittest.TestCase):
                             },
                             "save_as": "rx",
                         },
-                        {"id": "eq1", "action": "control.all_equal", "params": {"values": ["{{rx}}", "OK:HI"]}},
+                        {"id": "eq1", "action": "testing.all_equal", "params": {"values": ["{{rx}}", "OK:HI"]}},
                         {"id": "c1", "action": "control.collect", "params": {"name": "lats", "value": 100}},
                         {"id": "c2", "action": "control.collect", "params": {"name": "lats", "value": 200}},
-                        {"id": "ag1", "action": "control.aggregate", "params": {"name": "lats", "max_p95": 250, "min_count": 2}},
+                        {"id": "ag1", "action": "testing.aggregate", "params": {"name": "lats", "max_p95": 250, "min_count": 2}},
                         {
                             "id": "lg1",
-                            "action": "control.compare_ledgers",
+                            "action": "testing.compare_ledgers",
                             "params": {"ledgers": {"sent": {"actual": 1, "expected": 1}, "recv": {"actual": 1, "expected": 1}}},
                         },
                     ],
@@ -2335,7 +2336,7 @@ class KernelRegressionTests(unittest.TestCase):
                 "name": "线性测试流程",
                 "steps": [
                     {"id": "s1", "action": "control.set_var", "label": "设变量", "params": {"name": "a", "value": "1"}, "save_as": "v1", "timeout_s": 5},
-                    {"id": "s2", "action": "control.assert", "label": "校验", "params": {"actual": "{{a}}", "op": "eq", "expected": "1"}, "when": "True", "on_error": "continue"},
+                    {"id": "s2", "action": "testing.assert", "label": "校验", "params": {"actual": "{{a}}", "op": "eq", "expected": "1"}, "when": "True", "on_error": "continue"},
                 ],
             }
             fpath = fdir / "lin_demo.yaml"
@@ -2409,12 +2410,13 @@ class KernelRegressionTests(unittest.TestCase):
         from scptest.flow_store import infer_category
 
         pack_map = {p["id"]: p for p in get_plugin_packs()}
-        for pid in ("control", "reporters", "http", "scp", "shell", "net", "probe", "perf", "human", "manual", "desktop", "browser"):
+        for pid in ("control", "reporters", "http", "shell", "net", "probe", "perf", "human", "manual", "desktop", "browser"):
             self.assertIn(pid, pack_map)
-        self.assertIn("scp_ui.", pack_map["scp"]["step_prefixes"])
-        self.assertIn("scp.", pack_map["scp"]["step_prefixes"])
+        if "scp" in pack_map:
+            self.assertIn("scp_ui.", pack_map["scp"]["step_prefixes"])
+            self.assertIn("scp.", pack_map["scp"]["step_prefixes"])
         self.assertTrue(pack_map["control"]["locked"])
-        self.assertTrue(pack_map["reporters"]["locked"])
+        self.assertFalse(pack_map["reporters"]["locked"])
 
         # 无 PACK_META 的第三方插件也应自动推导包元数据
         class _DummyStep(StepPlugin):
@@ -2535,6 +2537,184 @@ class KernelRegressionTests(unittest.TestCase):
             self.assertEqual(load_project_interface(root, "demo", "probe_demo")["kind"], "probe")
             self.assertTrue(delete_project_interface(root, "demo", "probe_demo"))
             self.assertEqual(list_project_interfaces(root, "demo"), [])
+
+
+
+    def test_utils_split_and_registry_extension_hooks(self) -> None:
+        import argparse
+        from fastapi import APIRouter, FastAPI
+        from fastapi.testclient import TestClient
+        from scptest.core import PluginRegistry, ResultListener
+        from scptest.core import assertions as core_assertions
+        from scptest.core import utils as core_utils
+
+        # 1. core.utils 拆分与 assertions 兼容转发
+        self.assertIs(core_assertions.default_root_dir, core_utils.default_root_dir)
+        self.assertIs(core_assertions.validate_params, core_utils.validate_params)
+        self.assertIs(core_assertions.redact_sensitive, core_utils.redact_sensitive)
+        self.assertIs(core_assertions.validate_json_schema, core_utils.validate_json_schema)
+
+        # 2. 带参/无参 Listener 工厂与按 pack 过滤排序装配
+        class _NoArgListener(ResultListener):
+            pass
+
+        class _ArgListener(ResultListener):
+            def __init__(self, project_id: str = "default") -> None:
+                self.project_id = project_id
+
+        reg = PluginRegistry()
+        reg._invoke_register(
+            "pack_a",
+            lambda r: (
+                r.register_listener_factory("lis_b", _NoArgListener, auto_attach=True, order=20),
+                r.register_listener_factory("lis_a", _ArgListener, auto_attach=True, order=10),
+                r.register_listener_factory("lis_manual", _NoArgListener, auto_attach=False, order=5),
+            ),
+            {"id": "pack_a", "name": "Pack A"},
+        )
+        reg._invoke_register(
+            "pack_b",
+            lambda r: r.register_listener_factory("lis_c", _ArgListener, auto_attach=True, order=1),
+            {"id": "pack_b", "name": "Pack B"},
+        )
+        created = reg.create_listeners_for_packs(["pack_a"], project_id="p_demo", unused_kw=123)
+        self.assertEqual(len(created), 2)
+        self.assertIsInstance(created[0], _ArgListener)
+        self.assertEqual(created[0].project_id, "p_demo")
+        self.assertIsInstance(created[1], _NoArgListener)
+
+        # 3. CLI 扩展钩子挂载与异常隔离
+        def _cli_ok(subparsers, cli_ctx):
+            p = subparsers.add_parser("hello")
+            p.set_defaults(_handler=lambda a: 0)
+
+        def _cli_bad(subparsers, cli_ctx):
+            raise RuntimeError("broken cli hook")
+
+        reg.register_cli_hook("ok_cli", _cli_ok)
+        reg.register_cli_hook("bad_cli", _cli_bad)
+        parser = argparse.ArgumentParser()
+        sub = parser.add_subparsers(dest="cmd", required=True)
+        reg.mount_cli(sub, {"registry": reg})
+        parsed = parser.parse_args(["hello"])
+        self.assertEqual(parsed._handler(parsed), 0)
+        self.assertTrue(any(e["source"] == "cli_hook:bad_cli" for e in reg.list_load_errors()))
+
+        # 4. Router 扩展钩子挂载与异常隔离
+        def _router_ok(api_ctx):
+            rt = APIRouter()
+            @rt.get("/api/ext/ping")
+            def _ping():
+                return {"ok": True, "tag": api_ctx.get("tag")}
+            return rt
+
+        def _router_bad(api_ctx):
+            raise RuntimeError("broken router hook")
+
+        reg.register_router_hook("ok_router", _router_ok)
+        reg.register_router_hook("bad_router", _router_bad)
+        app = FastAPI()
+        reg.mount_routers(app, {"tag": "ext_v1"})
+        client = TestClient(app)
+        resp = client.get("/api/ext/ping")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json(), {"ok": True, "tag": "ext_v1"})
+        self.assertTrue(any(e["source"] == "router_hook:bad_router" for e in reg.list_load_errors()))
+
+
+
+    def test_reporters_plugin_extensions_and_scp_residue_removed(self) -> None:
+        from scptest import cli, ui_server
+        from scptest.core import get_default_registry
+        from scptest.core.projects import _detect_items_kind
+
+        reg = get_default_registry()
+        self.assertIn("reporters_cli", reg.list_cli_hooks())
+        self.assertIn("reporters_api", reg.list_router_hooks())
+
+        # cli.py 已无 SCP 硬编码命令，且 report/replay 通过 reporters_cli 钩子挂载
+        parser = cli.build_parser(reg)
+        parsed_rep = parser.parse_args(["report", "list", "--project", "hub", "--json"])
+        self.assertTrue(callable(getattr(parsed_rep, "_handler", None)))
+        parsed_rpl = parser.parse_args(["replay", "run_1", "--project", "hub", "--json"])
+        self.assertTrue(callable(getattr(parsed_rpl, "_handler", None)))
+        self.assertFalse(hasattr(cli, "_load_scp_attr"))
+
+        # ui_server.py 已通过 mount_routers 挂载 reporters 4 个汇总路由，且移除 /api/device/image
+        route_paths = set(ui_server.app.openapi()["paths"].keys())
+        self.assertIn("/api/projects/{project_id}/offline_report.zip", route_paths)
+        self.assertIn("/api/projects/{project_id}/summary_cases.csv", route_paths)
+        self.assertIn("/api/projects/{project_id}/summary_cases.json", route_paths)
+        self.assertIn("/api/projects/{project_id}/summary_report.html", route_paths)
+        self.assertNotIn("/api/device/image", route_paths)
+
+        # projects._detect_items_kind 不再默认回退为 "scp"
+        self.assertEqual(_detect_items_kind({"items": []}, source="configs"), "config_set")
+        self.assertEqual(_detect_items_kind({"model": "X1", "items": []}, source="root"), "items")
+        self.assertEqual(_detect_items_kind({"kind": "scp", "items": []}, source="root"), "scp")
+
+
+
+    def test_neutral_kernel_semantics_and_compat_aliases(self) -> None:
+        from scptest.core import (
+            GenericEngine,
+            PluginRegistry,
+            StepPlugin,
+            StepResult,
+            classify_execution_status,
+            classify_run_status,
+            record_ok,
+        )
+
+        # 1. StepResult 仅传 ok 时自动派生 passed，测试插件传 ok=True, passed=False 时 is_ok 为 False
+        r_ok = StepResult(ok=True, actual="done")
+        self.assertTrue(r_ok.passed)
+        self.assertTrue(r_ok.is_ok)
+
+        r_err = StepResult(ok=False, error="boom")
+        self.assertFalse(r_err.passed)
+        self.assertFalse(r_err.is_ok)
+
+        r_assert_fail = StepResult(ok=True, passed=False, error="mismatch")
+        self.assertFalse(r_assert_fail.is_ok)
+        self.assertFalse(record_ok(r_assert_fail.to_record(1, "n1", "a", "l", {})))
+
+        # 2. classify_execution_status 中性归类 + classify_run_status 测试域适配
+        self.assertEqual(classify_execution_status({"ok": True, "exec_status": "completed"}), "ok")
+        self.assertEqual(classify_run_status({"ok": True, "exec_status": "completed"}), "pass")
+        self.assertEqual(classify_execution_status({"ok": True, "teardown_error": True}), "error")
+        self.assertEqual(classify_execution_status({"ok": False, "exec_status": "cancelled"}), "warn")
+
+        # 3. 引擎输出中性字段（exec_status / ok / ok_count / error_count）并保持兼容别名
+        class _NeutralOkStep(StepPlugin):
+            action = "demo.ok"
+            def execute(self, ctx, params):
+                return StepResult(ok=True, actual="hi")
+
+        class _NeutralFailStep(StepPlugin):
+            action = "demo.fail"
+            def execute(self, ctx, params):
+                return StepResult(ok=False, error="bad")
+
+        reg = PluginRegistry()
+        reg.register_step(_NeutralOkStep())
+        reg.register_step(_NeutralFailStep())
+        eng = GenericEngine(reg)
+
+        res_ok = eng.run({"id": "p_ok", "steps": [{"id": "s1", "action": "demo.ok"}]})
+        self.assertTrue(res_ok["summary"]["ok"])
+        self.assertEqual(res_ok["summary"]["exec_status"], "completed")
+        self.assertEqual(res_ok["summary"]["ok_count"], 1)
+        self.assertEqual(res_ok["summary"]["error_count"], 0)
+        self.assertTrue(res_ok["summary"]["overall_passed"])
+        self.assertTrue(res_ok["node_status"]["s1"]["ok"])
+
+        res_bad = eng.run({"id": "p_bad", "steps": [{"id": "s1", "action": "demo.fail"}]})
+        self.assertFalse(res_bad["summary"]["ok"])
+        self.assertEqual(res_bad["summary"]["exec_status"], "error")
+        self.assertEqual(res_bad["summary"]["error_count"], 1)
+        self.assertFalse(res_bad["summary"]["overall_passed"])
+        self.assertFalse(res_bad["node_status"]["s1"]["ok"])
 
 
 if __name__ == "__main__":

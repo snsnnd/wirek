@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>TestHub Studio · 通用插件化自动化测试工作台</title>
+  <title>Studio · 通用插件化工作台</title>
   <link rel="stylesheet" href="/static/css/base.css?v=studio9" />
   <link rel="stylesheet" href="/static/css/flow.css?v=studio10" />
   <link rel="stylesheet" href="/static/css/components.css?v=studio18" />
@@ -17,7 +17,7 @@
         <div class="brand-mark">TH</div>
         <div class="brand-text" style="min-width:0">
           <div class="brand-title">TestHub</div>
-          <div class="brand-sub">Automation Studio</div>
+          <div class="brand-sub">Plugin Runtime</div>
         </div>
       </div>
 
@@ -27,8 +27,7 @@
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
           </span>
           <div class="nav-text">
-            <div class="nav-label">项目总览</div>
-            <div class="nav-desc">测试方案与汇总看板</div>
+            <div class="nav-label">总览</div>
           </div>
         </button>
 
@@ -37,8 +36,7 @@
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="15" y="9" width="6" height="6" rx="1.5"/><rect x="3" y="15" width="6" height="6" rx="1.5"/><path d="M9 6h3v6h3M9 18h3v-6"/></svg>
           </span>
           <div class="nav-text">
-            <div class="nav-label">流程编排</div>
-            <div class="nav-desc">DAG 画布与运行控制</div>
+            <div class="nav-label">流程</div>
           </div>
         </button>
 
@@ -47,8 +45,7 @@
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l3 3h4a2 2 0 0 1 2 2v4l-3 3 3 3v4a2 2 0 0 1-2 2h-4l-3-3-3 3H5a2 2 0 0 1-2-2v-4l3-3-3-3V7a2 2 0 0 1 2-2h4z"/></svg>
           </span>
           <div class="nav-text">
-            <div class="nav-label">插件中心</div>
-            <div class="nav-desc">项目开关与用法详情</div>
+            <div class="nav-label">插件</div>
           </div>
         </button>
 
@@ -57,8 +54,7 @@
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>
           </span>
           <div class="nav-text">
-            <div class="nav-label">接口库</div>
-            <div class="nav-desc">项目专属 OpenAPI / SCP</div>
+            <div class="nav-label">接口</div>
           </div>
         </button>
 
@@ -67,19 +63,18 @@
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 14l4-4 4 4 5-6"/></svg>
           </span>
           <div class="nav-text">
-            <div class="nav-label">运行报告</div>
-            <div class="nav-desc">状态筛选、明细与 Diff</div>
+            <div class="nav-label">记录</div>
           </div>
         </button>
       </nav>
 
       <div class="rail-status">
         <div class="between">
-          <span style="font-size:12px;font-weight:600">通用微内核 v3</span>
+          <span style="font-size:12px;font-weight:600">内核 v3</span>
           <span class="badge pass" id="railStatusBadge">就绪</span>
         </div>
         <div class="rail-status-meta" id="railStatusMeta">加载中...</div>
-        <button class="rail-status-btn" onclick="openMcpHint()">MCP Agent 接入命令</button>
+        <button class="rail-status-btn" onclick="openMcpHint()">MCP 接入</button>
       </div>
       <button class="rail-status-mini" onclick="openMcpHint()" title="通用微内核 v3 就绪 · 点击查看 MCP 接入命令">
         <span class="status-dot-ok"></span>
@@ -103,7 +98,7 @@
           <div class="ctx-pill">
             <label>环境</label>
             <select id="ctxEnv" onchange="onEnvChange()" style="min-width:120px">
-              <option value="">未使用环境</option>
+              <option value="">无环境</option>
             </select>
             <button class="icon-mini-btn" title="查看 / 编辑环境变量与目标地址" onclick="openEnvModal()">✎</button>
           </div>
@@ -141,15 +136,14 @@
         <section id="view-overview" class="studio-view active">
           <div class="section-head">
             <div>
-              <h2>项目总览 · 测试方案</h2>
-              <p>项目 <b id="overviewProjLabel"></b> 执行覆盖率、分类汇总与最近失败项</p>
+              <h2>总览 <span class="muted" id="overviewProjLabel" style="font-size:12px;font-weight:500"></span></h2>
             </div>
             <div class="row">
               <select id="ovEnvFilter" onchange="setOverviewEnv(this.value)" title="按环境 / 设备版本筛选总览与导出范围" style="padding:4px 8px;font-size:11.5px;border-radius:8px;border:1px solid var(--line-strong);background:var(--surface)"><option value="all">全部环境</option></select>
-              <button class="btn btn-sm" onclick="loadReports()">刷新数据</button>
-              <button class="btn btn-sm" onclick="downloadOfflineReportZip()">导出离线报告包</button>
-              <button class="btn btn-sm" onclick="openProjectSummaryReport()">查看综合报告</button>
-              <button class="btn btn-sm btn-primary" onclick="switchView('flow')">进入流程编排</button>
+              <button class="btn btn-sm" onclick="loadReports()">刷新</button>
+              <button class="btn btn-sm" onclick="downloadOfflineReportZip()">导出归档</button>
+              <button class="btn btn-sm" onclick="openProjectSummaryReport()">汇总报告</button>
+              <button class="btn btn-sm btn-primary" onclick="switchView('flow')">编排流程</button>
             </div>
           </div>
           <div id="overviewContainer" style="overflow-y:auto;flex:1;padding-bottom:12px"></div>
@@ -180,10 +174,9 @@
             <div class="popover-panel popover-plugins" id="openapiPopover" style="width:420px;max-width:92vw">
               <div class="popover-head">
                 <div class="between">
-                  <b style="font-size:12.5px">从 OpenAPI 生成测试流程草稿</b>
+                  <b style="font-size:12.5px">导入 OpenAPI</b>
                   <button class="btn btn-sm" style="padding:2px 7px" onclick="closePopovers()">×</button>
                 </div>
-                <div class="muted" style="font-size:11px;margin-top:4px">自动识别 Bearer 鉴权、If-Match、ETag 提取与必填 JSON 模板；生成后自动保存为当前项目流程并同步到接口库。</div>
               </div>
               <div class="popover-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px">
                 <div class="insp-field"><label>OpenAPI 文件 (.json / .yaml)</label><input type="file" id="oasFile" accept=".json,.yaml,.yml" style="font-size:11.5px" /></div>
@@ -203,17 +196,11 @@
             <div class="popover-panel popover-plugins" id="hooksPopover" style="width:480px;max-width:92vw">
               <div class="popover-head">
                 <div class="between">
-                  <b style="font-size:12.5px">生命周期钩子 (setup / teardown)</b>
+                  <b style="font-size:12.5px">钩子 (setup / teardown)</b>
                   <button class="btn btn-sm" style="padding:2px 7px" onclick="closePopovers()">×</button>
                 </div>
-                <div class="muted" style="font-size:11px;margin-top:4px">setup 在主流程前执行；teardown 无论成功/失败/取消都会执行。</div>
               </div>
               <div class="popover-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:10px">
-                <div class="help-box">
-                  <b>怎么用：</b>setup / teardown 都是「步骤数组」，每个元素和画布节点同格式：<code>{"id":"唯一ID","action":"插件步骤","label":"名称","params":{...}}</code>。<br/>
-                  · <b>setup</b>：主流程开始前按顺序执行（如登录拿 token），默认任一步失败即停止主流程。<br/>
-                  · <b>teardown</b>：无论主流程成功、失败、被取消都会执行（如删除测试数据、登出）；建议给清理步骤加 <code>"when": "created_id"</code> 或 <code>"skip_if_undefined": true</code>，避免变量未定义时发出字面量请求。
-                </div>
                 <div>
                   <div class="between" style="margin-bottom:4px">
                     <label style="font-size:11.5px;font-weight:600">setup (JSON 数组)</label>
@@ -255,7 +242,7 @@
             <div class="popover-panel popover-plugins" id="pluginPopover">
               <div class="popover-head">
                 <div class="between" style="margin-bottom:8px">
-                  <b style="font-size:12.5px">添加节点（仅已启用插件）</b>
+                  <b style="font-size:12.5px">添加节点</b>
                   <button class="btn btn-sm" style="padding:2px 7px" onclick="switchView('plugins')">管理开关</button>
                 </div>
                 <input type="text" id="pluginSearch" placeholder="搜索步骤名称或 action..." style="width:100%" oninput="renderPalette()" />
@@ -268,7 +255,7 @@
             <div class="card canvas-stage" id="canvasStage">
               <svg class="canvas-svg" id="canvasSvg"></svg>
               <div id="canvasNodes"></div>
-              <div class="canvas-hint">拖动调整位置 · 右圆点拉线到左圆点连线 · 点击连线删除 · 点空白收起右侧栏</div>
+              <div class="canvas-hint">拖拽移动 · 右点连左点 · 点击连线删除</div>
               <div class="run-hud" id="runHud" style="display:none">
                 <div class="run-hud-head">
                   <div class="row" style="min-width:0">
@@ -299,8 +286,7 @@
         <section id="view-plugins" class="studio-view">
           <div class="section-head">
             <div>
-              <h2>插件中心</h2>
-              <p>为当前项目 <b id="pluginProjLabel"></b> 启停插件包；点击任意组件卡片查看用法、参数与示例</p>
+              <h2>插件 <span class="muted" id="pluginProjLabel" style="font-size:12px;font-weight:500"></span></h2>
             </div>
             <div class="pill-bar" id="pluginFilterBar" style="flex-wrap:wrap">
               <button class="pill-tab active" data-cat="all" onclick="setPluginFilter('all')">全部</button>
@@ -310,7 +296,7 @@
           <div class="pack-grid" id="pluginPackGrid"></div>
 
           <div class="between" style="margin:14px 0 8px;flex-shrink:0">
-            <div style="font-size:12.5px;font-weight:600;color:var(--ink-2)">已注册组件（点击查看详情）</div>
+            <div style="font-size:12.5px;font-weight:600;color:var(--ink-2)">组件</div>
             <span class="muted" style="font-size:11.5px" id="pluginComponentCount"></span>
           </div>
           <div class="plugin-scroll">
@@ -322,8 +308,7 @@
         <section id="view-interfaces" class="studio-view">
           <div class="section-head">
             <div>
-              <h2>接口库</h2>
-              <p>当前项目 <b id="ifProjLabel"></b> 专属接口定义（自动识别 OpenAPI 与 SCP 配置集）</p>
+              <h2>接口 <span class="muted" id="ifProjLabel" style="font-size:12px;font-weight:500"></span></h2>
             </div>
             <div class="row">
               <select id="ifConfigSelect" onchange="loadSelectedInterface()"></select>
@@ -350,8 +335,7 @@
         <section id="view-reports" class="studio-view">
           <div class="section-head">
             <div>
-              <h2>运行报告与复现包</h2>
-              <p>项目 <b id="repProjLabel"></b> 历史运行，左侧色条与标签一眼区分状态</p>
+              <h2>运行记录 <span class="muted" id="repProjLabel" style="font-size:12px;font-weight:500"></span></h2>
             </div>
             <div class="row">
               <input type="text" id="reportSearch" placeholder="搜索流程名/运行ID..." oninput="setReportSearch(this.value)" style="width:160px;padding:4px 8px;font-size:11.5px" />
@@ -373,7 +357,7 @@
               <div id="reportList" class="flow-list" style="overflow-y:auto;display:flex;flex-direction:column;gap:6px"></div>
             </div>
             <div class="card card-pad" style="overflow-y:auto" id="reportDetail">
-              <div class="empty-state">选择左侧一条运行记录，或点击右上角「运行」生成报告</div>
+              <div class="empty-state">暂无选中记录</div>
             </div>
           </div>
         </section>
@@ -405,8 +389,8 @@
           <div class="insp-field" style="flex:1;margin:0"><label>分类 category</label><input id="ifiCategory" list="ifiCatList" placeholder="如 http / 基本参数" /><datalist id="ifiCatList"></datalist></div>
         </div>
         <div class="row" style="gap:10px">
-          <div class="insp-field" style="flex:1;margin:0"><label>组件 / 方法 component</label><input id="ifiComponent" class="mono" placeholder="如 GET 或 C语言脚本组件-1" /></div>
-          <div class="insp-field" style="flex:1;margin:0"><label>属性 / 路径 attr</label><input id="ifiAttr" class="mono" placeholder="如 /health 或 读码超时时间(ms)" /></div>
+          <div class="insp-field" style="flex:1;margin:0"><label>组件 / 方法 component</label><input id="ifiComponent" class="mono" placeholder="如 GET / resource" /></div>
+          <div class="insp-field" style="flex:1;margin:0"><label>属性 / 路径 attr</label><input id="ifiAttr" class="mono" placeholder="如 /health 或 key" /></div>
         </div>
         <div class="row" style="gap:10px">
           <div class="insp-field" style="flex:1;margin:0"><label>类型 type</label><input id="ifiType" class="mono" placeholder="如 http / tcp / string / 1" /></div>
@@ -450,7 +434,7 @@
           <label>标签 tags（用逗号或空格分隔）</label>
           <input id="fmTags" placeholder="如：只读, 核心链路, BUG-01" />
         </div>
-        <div class="insp-field" style="margin:0"><label>说明（可选）</label><textarea id="fmDesc" rows="3" style="width:100%;font-size:12px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;resize:vertical" placeholder="流程测试目的与覆盖范围"></textarea></div>
+        <div class="insp-field" style="margin:0"><label>说明（可选）</label><textarea id="fmDesc" rows="3" style="width:100%;font-size:12px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;resize:vertical" placeholder="说明"></textarea></div>
         <div id="fmErr" style="font-size:11.5px;color:#b91c1c"></div>
       </div>
       <div class="modal-foot">
@@ -500,7 +484,7 @@
       <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
         <div class="insp-field"><label>项目 ID（英文/数字/下划线）</label><input type="text" id="newProjId" class="mono" placeholder="如 my_service" /></div>
         <div class="insp-field"><label>显示名称</label><input type="text" id="newProjName" placeholder="如 我的 API 服务" /></div>
-        <div class="insp-field"><label>说明（可选）</label><input type="text" id="newProjDesc" placeholder="项目测试目标简述" /></div>
+        <div class="insp-field"><label>说明（可选）</label><input type="text" id="newProjDesc" placeholder="简述" /></div>
         <div class="insp-field">
           <label>启用插件包</label>
           <div id="newProjPacks" style="display:flex;flex-wrap:wrap;gap:6px"></div>

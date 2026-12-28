@@ -20,7 +20,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from ...core.assertions import default_root_dir, eval_condition
+from ...core.assertions import eval_condition
+from ...core.utils import default_root_dir
 from ...core.contracts import Attachment, Metric, StepPlugin, StepResult
 from ...core.registry import PluginRegistry
 

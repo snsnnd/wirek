@@ -425,9 +425,10 @@ def build_project_summary_html(
             else:
                 st_b = "<span class='badge none'>待执行</span>"
             rpt_l = f"<a href='{html.escape(_rpt_href(lat['run_id']))}' target='_blank'>详细报告 ↗</a>" if lat else "—"
+            dtag = ' <span class="tag danger">破坏性</span>' if rec['destructive'] else ''
             bug_rows_html.append(
                 f"<tr><td><b>{html.escape(bid)}</b></td>"
-                f"<td>{html.escape(rec['name'])}{' <span class=\"tag danger\">破坏性</span>' if rec['destructive'] else ''}</td>"
+                f"<td>{html.escape(rec['name'])}{dtag}</td>"
                 f"<td>{html.escape(rec['category'])}</td>"
                 f"<td>{st_b}</td>"
                 f"<td>{rpt_l}</td></tr>"
@@ -448,11 +449,12 @@ def build_project_summary_html(
         err_li = "".join(f"<li>{html.escape(e)}</li>" for e in rec["failed_errs"]) or "<li class='muted'>未提取到具体步骤错误信息，请打开单次报告查看附件。</li>"
         when = lat["ts"].replace("T", " ")[:19] if lat else "—"
         rpt_href = html.escape(_rpt_href(lat["run_id"])) if lat else "#"
+        dtag = '<span class="tag danger">破坏性</span>' if rec['destructive'] else ''
         failed_detail_html.append(
             f"<div class='fail-card'>"
             f"<div class='fail-head'>"
             f"<div><b>{html.escape(rec['name'])}</b> <span class='tag'>{html.escape(rec['category'])}</span>"
-            f"{'<span class=\"tag danger\">破坏性</span>' if rec['destructive'] else ''}"
+            f"{dtag}"
             f"<span class='trend {rec['trend_cls']}'>{html.escape(rec['trend_lbl'])}</span></div>"
             f"<div class='meta'>{s.get('passed', 0)}/{s.get('total', 0)} 通过 · {html.escape(when)} · <a href='{rpt_href}' target='_blank'>单次报告 ↗</a></div>"
             f"</div><ul class='err-list'>{err_li}</ul></div>"
@@ -475,11 +477,12 @@ def build_project_summary_html(
             for h in reversed(rec["history"])
         ) or "<span class='muted'>—</span>"
         link = f"<a href='{html.escape(_rpt_href(lat['run_id']))}' target='_blank'>详细报告 ↗</a>" if lat else "—"
+        dtag = ' <span class="tag danger">破坏性</span>' if rec['destructive'] else ''
         matrix_html.append(
             f"<tr class='{'row-fail' if rec['status'] == 'fail' else ''}'>"
             f"<td class='num muted'>{idx}</td>"
             f"<td>{html.escape(rec['category'])}</td>"
-            f"<td><b>{html.escape(rec['name'])}</b>{' <span class=\"tag danger\">破坏性</span>' if rec['destructive'] else ''}</td>"
+            f"<td><b>{html.escape(rec['name'])}</b>{dtag}</td>"
             f"<td>{st_badge}</td>"
             f"<td><span class='trend {rec['trend_cls']}'>{html.escape(rec['trend_lbl'])}</span></td>"
             f"<td class='num'>{ratio}</td>"

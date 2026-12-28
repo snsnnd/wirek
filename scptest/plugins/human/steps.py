@@ -14,7 +14,6 @@
 from __future__ import annotations
 
 import ctypes
-import ctypes.wintypes as wt
 import math
 import random
 import time
@@ -29,9 +28,6 @@ from ..desktop import (
     _MOUSEEVENTF_RIGHTDOWN,
     _MOUSEEVENTF_RIGHTUP,
     _VK_MAP,
-    _INPUT,
-    _INPUT_UNION,
-    _MOUSEINPUT,
     _require_win,
     _send_unicode_units,
     _send_vk,
@@ -40,6 +36,13 @@ from ..desktop import (
     find_window,
     focus_window_by_hwnd,
 )
+
+if _IS_WIN:
+    import ctypes.wintypes as wt
+    from ..desktop import _INPUT, _INPUT_UNION, _MOUSEINPUT
+else:
+    wt = None  # type: ignore[assignment]
+    _INPUT = _INPUT_UNION = _MOUSEINPUT = None  # type: ignore[assignment]
 from ..desktop.input_lock import InputLockManager
 from .motion import (
     PROFILES,
@@ -59,6 +62,7 @@ _WHEEL_DELTA = 120
 
 
 def _mouse_event_flag(flag: int, mouse_data: int = 0) -> None:
+    _require_win()
     inp = _INPUT(
         type=0,
         u=_INPUT_UNION(mi=_MOUSEINPUT(dx=0, dy=0, mouseData=mouse_data, dwFlags=flag, time=0, dwExtraInfo=None)),

@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
 """
 插件注册中心（PluginRegistry）
-负责管理与自动发现四类插件：
+负责管理与自动发现四类核心插件以及三类宿主扩展钩子：
   - StepPlugin       （原子步骤/关键字）
   - ResourcePlugin   （被测资源/设备/服务驱动）
   - ImporterPlugin   （接口描述导入器）
-  - ResultListener   （运行生命周期事件监听器）
+  - ResultListener   （运行生命周期事件监听器，支持带参工厂与按项目动态装配）
+  - CLI Hooks        （插件自定义 CLI 子命令）
+  - Router Hooks     （插件自定义 FastAPI APIRouter）
 支持两种自动发现来源：
   1. 本地包（如 scptest.plugins，单模块故障隔离）
   2. Python entry_points（group="scptest.plugins"，支持第三方 pip 包扩展）
@@ -13,7 +15,13 @@
 from __future__ import annotations
 
 import importlib
+import importlib.util
+import json
+import os
+import sys
+from pathlib import Path
 import importlib.metadata
+import inspect
 import pkgutil
 import threading
 from typing import Any, Callable, Type
@@ -26,13 +34,35 @@ from .contracts import (
 )
 
 
+def _call_with_filtered_kwargs(fn: Callable[..., Any], kwargs: dict[str, Any]) -> Any:
+    """仅传递目标可调用对象声明接受的关键字参数，兼容无参工厂与 **kwargs 工厂。"""
+    if not kwargs:
+        return fn()
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return fn(**kwargs)
+    params = sig.parameters
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return fn(**kwargs)
+    accepted = {
+        k: v
+        for k, v in kwargs.items()
+        if k in params and params[k].kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+    }
+    return fn(**accepted)
+
+
 class PluginRegistry:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._steps: dict[str, StepPlugin] = {}
         self._resources: dict[str, Type[ResourcePlugin]] = {}
         self._importers: dict[str, ImporterPlugin] = {}
-        self._listeners: dict[str, Callable[[], ResultListener]] = {}
+        self._listeners: dict[str, Callable[..., ResultListener]] = {}
+        self._listener_meta: dict[str, dict[str, Any]] = {}
+        self._cli_hooks: dict[str, Callable[[Any, dict[str, Any]], None]] = {}
+        self._router_hooks: dict[str, Callable[[dict[str, Any]], Any]] = {}
         self._packs: dict[str, dict[str, Any]] = {}
         self._loaded_packages: set[str] = set()
         self._loaded_ep_groups: set[str] = set()
@@ -43,6 +73,7 @@ class PluginRegistry:
             raise ValueError(f"StepPlugin 缺少 action: {step}")
         with self._lock:
             self._steps[step.action] = step
+
 
     def register_resource(self, resource_cls: Type[ResourcePlugin]) -> None:
         if not resource_cls.resource_type:
@@ -56,9 +87,68 @@ class PluginRegistry:
         with self._lock:
             self._importers[importer.importer_id] = importer
 
-    def register_listener_factory(self, listener_id: str, factory: Callable[[], ResultListener]) -> None:
+    def register_listener_factory(
+        self,
+        listener_id: str,
+        factory: Callable[..., ResultListener],
+        *,
+        auto_attach: bool = True,
+        order: int = 100,
+    ) -> None:
+        if not listener_id:
+            raise ValueError("register_listener_factory 缺少 listener_id")
         with self._lock:
             self._listeners[listener_id] = factory
+            self._listener_meta[listener_id] = {
+                "auto_attach": bool(auto_attach),
+                "order": int(order),
+            }
+
+    def register_cli_hook(
+        self,
+        hook_id: str,
+        registrar: Callable[[Any, dict[str, Any]], None],
+    ) -> None:
+        """注册插件 CLI 子命令挂载钩子：registrar(subparsers, cli_ctx)。"""
+        if not hook_id:
+            raise ValueError("register_cli_hook 缺少 hook_id")
+        with self._lock:
+            self._cli_hooks[hook_id] = registrar
+
+    def register_router_hook(
+        self,
+        router_id: str,
+        factory: Callable[[dict[str, Any]], Any],
+    ) -> None:
+        """注册插件 Web API Router 延迟工厂：factory(api_ctx) -> FastAPI APIRouter。"""
+        if not router_id:
+            raise ValueError("register_router_hook 缺少 router_id")
+        with self._lock:
+            self._router_hooks[router_id] = factory
+
+    def mount_cli(self, subparsers: Any, cli_ctx: dict[str, Any]) -> None:
+        """依次调用所有已注册的 CLI 扩展钩子；单个钩子失败记入 load_errors 而不中断主流程。"""
+        with self._lock:
+            hooks = list(self._cli_hooks.items())
+        for hook_id, registrar in hooks:
+            try:
+                registrar(subparsers, cli_ctx)
+            except Exception as exc:
+                with self._lock:
+                    self._load_errors.append({"source": f"cli_hook:{hook_id}", "error": str(exc)})
+
+    def mount_routers(self, app: Any, api_ctx: dict[str, Any]) -> None:
+        """依次调用所有已注册的 Router 工厂并挂载到 FastAPI 应用；单个失败隔离记录。"""
+        with self._lock:
+            hooks = list(self._router_hooks.items())
+        for router_id, factory in hooks:
+            try:
+                router = factory(api_ctx)
+                if router is not None:
+                    app.include_router(router)
+            except Exception as exc:
+                with self._lock:
+                    self._load_errors.append({"source": f"router_hook:{router_id}", "error": str(exc)})
 
     def register_pack(self, meta: dict[str, Any]) -> None:
         """注册或合并插件包元数据（供项目级插件开关与分类筛选动态使用）。"""
@@ -78,6 +168,8 @@ class PluginRegistry:
                     "resource_types": list(dict.fromkeys(str(x) for x in (meta.get("resource_types") or []) if x)),
                     "importer_ids": list(dict.fromkeys(str(x) for x in (meta.get("importer_ids") or []) if x)),
                     "listener_ids": list(dict.fromkeys(str(x) for x in (meta.get("listener_ids") or []) if x)),
+                    "cli_hook_ids": list(dict.fromkeys(str(x) for x in (meta.get("cli_hook_ids") or []) if x)),
+                    "router_hook_ids": list(dict.fromkeys(str(x) for x in (meta.get("router_hook_ids") or []) if x)),
                 }
             else:
                 if meta.get("name") and cur["name"] == pid:
@@ -88,8 +180,8 @@ class PluginRegistry:
                     cur["locked"] = True
                 if "order" in meta and cur["order"] == 100:
                     cur["order"] = int(meta["order"])
-                for k in ("step_prefixes", "resource_types", "importer_ids", "listener_ids"):
-                    merged = list(dict.fromkeys(list(cur[k]) + [str(x) for x in (meta.get(k) or []) if x]))
+                for k in ("step_prefixes", "resource_types", "importer_ids", "listener_ids", "cli_hook_ids", "router_hook_ids"):
+                    merged = list(dict.fromkeys(list(cur.get(k) or []) + [str(x) for x in (meta.get(k) or []) if x]))
                     cur[k] = merged
 
     def list_packs(self) -> list[dict[str, Any]]:
@@ -101,6 +193,8 @@ class PluginRegistry:
                     "resource_types": list(p["resource_types"]),
                     "importer_ids": list(p["importer_ids"]),
                     "listener_ids": list(p["listener_ids"]),
+                    "cli_hook_ids": list(p.get("cli_hook_ids") or []),
+                    "router_hook_ids": list(p.get("router_hook_ids") or []),
                 }
                 for p in self._packs.values()
             ]
@@ -186,16 +280,89 @@ class PluginRegistry:
         with self._lock:
             return listener_id in self._listeners
 
-    def create_listener(self, listener_id: str) -> ResultListener:
+    def create_listener(self, listener_id: str, **kwargs: Any) -> ResultListener:
         with self._lock:
             if listener_id not in self._listeners:
                 raise KeyError(f"未注册的监听器插件: {listener_id}")
             factory = self._listeners[listener_id]
-        return factory()
+        return _call_with_filtered_kwargs(factory, kwargs)
+
+    def create_listeners_for_packs(
+        self,
+        enabled_packs: list[str] | None = None,
+        **kwargs: Any,
+    ) -> list[ResultListener]:
+        """按项目启用的插件包筛选 auto_attach=True 的监听器并按 order 排序实例化。"""
+        with self._lock:
+            if enabled_packs is None:
+                candidate_ids = list(self._listeners.keys())
+            else:
+                allowed = set(enabled_packs)
+                candidate_ids = []
+                for pack in self._packs.values():
+                    if pack["id"] in allowed or pack.get("locked"):
+                        for lid in pack.get("listener_ids") or []:
+                            if lid in self._listeners and lid not in candidate_ids:
+                                candidate_ids.append(lid)
+            ordered: list[tuple[int, str, Callable[..., ResultListener]]] = []
+            for lid in candidate_ids:
+                meta = self._listener_meta.get(lid) or {}
+                if not meta.get("auto_attach", True):
+                    continue
+                ordered.append((int(meta.get("order", 100)), lid, self._listeners[lid]))
+        ordered.sort(key=lambda x: (x[0], x[1]))
+        out: list[ResultListener] = []
+        for _, lid, factory in ordered:
+            try:
+                out.append(_call_with_filtered_kwargs(factory, kwargs))
+            except Exception as exc:
+                with self._lock:
+                    self._load_errors.append({"source": f"listener:{lid}", "error": str(exc)})
+        return out
+
+    def list_cli_hooks(self) -> list[str]:
+        with self._lock:
+            return list(self._cli_hooks.keys())
+
+    def list_router_hooks(self) -> list[str]:
+        with self._lock:
+            return list(self._router_hooks.keys())
+
+    def record_load_error(self, source: str, error: str) -> None:
+        with self._lock:
+            self._load_errors.append({"source": str(source), "error": str(error)})
 
     def list_load_errors(self) -> list[dict[str, str]]:
         with self._lock:
             return list(self._load_errors)
+
+    def fork(self) -> PluginRegistry:
+        """浅克隆当前注册表，用于按项目隔离加载 scripts/*.py 而不污染全局注册表。"""
+        cloned = PluginRegistry()
+        with self._lock:
+            cloned._steps = dict(self._steps)
+            cloned._resources = dict(self._resources)
+            cloned._importers = dict(self._importers)
+            cloned._listeners = dict(self._listeners)
+            cloned._listener_meta = {k: dict(v) for k, v in self._listener_meta.items()}
+            cloned._cli_hooks = dict(self._cli_hooks)
+            cloned._router_hooks = dict(self._router_hooks)
+            cloned._packs = {
+                pid: {
+                    **meta,
+                    "step_prefixes": list(meta.get("step_prefixes") or []),
+                    "resource_types": list(meta.get("resource_types") or []),
+                    "importer_ids": list(meta.get("importer_ids") or []),
+                    "listener_ids": list(meta.get("listener_ids") or []),
+                    "cli_hook_ids": list(meta.get("cli_hook_ids") or []),
+                    "router_hook_ids": list(meta.get("router_hook_ids") or []),
+                }
+                for pid, meta in self._packs.items()
+            }
+            cloned._loaded_packages = set(self._loaded_packages)
+            cloned._loaded_ep_groups = set(self._loaded_ep_groups)
+            cloned._load_errors = [dict(e) for e in self._load_errors]
+        return cloned
 
     def describe_all(self) -> dict[str, Any]:
         """返回全部插件元数据（供 Web UI 动态渲染积木栏与 MCP Server 发现）。"""
@@ -221,6 +388,8 @@ class PluginRegistry:
                     for imp in self._importers.values()
                 ],
                 "listeners": list(self._listeners.keys()),
+                "cli_hooks": list(self._cli_hooks.keys()),
+                "router_hooks": list(self._router_hooks.keys()),
                 "packs": self.list_packs(),
                 "load_errors": list(self._load_errors),
             }
@@ -235,13 +404,17 @@ class PluginRegistry:
         prev_res = set(self._resources.keys())
         prev_imp = set(self._importers.keys())
         prev_lis = set(self._listeners.keys())
+        prev_cli = set(self._cli_hooks.keys())
+        prev_rtr = set(self._router_hooks.keys())
         prev_packs = set(self._packs.keys())
         register_fn(self)
         new_steps = [a for a in self._steps.keys() if a not in prev_steps]
         new_res = [r for r in self._resources.keys() if r not in prev_res]
         new_imp = [i for i in self._importers.keys() if i not in prev_imp]
         new_lis = [l for l in self._listeners.keys() if l not in prev_lis]
-        if not (new_steps or new_res or new_imp or new_lis or pack_meta):
+        new_cli = [c for c in self._cli_hooks.keys() if c not in prev_cli]
+        new_rtr = [rt for rt in self._router_hooks.keys() if rt not in prev_rtr]
+        if not (new_steps or new_res or new_imp or new_lis or new_cli or new_rtr or pack_meta):
             return
         prefixes = sorted({f"{a.split('.', 1)[0]}." for a in new_steps if "." in a})
         # 若 register_fn 已显式调用 register_pack，仅补齐自动探测出的增量前缀/资源等
@@ -259,6 +432,8 @@ class PluginRegistry:
         base_meta["resource_types"] = list(dict.fromkeys(list(base_meta.get("resource_types") or []) + new_res))
         base_meta["importer_ids"] = list(dict.fromkeys(list(base_meta.get("importer_ids") or []) + new_imp))
         base_meta["listener_ids"] = list(dict.fromkeys(list(base_meta.get("listener_ids") or []) + new_lis))
+        base_meta["cli_hook_ids"] = list(dict.fromkeys(list(base_meta.get("cli_hook_ids") or []) + new_cli))
+        base_meta["router_hook_ids"] = list(dict.fromkeys(list(base_meta.get("router_hook_ids") or []) + new_rtr))
         self.register_pack(base_meta)
 
     # ---- 自动发现 ----
@@ -308,16 +483,143 @@ class PluginRegistry:
             self._loaded_ep_groups.add(group)
 
 
+    def discover_directory(self, directory: str | Path) -> None:
+        """从任意本地外部目录动态加载插件包（含 __init__.py 的子目录、单文件 .py，或目录本身即为插件包）。"""
+        p = Path(directory).expanduser()
+        if not p.is_dir():
+            self._load_errors.append({"source": str(p), "error": f"外部插件目录不存在: {p}"})
+            return
+
+        def _load_file(mod_key: str, py_file: Path, pack_id_hint: str) -> None:
+            try:
+                spec = importlib.util.spec_from_file_location(mod_key, str(py_file))
+                if spec is None or spec.loader is None:
+                    raise ImportError(f"无法加载插件模块: {py_file}")
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules[mod_key] = mod
+                spec.loader.exec_module(mod)
+                register_fn = getattr(mod, "register", None)
+                if callable(register_fn):
+                    self._invoke_register(
+                        pack_id_hint,
+                        register_fn,
+                        getattr(mod, "PACK_META", None) or getattr(mod, "PLUGIN_PACK", None),
+                    )
+            except Exception as exc:
+                self._load_errors.append({"source": str(py_file), "error": str(exc)})
+
+        with self._lock:
+            resolved = str(p.resolve())
+            if resolved in self._loaded_packages:
+                return
+            self._loaded_packages.add(resolved)
+
+            # 情况 1：该目录本身就是一个插件包
+            if (p / "__init__.py").is_file():
+                mod_key = f"_scptest_ext_plugin_{abs(hash(resolved)) & 0xFFFFFF:x}_{p.name}"
+                _load_file(mod_key, p / "__init__.py", p.name)
+                return
+
+            # 情况 2：该目录包含多个插件包目录或单文件 .py 插件
+            for child in sorted(p.iterdir(), key=lambda x: x.name):
+                if child.name.startswith("_") or child.name.startswith("."):
+                    continue
+                if child.is_dir() and (child / "__init__.py").is_file():
+                    mod_key = f"_scptest_ext_plugin_{abs(hash(str(child.resolve()))) & 0xFFFFFF:x}_{child.name}"
+                    _load_file(mod_key, child / "__init__.py", child.name)
+                elif child.is_file() and child.suffix == ".py":
+                    mod_key = f"_scptest_ext_plugin_{abs(hash(str(child.resolve()))) & 0xFFFFFF:x}_{child.stem}"
+                    _load_file(mod_key, child, child.stem)
+
+
 _DEFAULT_REGISTRY: PluginRegistry | None = None
 _DEFAULT_LOCK = threading.RLock()
 
 
-def get_default_registry(auto_discover: bool = True) -> PluginRegistry:
+def _studio_config_path(root_dir: Path | None = None) -> Path:
+    from .utils import default_root_dir
+    base = Path(root_dir) if root_dir is not None else default_root_dir()
+    return base / "studio_config.json"
+
+
+def load_plugin_dirs(root_dir: Path | None = None) -> list[str]:
+    """读取用户配置的外部插件目录列表（studio_config.json + 环境变量 SCPTEST_PLUGIN_DIRS）。"""
+    dirs: list[str] = []
+    cfg_path = _studio_config_path(root_dir)
+    if cfg_path.is_file():
+        try:
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("plugin_dirs"), list):
+                for item in data["plugin_dirs"]:
+                    s = str(item or "").strip()
+                    if s and s not in dirs:
+                        dirs.append(s)
+        except Exception:
+            pass
+    env_raw = os.environ.get("SCPTEST_PLUGIN_DIRS", "").strip()
+    if env_raw:
+        for seg in env_raw.split(os.pathsep):
+            s = seg.strip()
+            if s and s not in dirs:
+                dirs.append(s)
+    return dirs
+
+
+def save_plugin_dirs(dirs: list[str], root_dir: Path | None = None) -> list[str]:
+    """持久化外部插件目录列表到 studio_config.json。"""
+    cleaned: list[str] = []
+    for item in dirs:
+        s = str(item or "").strip()
+        if s and s not in cleaned:
+            cleaned.append(s)
+    cfg_path = _studio_config_path(root_dir)
+    data: dict[str, Any] = {}
+    if cfg_path.is_file():
+        try:
+            loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+        except Exception:
+            data = {}
+    data["plugin_dirs"] = cleaned
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return cleaned
+
+
+def _discover_all(reg: PluginRegistry, root_dir: Path | None = None) -> None:
+    reg.discover_package("scptest.plugins")
+    reg.discover_entry_points("scptest.plugins")
+    for d in load_plugin_dirs(root_dir):
+        reg.discover_directory(d)
+
+
+def get_default_registry(auto_discover: bool = True, root_dir: Path | None = None) -> PluginRegistry:
     global _DEFAULT_REGISTRY
     with _DEFAULT_LOCK:
         if _DEFAULT_REGISTRY is None:
             _DEFAULT_REGISTRY = PluginRegistry()
         if auto_discover:
-            _DEFAULT_REGISTRY.discover_package("scptest.plugins")
-            _DEFAULT_REGISTRY.discover_entry_points("scptest.plugins")
+            _discover_all(_DEFAULT_REGISTRY, root_dir=root_dir)
+        return _DEFAULT_REGISTRY
+
+
+def reload_default_registry(root_dir: Path | None = None) -> PluginRegistry:
+    """热重载全部内置插件、entry_points 与外部目录插件（立即生效，无需重启服务）。"""
+    global _DEFAULT_REGISTRY
+    with _DEFAULT_LOCK:
+        # 清理外部插件缓存模块
+        for mod_name in list(sys.modules.keys()):
+            if mod_name.startswith("_scptest_ext_plugin_"):
+                sys.modules.pop(mod_name, None)
+        # 重新加载已导入的内置插件子模块（跳过 core 与 reporters/ui 等有状态模块时容错）
+        for mod_name in sorted(list(sys.modules.keys())):
+            if mod_name.startswith("scptest.plugins.") and sys.modules.get(mod_name) is not None:
+                try:
+                    importlib.reload(sys.modules[mod_name])
+                except Exception:
+                    pass
+        importlib.invalidate_caches()
+        _DEFAULT_REGISTRY = PluginRegistry()
+        _discover_all(_DEFAULT_REGISTRY, root_dir=root_dir)
         return _DEFAULT_REGISTRY

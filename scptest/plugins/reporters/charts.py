@@ -78,13 +78,21 @@ def render_line_chart_svg(chart: dict[str, Any], width: int = 760, height: int =
     pw = width - pad_l - pad_r
     ph = height - pad_t - pad_b
 
+    def _to_x_floats(raw_xs: Any, n: int) -> list[float]:
+        if isinstance(raw_xs, (list, tuple)) and len(raw_xs) >= n:
+            try:
+                return [float(v) for v in raw_xs[:n]]
+            except (TypeError, ValueError):
+                pass
+        return [float(i) for i in range(n)]
+
     all_y: list[float] = []
     all_x: list[float] = []
     for s in series_list:
         ys = [float(v) for v in s["values"] if v is not None and math.isfinite(float(v))]
-        xs = s.get("x") or list(range(1, len(s["values"]) + 1))
+        xs = _to_x_floats(s.get("x"), len(s["values"]))
         all_y.extend(ys)
-        all_x.extend(float(v) for v in xs[: len(s["values"])])
+        all_x.extend(xs)
     if not all_y:
         return ""
 
@@ -141,7 +149,8 @@ def render_line_chart_svg(chart: dict[str, Any], width: int = 760, height: int =
     # Series polylines & dots
     for idx, s in enumerate(series_list):
         color = str(s.get("color") or _PALETTE[idx % len(_PALETTE)])
-        xs = s.get("x") or list(range(1, len(s["values"]) + 1))
+        raw_xs = s.get("x") or chart.get("labels") or list(range(1, len(s["values"]) + 1))
+        xs = _to_x_floats(raw_xs, len(s["values"]))
         ys = s["values"]
         pts: list[str] = []
         dots: list[str] = []
@@ -153,7 +162,8 @@ def render_line_chart_svg(chart: dict[str, Any], width: int = 760, height: int =
             cx, cy = sx(float(xv)), sy(float(yv))
             pts.append(f"{cx:.1f},{cy:.1f}")
             if i % step_dot == 0 or i == len(ys) - 1:
-                tip = f"{sname} ({_fmt_num(float(xv))}{x_label}): {_fmt_num(float(yv))}{unit}"
+                x_disp = str(raw_xs[i]) if i < len(raw_xs) else _fmt_num(float(xv))
+                tip = f"{sname} ({x_disp}{x_label}): {_fmt_num(float(yv))}{unit}"
                 dots.append(f"<circle cx='{cx:.1f}' cy='{cy:.1f}' r='2.4' fill='{color}'><title>{html.escape(tip)}</title></circle>")
         if pts:
             parts.append(f"<polyline fill='none' stroke='{color}' stroke-width='1.9' points='{' '.join(pts)}'/>")

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """scptest 通用自动化测试微内核包。"""
-from .assertions import default_root_dir, eval_condition, redact_sensitive, redact_text, validate_params
+from .assertions import eval_condition
+from .utils import default_root_dir, redact_sensitive, redact_text, validate_json_schema, validate_params
 from .context import CancelToken, RunContext
 from .contracts import (
     Attachment,
@@ -11,24 +12,30 @@ from .contracts import (
     ResultListener,
     StepPlugin,
     StepResult,
+    classify_execution_status,
     classify_run_status,
+    record_ok,
 )
 from .engine import GenericEngine, normalize_graph
 from .expr import check_expr_syntax, safe_eval_expr
 from .jobs import JobManager
 from .projects import (
     annotate_plugins_meta,
+    build_project_registry,
     delete_env,
     delete_project,
     delete_project_interface,
+    delete_project_script,
     find_plan_template_vars,
     get_plugin_packs,
     list_envs,
     list_project_interfaces,
+    list_project_scripts,
     list_projects,
     load_env,
     load_project,
     load_project_interface,
+    load_project_script,
     normalize_enabled_plugins,
     plan_used_packs,
     project_dir,
@@ -36,8 +43,9 @@ from .projects import (
     save_env,
     save_project,
     save_project_interface,
+    save_project_script,
 )
-from .registry import PluginRegistry, get_default_registry
+from .registry import PluginRegistry, get_default_registry, load_plugin_dirs, reload_default_registry, save_plugin_dirs
 from .storage import LocalFileStorage, StorageBackend
 
 __all__ = [
@@ -57,22 +65,31 @@ __all__ = [
     "StepResult",
     "StorageBackend",
     "annotate_plugins_meta",
+    "build_project_registry",
     "check_expr_syntax",
+    "classify_execution_status",
     "classify_run_status",
+    "record_ok",
     "default_root_dir",
     "delete_env",
     "delete_project",
     "delete_project_interface",
+    "delete_project_script",
     "eval_condition",
     "find_plan_template_vars",
     "get_default_registry",
+    "load_plugin_dirs",
+    "reload_default_registry",
+    "save_plugin_dirs",
     "get_plugin_packs",
     "list_envs",
     "list_project_interfaces",
+    "list_project_scripts",
     "list_projects",
     "load_env",
     "load_project",
     "load_project_interface",
+    "load_project_script",
     "normalize_enabled_plugins",
     "normalize_graph",
     "plan_used_packs",
@@ -84,5 +101,6 @@ __all__ = [
     "save_env",
     "save_project",
     "save_project_interface",
+    "save_project_script",
     "validate_params",
 ]

@@ -13,10 +13,33 @@ from __future__ import annotations
 import copy
 import re
 import threading
+import time
 from typing import Any, Callable
 
-from .contracts import Attachment, Metric, ResourcePlugin, ResultListener
+from .contracts import Attachment, Metric, ResourcePlugin, ResultListener, StepResult
 from .expr import safe_eval_expr
+from .utils import redact_sensitive, validate_params
+
+_MAX_CALL_DEPTH = 16
+
+
+class _OpsNamespace:
+    """点号语法糖代理：ctx.ops.http.request(method='GET', ...) -> ctx.call('http.request', ...)。"""
+
+    def __init__(self, ctx: "RunContext", prefix: str = "") -> None:
+        self._ctx = ctx
+        self._prefix = prefix
+
+    def __getattr__(self, name: str) -> "_OpsNamespace":
+        if name.startswith("_"):
+            raise AttributeError(name)
+        nxt = f"{self._prefix}.{name}" if self._prefix else name
+        return _OpsNamespace(self._ctx, nxt)
+
+    def __call__(self, params: dict[str, Any] | None = None, **kwargs: Any) -> StepResult:
+        if not self._prefix:
+            raise ValueError("请指定要调用的插件动作，例如 ctx.ops.http.request(...)")
+        return self._ctx.call(self._prefix, params, **kwargs)
 
 _VAR_RE = re.compile(r"\{\{\s*([A-Za-z0-9_.\[\]\-\u4e00-\u9fa5]+)\s*\}\}")
 _FULL_VAR_RE = re.compile(r"^\{\{\s*([A-Za-z0-9_.\[\]\-\u4e00-\u9fa5]+)\s*\}\}$")
@@ -82,9 +105,11 @@ class RunContext:
         on_progress: Callable[[dict[str, Any]], None] | None = None,
         strict_vars: bool = False,
         env: str = "",
+        registry: Any | None = None,
     ) -> None:
         self.run_id = run_id
         self.env = str(env or "").strip()
+        self.registry: Any | None = registry
         self.resources: dict[str, ResourcePlugin] = dict(resources or {})
         self.resource_locks: dict[str, threading.RLock] = {
             name: threading.RLock() for name in self.resources
@@ -102,6 +127,8 @@ class RunContext:
         self.listener_errors: list[str] = []
         self._emit_lock = threading.RLock()
         self._state_lock = threading.RLock()
+        self._call_depth: int = 0
+        self._sub_step_stack: list[list[dict[str, Any]]] = []
 
     def spawn_branch(self) -> "RunContext":
         """为并行 fan-out 分支创建独立变量作用域（深拷贝可变容器，共享资源/监听器/取消令牌与锁）。"""
@@ -120,6 +147,8 @@ class RunContext:
             cancel_token=self.cancel_token,
             on_progress=self.on_progress,
             strict_vars=self.strict_vars,
+            env=self.env,
+            registry=self.registry,
         )
         child.resource_locks = self.resource_locks
         child.snapshots = self.snapshots
@@ -128,6 +157,92 @@ class RunContext:
         child._state_lock = self._state_lock
         child.last_ok = self.last_ok
         return child
+
+    @property
+    def cancelled(self) -> bool:
+        """快捷判断当前运行是否已被请求取消。"""
+        return self.cancel_token.cancelled
+
+    @property
+    def ops(self) -> _OpsNamespace:
+        """点号语法糖总线：ctx.ops.http.request(...)。"""
+        return _OpsNamespace(self)
+
+    def res(self, name: str | None = None) -> ResourcePlugin:
+        """get_resource 的简短别名。"""
+        return self.get_resource(name)
+
+    def _begin_sub_steps(self) -> None:
+        self._sub_step_stack.append([])
+
+    def _end_sub_steps(self) -> list[dict[str, Any]]:
+        if not self._sub_step_stack:
+            return []
+        return self._sub_step_stack.pop()
+
+    def call(self, action: str, params: dict[str, Any] | None = None, **kwargs: Any) -> StepResult:
+        """统一插件调用总线：按名称调用任意已注册 StepPlugin，自动完成校验、资源加锁与子步骤追踪。"""
+        act = str(action or "").strip()
+        if not act:
+            return StepResult(ok=False, error="ctx.call 缺少 action 名称")
+        if self.registry is None:
+            return StepResult(ok=False, error="当前 RunContext 未绑定 PluginRegistry，无法执行 ctx.call")
+        if self.cancel_token.cancelled:
+            return StepResult(ok=False, error=f"任务已取消: {self.cancel_token.reason}")
+        if self._call_depth >= _MAX_CALL_DEPTH:
+            return StepResult(ok=False, error=f"ctx.call 递归调用深度超过上限 ({_MAX_CALL_DEPTH}): {act}")
+
+        merged: dict[str, Any] = {}
+        if isinstance(params, dict):
+            merged.update(params)
+        merged.update(kwargs)
+
+        t0 = time.perf_counter()
+        self._call_depth += 1
+        try:
+            try:
+                plugin = self.registry.get_step(act)
+            except KeyError as exc:
+                res = StepResult(ok=False, error=str(exc))
+            else:
+                val_err = validate_params(plugin.params_schema, merged)
+                if val_err:
+                    res = StepResult(ok=False, error=val_err)
+                else:
+                    lock_to_use: threading.RLock | None = None
+                    res_key = str(merged.get("resource") or "")
+                    if not res_key and len(self.resources) == 1:
+                        res_key = next(iter(self.resources))
+                    elif not res_key and "default" in self.resources:
+                        res_key = "default"
+                    target_res = self.resources.get(res_key) if res_key else None
+                    if target_res is not None and bool(getattr(target_res, "exclusive", False)):
+                        lock_to_use = self.resource_locks.get(res_key)
+
+                    try:
+                        if lock_to_use is not None:
+                            with lock_to_use:
+                                res = plugin.execute(self, merged)
+                        else:
+                            res = plugin.execute(self, merged)
+                    except Exception as exc:
+                        res = StepResult(ok=False, error=f"{type(exc).__name__}: {exc}")
+
+            if not res.duration_ms:
+                res.duration_ms = round((time.perf_counter() - t0) * 1000, 2)
+            if self._sub_step_stack:
+                self._sub_step_stack[-1].append({
+                    "action": act,
+                    "params": redact_sensitive(merged),
+                    "ok": res.is_ok,
+                    "passed": res.is_ok,
+                    "actual": redact_sensitive(res.actual),
+                    "error": redact_sensitive(res.error) if res.error else "",
+                    "duration_ms": round(float(res.duration_ms), 2),
+                })
+            return res
+        finally:
+            self._call_depth -= 1
 
     def get_resource(self, name: str | None = None) -> ResourcePlugin:
         if name and name in self.resources:
@@ -188,9 +303,13 @@ class RunContext:
                 self.listener_errors.append(f"{lid}.{hook}: {exc}")
                 return None
 
-    def log(self, channel: str, message: str) -> None:
+    def log(self, channel: str, message: str | None = None) -> None:
+        if message is None:
+            ch, msg = "logic", str(channel)
+        else:
+            ch, msg = str(channel), str(message)
         for lis in self.listeners:
-            self._safe_notify(lis, "on_log", lambda l=lis: l.on_log(self.run_id, channel, message))
+            self._safe_notify(lis, "on_log", lambda l=lis: l.on_log(self.run_id, ch, msg))
 
     def emit_step_start(
         self,

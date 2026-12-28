@@ -230,7 +230,7 @@ function renderOverview() {
   el.innerHTML = `
     <div class="kpi-grid">
       <div class="kpi-card">
-        <div class="kpi-label">测试方案用例数</div>
+        <div class="kpi-label">流程总数</div>
         <div class="kpi-value">${flows.length}</div>
         <div class="kpi-sub">常规 ${normalCount} · 破坏性隔离 ${destructiveCount}</div>
       </div>

@@ -364,7 +364,7 @@ function exportJvCsv() {
   document.body.appendChild(a);
   a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
-  toast(`已导出 ${rows.length} 条完整测试用例明细 CSV`);
+  toast(`已导出 ${rows.length} 条完整执行明细 CSV`);
 }
 
 function copyJvRaw() {
