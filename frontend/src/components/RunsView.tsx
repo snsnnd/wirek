@@ -45,7 +45,7 @@ export function RunsView({ projectId, refreshTick }: RunsViewProps) {
   });
 
   return (
-    <div className="flex h-full">
+    <div className="flex h-full w-full min-w-0 flex-1 bg-white">
       <aside className="flex w-72 shrink-0 flex-col border-r border-zinc-200 bg-white">
         <div className="flex h-12 items-center justify-between border-b border-zinc-100 px-3.5">
           <div className="flex items-center gap-1 rounded-lg bg-zinc-100 p-0.5 text-[11px]">
@@ -103,7 +103,7 @@ export function RunsView({ projectId, refreshTick }: RunsViewProps) {
         </div>
       </aside>
 
-      <div className="flex-1 overflow-y-auto bg-zinc-50 p-5">
+      <div className="flex-1 min-w-0 overflow-y-auto bg-zinc-50 p-5">
         {detail ? (
           <div className="mx-auto max-w-4xl space-y-4">
             <div className="flex items-center justify-between rounded-xl border border-zinc-200 bg-white px-5 py-4">
