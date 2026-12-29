@@ -662,6 +662,67 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     [nodes, selectedNodeId, pushHistory, setNodes]
   );
 
+  const canvasFlipX = useMemo(
+    () => nodes.length > 0 && nodes.every((n) => Boolean(n.data.flipX)),
+    [nodes]
+  );
+  const canvasFlipY = useMemo(
+    () => nodes.length > 0 && nodes.every((n) => Boolean(n.data.flipY)),
+    [nodes]
+  );
+
+  // 工具栏画布翻转：镜像全部节点坐标，并同步翻转全部节点的端口方向
+  const handleFlipCanvas = useCallback(
+    (axis: "x" | "y") => {
+      if (nodes.length === 0) return;
+      pushHistory();
+      const boxes = nodes.map((n) => {
+        const outPorts =
+          Array.isArray(n.data.ports) && n.data.ports.length > 0 ? n.data.ports : ["out"];
+        const w = Math.max(220, Math.round((n as any).measured?.width || (n as any).width || 240));
+        const defaultH = n.data.save_as ? 94 : outPorts.length > 2 ? 88 : 68;
+        const h = Math.max(56, Math.round((n as any).measured?.height || (n as any).height || defaultH));
+        return { id: n.id, x: n.position.x, y: n.position.y, w, h };
+      });
+      const boxById = new Map(boxes.map((b) => [b.id, b]));
+      if (axis === "x") {
+        const minX = Math.min(...boxes.map((b) => b.x));
+        const maxX = Math.max(...boxes.map((b) => b.x + b.w));
+        setNodes((nds) =>
+          nds.map((n) => {
+            const b = boxById.get(n.id);
+            if (!b) return n;
+            return {
+              ...n,
+              position: { x: Math.round(minX + maxX - (b.x + b.w)), y: n.position.y },
+              data: { ...n.data, flipX: !n.data.flipX },
+            };
+          })
+        );
+        showToast(canvasFlipX ? "已水平翻转画布：从左到右布局" : "已水平翻转画布：从右到左布局");
+      } else {
+        const minY = Math.min(...boxes.map((b) => b.y));
+        const maxY = Math.max(...boxes.map((b) => b.y + b.h));
+        setNodes((nds) =>
+          nds.map((n) => {
+            const b = boxById.get(n.id);
+            if (!b) return n;
+            return {
+              ...n,
+              position: { x: n.position.x, y: Math.round(minY + maxY - (b.y + b.h)) },
+              data: { ...n.data, flipY: !n.data.flipY },
+            };
+          })
+        );
+        showToast(canvasFlipY ? "已垂直翻转画布：端口恢复顶部" : "已垂直翻转画布：能力/钩子端口镜像到底部");
+      }
+      setTimeout(() => {
+        fitView({ padding: 0.25, duration: 220 });
+      }, 30);
+    },
+    [nodes, canvasFlipX, canvasFlipY, pushHistory, setNodes, fitView]
+  );
+
   // Persist/restore last node outputs per flow so page refresh does not clear results
   useEffect(() => {
     const key = `wirek_node_outputs:${projectId}:${flowId}`;
@@ -1098,6 +1159,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   const handleAutoLayout = useCallback(async () => {
     if (nodes.length === 0) return;
     try {
+      const reverseLayout = nodes.every((n) => Boolean(n.data.flipX));
       const elk = await getElkInstance();
       const nodePortsMap = new Map<string, string[]>();
       const elkNodes = nodes.map((n) => {
@@ -1117,12 +1179,12 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
           ports: [
             {
               id: `${n.id}::in`,
-              layoutOptions: { "org.eclipse.elk.port.side": "WEST" },
+              layoutOptions: { "org.eclipse.elk.port.side": reverseLayout ? "EAST" : "WEST" },
             },
             ...outPorts.map((p, idx) => ({
               id: `${n.id}::out::${p}`,
               layoutOptions: {
-                "org.eclipse.elk.port.side": "EAST",
+                "org.eclipse.elk.port.side": reverseLayout ? "WEST" : "EAST",
                 "org.eclipse.elk.port.index": String(idx),
               },
             })),
@@ -1148,7 +1210,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         id: "root",
         layoutOptions: {
           "elk.algorithm": "layered",
-          "elk.direction": "RIGHT",
+          "elk.direction": reverseLayout ? "LEFT" : "RIGHT",
           "elk.layered.spacing.nodeNodeBetweenLayers": "88",
           "elk.spacing.nodeNode": "42",
           "elk.spacing.edgeNode": "28",
@@ -2124,10 +2186,10 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
             <button
               type="button"
               disabled={nodes.length === 0}
-              onClick={() => handleFlip("x")}
-              title={`水平翻转选中节点：输入/输出端口左右互换（选中 ${selectedNodeIds.length} 个）(${formatShortcut(shortcuts.flipHorizontal)})`}
+              onClick={() => handleFlipCanvas("x")}
+              title={canvasFlipX ? "水平翻转画布（当前：从右到左，点击恢复从左到右）" : "水平翻转画布（当前：从左到右，点击切换为从右到左）"}
               className={`p-1.5 border-l border-zinc-200 disabled:opacity-30 ${
-                selectedFlipX ? "bg-indigo-50 text-indigo-600" : "text-zinc-600 hover:bg-zinc-50"
+                canvasFlipX ? "bg-indigo-50 text-indigo-600" : "text-zinc-600 hover:bg-zinc-50"
               }`}
             >
               <FlipHorizontal2 className="w-3.5 h-3.5" />
@@ -2135,10 +2197,10 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
             <button
               type="button"
               disabled={nodes.length === 0}
-              onClick={() => handleFlip("y")}
-              title={`垂直翻转选中节点：能力/钩子端口上下互换（选中 ${selectedNodeIds.length} 个）(${formatShortcut(shortcuts.flipVertical)})`}
+              onClick={() => handleFlipCanvas("y")}
+              title={canvasFlipY ? "垂直翻转画布（当前：能力/钩子端口在底部，点击恢复）" : "垂直翻转画布（当前：能力/钩子端口在顶部，点击镜像到底部）"}
               className={`p-1.5 border-l border-zinc-200 disabled:opacity-30 ${
-                selectedFlipY ? "bg-indigo-50 text-indigo-600" : "text-zinc-600 hover:bg-zinc-50"
+                canvasFlipY ? "bg-indigo-50 text-indigo-600" : "text-zinc-600 hover:bg-zinc-50"
               }`}
             >
               <FlipVertical2 className="w-3.5 h-3.5" />

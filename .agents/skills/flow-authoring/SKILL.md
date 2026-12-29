@@ -111,10 +111,9 @@ When a flow mutates real hardware, device parameters, or shared state:
 2. **Always wire cleanup on BOTH outcomes**: Connect both `pass` and `fail` edges from assertions/probes into the restore node (or use `control.restore_snapshot`).
 3. **Avoid leaving devices dirty**: When a flow fails mid-run, check `config_diff.json` via `inspect_run` and confirm rollback executed cleanly (see `run-triage`).
 
-### Node Mirror Flip
-- Flip acts on the selected node(s) only and never moves canvas coordinates.
-- Horizontal node flip swaps that node's left/right input/output handles and persists `flip_x: true` on the node.
-- Vertical node flip moves that node's top `cap`/`hook` ports to the bottom and persists `flip_y: true` on the node.
-- Edges re-route from handle positions automatically; multi-select and undo/redo are supported. Node flip does not change execution semantics.
-- Default shortcuts: `Shift+H` horizontal node flip and `Shift+V` vertical node flip (customizable in Settings → Shortcuts); the node right-click menu also offers flip actions for the clicked node.
+### Canvas / Node Mirror Flip
+- Toolbar flip buttons mirror the whole canvas: all node coordinates are mirrored and every node's port orientation is toggled; ELK auto-layout follows the horizontal canvas orientation.
+- Shortcuts (`Shift+H` / `Shift+V`) and node right-click menu flip only the selected/clicked node(s) in place, without moving coordinates.
+- Horizontal node flip swaps left/right input/output handles and persists `flip_x: true`; vertical node flip moves top `cap`/`hook` ports to the bottom and persists `flip_y: true`.
+- Edges re-route from handle positions automatically; multi-select and undo/redo are supported. Flipping does not change execution semantics.
 
