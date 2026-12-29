@@ -115,4 +115,5 @@ When a flow mutates real hardware, device parameters, or shared state:
 - Toolbar has horizontal and vertical mirror flip actions. Horizontal flip swaps left/right input/output handles and persists `canvas_flip_x`; ELK auto-layout follows the current horizontal direction (`LEFT`/`RIGHT`).
 - Vertical flip mirrors positions and moves top `cap`/`hook` ports to the bottom, persisted as `canvas_flip_y`.
 - Flip orientation is saved in Flow YAML and included in undo/redo history; it does not change execution semantics or edges.
+- Default shortcuts: `Shift+H` horizontal flip and `Shift+V` vertical flip (customizable in Settings → Shortcuts); both actions are also available in the node right-click context menu.
 

@@ -1939,6 +1939,16 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         handleRedo();
         return;
       }
+      if (matchesShortcut(e, shortcuts.flipHorizontal)) {
+        e.preventDefault();
+        handleFlip("x");
+        return;
+      }
+      if (matchesShortcut(e, shortcuts.flipVertical)) {
+        e.preventDefault();
+        handleFlip("y");
+        return;
+      }
       if (matchesShortcut(e, shortcuts.deleteNode) || e.key === "Backspace" || e.key === "Delete") {
         if (selectedNodeId) {
           e.preventDefault();
@@ -1955,6 +1965,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     shortcuts,
     handleUndo,
     handleRedo,
+    handleFlip,
     openQuickAddPalette,
     selectedNodeId,
     selectedEdgeId,
@@ -2117,7 +2128,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               type="button"
               disabled={nodes.length === 0}
               onClick={() => handleFlip("x")}
-              title={flipX ? "水平镜像翻转（当前：从右到左，点击恢复从左到右）" : "水平镜像翻转（当前：从左到右，点击切换为从右到左）"}
+              title={`${flipX ? "水平镜像翻转（当前：从右到左，点击恢复从左到右）" : "水平镜像翻转（当前：从左到右，点击切换为从右到左）"} (${formatShortcut(shortcuts.flipHorizontal)})`}
               className={`p-1.5 border-l border-zinc-200 disabled:opacity-30 ${
                 flipX ? "bg-indigo-50 text-indigo-600" : "text-zinc-600 hover:bg-zinc-50"
               }`}
@@ -2128,7 +2139,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               type="button"
               disabled={nodes.length === 0}
               onClick={() => handleFlip("y")}
-              title={flipY ? "垂直镜像翻转（当前：能力/钩子端口在底部，点击恢复）" : "垂直镜像翻转（当前：能力/钩子端口在顶部，点击镜像到底部）"}
+              title={`${flipY ? "垂直镜像翻转（当前：能力/钩子端口在底部，点击恢复）" : "垂直镜像翻转（当前：能力/钩子端口在顶部，点击镜像到底部）"} (${formatShortcut(shortcuts.flipVertical)})`}
               className={`p-1.5 border-l border-zinc-200 disabled:opacity-30 ${
                 flipY ? "bg-indigo-50 text-indigo-600" : "text-zinc-600 hover:bg-zinc-50"
               }`}
@@ -2623,7 +2634,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
           <div
             style={{ left: `${nodeCtxMenu.x}px`, top: `${nodeCtxMenu.y}px` }}
             onClick={(e) => e.stopPropagation()}
-            className="absolute z-40 w-48 bg-white border border-zinc-200 rounded-xl shadow-xl py-1.5 text-xs"
+            className="absolute z-40 w-56 bg-white border border-zinc-200 rounded-xl shadow-xl py-1.5 text-xs"
           >
             <button
               type="button"
@@ -2686,6 +2697,35 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
             >
               <Copy className="w-3.5 h-3.5 text-zinc-400" />
               复制节点
+            </button>
+            <div className="my-1 border-t border-zinc-100" />
+            <button
+              type="button"
+              onClick={() => {
+                setNodeCtxMenu(null);
+                handleFlip("x");
+              }}
+              className="w-full px-3 py-1.5 text-left text-zinc-700 hover:bg-zinc-100 flex items-center gap-2"
+            >
+              <FlipHorizontal2 className="w-3.5 h-3.5 text-indigo-500" />
+              <span className="flex-1">水平镜像翻转画布</span>
+              <kbd className="px-1.5 py-0.5 rounded bg-zinc-100 border border-zinc-200 text-[10px] font-mono text-zinc-500">
+                {formatShortcut(shortcuts.flipHorizontal)}
+              </kbd>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setNodeCtxMenu(null);
+                handleFlip("y");
+              }}
+              className="w-full px-3 py-1.5 text-left text-zinc-700 hover:bg-zinc-100 flex items-center gap-2"
+            >
+              <FlipVertical2 className="w-3.5 h-3.5 text-indigo-500" />
+              <span className="flex-1">垂直镜像翻转画布</span>
+              <kbd className="px-1.5 py-0.5 rounded bg-zinc-100 border border-zinc-200 text-[10px] font-mono text-zinc-500">
+                {formatShortcut(shortcuts.flipVertical)}
+              </kbd>
             </button>
             <div className="my-1 border-t border-zinc-100" />
             <button
@@ -3832,8 +3872,8 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               const pos = clampPopoverPosition(
                 event.clientX - wrap.left,
                 event.clientY - wrap.top,
-                196,
-                180
+                224,
+                300
               );
               setNodeCtxMenu({
                 nodeId: node.id,

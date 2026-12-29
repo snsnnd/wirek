@@ -6,6 +6,8 @@ export interface ShortcutConfig {
   toggleExplorer: string;
   deleteNode: string;
   flowSettings: string;
+  flipHorizontal: string;
+  flipVertical: string;
 }
 
 export interface ShortcutMeta {
@@ -22,6 +24,8 @@ export const DEFAULT_SHORTCUTS: ShortcutConfig = {
   toggleExplorer: "Mod+B",
   deleteNode: "Delete",
   flowSettings: "Mod+,",
+  flipHorizontal: "Shift+H",
+  flipVertical: "Shift+V",
 };
 
 export const SHORTCUT_ITEMS: ShortcutMeta[] = [
@@ -59,6 +63,16 @@ export const SHORTCUT_ITEMS: ShortcutMeta[] = [
     id: "flowSettings",
     label: "流程设置（模式 / 数据表 / 变量）",
     description: "快速打开或收起当前流程的运行模式、数据表与变量设置面板",
+  },
+  {
+    id: "flipHorizontal",
+    label: "画布水平镜像翻转",
+    description: "在从左到右与从右到左布局间切换，同时镜像节点输入/输出端口",
+  },
+  {
+    id: "flipVertical",
+    label: "画布垂直镜像翻转",
+    description: "上下镜像节点布局，并将能力/钩子端口镜像到底部",
   },
 ];
 
