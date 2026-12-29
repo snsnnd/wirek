@@ -84,7 +84,8 @@ def load_skill_doc(name: str, reg: Any, root_dir: Path) -> dict[str, str] | None
 
 
 def _sanitize_tool_name(raw: str) -> str:
-    s = re.sub(r"[^A-Za-z0-9_.\-]", "_", str(raw or "").strip())
+    """转换为模型提供商兼容的工具名（DeepSeek/OpenAI 仅允许 [A-Za-z0-9_-]）。"""
+    s = re.sub(r"[^A-Za-z0-9_\-]", "_", str(raw or "").strip())
     return s[:64] if s else "tool"
 
 
@@ -466,7 +467,7 @@ class CapabilityGraphRuntime:
         entry["locked_params"] = locked
         entry["llm_schema"] = llm_schema
         # 若同 action 挂了多个不同配置的节点，按 label 区分工具名
-        base_name = action
+        base_name = _sanitize_tool_name(action)
         if base_name in self.active_tool_map and self.active_tool_map[base_name] != key:
             base_name = _sanitize_tool_name(f"{action}__{entry['label']}")
         desc_base = str(getattr(step, "description", "") or getattr(step, "label", "") or action)
@@ -530,9 +531,26 @@ class CapabilityGraphRuntime:
         self._sync_to_hctx()
         return True, payload
 
+    def resolve_active_tool_name(self, tname: str) -> str:
+        """兼容原始 action（如 fs.read）与提供商安全名（fs_read）两种调用写法。"""
+        raw = str(tname or "").strip()
+        if not raw:
+            return ""
+        if raw in self.active_tool_map:
+            return raw
+        safe = _sanitize_tool_name(raw)
+        if safe in self.active_tool_map:
+            return safe
+        for active_name, entry_key in self.active_tool_map.items():
+            entry = self.entries.get(entry_key)
+            if entry and str(entry.get("action") or "") == raw:
+                return active_name
+        return ""
+
     def unlock_downstream_of_tool(self, tool_name: str) -> list[str]:
         """当某个普通工具节点执行成功后，自动解锁其串联下游节点。"""
-        key = self.active_tool_map.get(tool_name)
+        canonical = self.resolve_active_tool_name(tool_name)
+        key = self.active_tool_map.get(canonical)
         if not key or key not in self.children:
             return []
         newly: list[str] = []
@@ -589,10 +607,12 @@ class CapabilityGraphRuntime:
         if tname == "harness.read_artifact":
             return self._exec_read_artifact(targs)
 
-        entry_key = self.active_tool_map.get(tname)
+        canonical_tname = self.resolve_active_tool_name(tname)
+        entry_key = self.active_tool_map.get(canonical_tname)
         if not entry_key or entry_key not in self.entries:
             # 兜底：检查是否直接是已注册 MCP 工具
-            mcp_meta = self.reg.get_mcp_tool(tname)
+            mcp_name = canonical_tname or tname
+            mcp_meta = self.reg.get_mcp_tool(mcp_name)
             if mcp_meta and callable(mcp_meta.get("handler")):
                 try:
                     res_obj = mcp_meta["handler"](
@@ -600,13 +620,13 @@ class CapabilityGraphRuntime:
                     )
                     return True, res_obj, []
                 except Exception as exc:
-                    return False, {"ok": False, "error": f"MCP 工具 `{tname}` 执行异常: {exc}"}, []
+                    return False, {"ok": False, "error": f"MCP 工具 `{mcp_name}` 执行异常: {exc}"}, []
             return False, {"ok": False, "error": f"工具 `{tname}` 未挂载或尚未解锁"}, []
 
         entry = self.entries[entry_key]
         kind = entry["kind"]
         node_id = entry.get("node_id") or ""
-        label = entry.get("label") or tname
+        label = entry.get("label") or canonical_tname or tname
         action = entry.get("action") or tname
 
         self._emit_node_progress(node_id, "start", action=action, label=label)
@@ -615,7 +635,7 @@ class CapabilityGraphRuntime:
         result_obj: Any = None
         try:
             if kind == "mcp":
-                mcp_meta = self.reg.get_mcp_tool(tname)
+                mcp_meta = self.reg.get_mcp_tool(canonical_tname or tname)
                 if not mcp_meta or not callable(mcp_meta.get("handler")):
                     result_obj = {"ok": False, "error": f"未找到 MCP 工具 `{tname}`"}
                 else:

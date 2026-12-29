@@ -231,8 +231,16 @@ class HarnessV2PluginTests(unittest.TestCase):
         tool_msgs = [m for m in actual["context"]["messages"] if m.get("role") == "tool"]
         self.assertEqual(len(tool_msgs), 2)
         self.assertIn("[prod] hello", tool_msgs[0]["content"])
-        self.assertIn("已自动解锁下游能力: demo.write", tool_msgs[0]["content"])
+        self.assertIn("已自动解锁下游能力: demo_write", tool_msgs[0]["content"])
         self.assertIn("saved-ok", tool_msgs[1]["content"])
+        # 暴露给模型的工具名必须符合 OpenAI/DeepSeek 的 [A-Za-z0-9_-]+ 约束（不能再含点号）
+        active_tool_names = [
+            t["name"]
+            for t in (actual["context"].get("capabilities", {}).get("active_tools") or [])
+        ]
+        self.assertTrue(active_tool_names)
+        for tn in active_tool_names:
+            self.assertRegex(tn, r"^[A-Za-z0-9_-]+$")
 
         # 验证实时画布事件：n_echo / n_write 的 start/end + agent1 的 stream 事件
         node_starts = [e["node_id"] for e in events if e.get("phase") == "start"]
@@ -334,7 +342,7 @@ class HarnessV2PluginTests(unittest.TestCase):
         actual = res["steps"][0]["actual"]
         tool_msgs = [m for m in actual["context"]["messages"] if m.get("role") == "tool"]
         self.assertEqual(len(tool_msgs), 3)
-        self.assertIn("demo.echo", tool_msgs[0]["content"])
+        self.assertIn("demo_echo", tool_msgs[0]["content"])
         self.assertIn("[sub] from-parent", tool_msgs[1]["content"])
         self.assertIn("[staging] after-open", tool_msgs[2]["content"])
 
