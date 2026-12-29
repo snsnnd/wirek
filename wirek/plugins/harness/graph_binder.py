@@ -235,12 +235,6 @@ class CapabilityGraphRuntime:
 
         # 1. 顶部 `cap` 端口（并联入口）
         cap_targets = list(owner_out.get("cap") or [])
-        # 兼容旧端口名（若有）
-        for legacy_p in ("tool", "skill", "mcp"):
-            for tid in owner_out.get(legacy_p) or []:
-                if tid not in cap_targets:
-                    cap_targets.append(tid)
-
         for tid in cap_targets:
             self._register_subtree(tid, nodes, out_edges, prefix=prefix, is_root=True, visited=set())
 
@@ -531,26 +525,9 @@ class CapabilityGraphRuntime:
         self._sync_to_hctx()
         return True, payload
 
-    def resolve_active_tool_name(self, tname: str) -> str:
-        """兼容原始 action（如 fs.read）与提供商安全名（fs_read）两种调用写法。"""
-        raw = str(tname or "").strip()
-        if not raw:
-            return ""
-        if raw in self.active_tool_map:
-            return raw
-        safe = _sanitize_tool_name(raw)
-        if safe in self.active_tool_map:
-            return safe
-        for active_name, entry_key in self.active_tool_map.items():
-            entry = self.entries.get(entry_key)
-            if entry and str(entry.get("action") or "") == raw:
-                return active_name
-        return ""
-
     def unlock_downstream_of_tool(self, tool_name: str) -> list[str]:
         """当某个普通工具节点执行成功后，自动解锁其串联下游节点。"""
-        canonical = self.resolve_active_tool_name(tool_name)
-        key = self.active_tool_map.get(canonical)
+        key = self.active_tool_map.get(tool_name)
         if not key or key not in self.children:
             return []
         newly: list[str] = []
@@ -607,12 +584,10 @@ class CapabilityGraphRuntime:
         if tname == "harness.read_artifact":
             return self._exec_read_artifact(targs)
 
-        canonical_tname = self.resolve_active_tool_name(tname)
-        entry_key = self.active_tool_map.get(canonical_tname)
+        entry_key = self.active_tool_map.get(tname)
         if not entry_key or entry_key not in self.entries:
-            # 兜底：检查是否直接是已注册 MCP 工具
-            mcp_name = canonical_tname or tname
-            mcp_meta = self.reg.get_mcp_tool(mcp_name)
+            # 检查是否直接是已注册 MCP 工具
+            mcp_meta = self.reg.get_mcp_tool(tname)
             if mcp_meta and callable(mcp_meta.get("handler")):
                 try:
                     res_obj = mcp_meta["handler"](
@@ -620,13 +595,13 @@ class CapabilityGraphRuntime:
                     )
                     return True, res_obj, []
                 except Exception as exc:
-                    return False, {"ok": False, "error": f"MCP 工具 `{mcp_name}` 执行异常: {exc}"}, []
+                    return False, {"ok": False, "error": f"MCP 工具 `{tname}` 执行异常: {exc}"}, []
             return False, {"ok": False, "error": f"工具 `{tname}` 未挂载或尚未解锁"}, []
 
         entry = self.entries[entry_key]
         kind = entry["kind"]
         node_id = entry.get("node_id") or ""
-        label = entry.get("label") or canonical_tname or tname
+        label = entry.get("label") or tname
         action = entry.get("action") or tname
 
         self._emit_node_progress(node_id, "start", action=action, label=label)
@@ -635,7 +610,7 @@ class CapabilityGraphRuntime:
         result_obj: Any = None
         try:
             if kind == "mcp":
-                mcp_meta = self.reg.get_mcp_tool(canonical_tname or tname)
+                mcp_meta = self.reg.get_mcp_tool(tname)
                 if not mcp_meta or not callable(mcp_meta.get("handler")):
                     result_obj = {"ok": False, "error": f"未找到 MCP 工具 `{tname}`"}
                 else:

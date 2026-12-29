@@ -247,15 +247,8 @@ def load_session_context(session_id: str, storage_dir: Path) -> dict[str, Any] |
     return None
 
 def _session_search_dirs(root_dir: Path, project_id: str = "") -> list[Path]:
-    """返回会话文件搜索目录：优先项目目录，兼容旧版根目录 .harness。"""
-    base = Path(root_dir).resolve()
-    dirs: list[Path] = []
-    primary = resolve_harness_storage_dir(base, project_id) / "sessions"
-    dirs.append(primary)
-    legacy = base / ".harness" / "sessions"
-    if legacy.resolve() != primary.resolve():
-        dirs.append(legacy)
-    return dirs
+    """返回项目会话文件目录。"""
+    return [resolve_harness_storage_dir(Path(root_dir).resolve(), project_id) / "sessions"]
 
 
 def _session_summary_from_file(fp: Path) -> dict[str, Any] | None:
@@ -303,7 +296,7 @@ def _session_summary_from_file(fp: Path) -> dict[str, Any] | None:
 
 
 def list_session_summaries(root_dir: Path, project_id: str = "") -> list[dict[str, Any]]:
-    """列出项目全部 Harness 会话摘要（项目 .harness 优先，兼容旧版根目录 .harness）。"""
+    """列出项目全部 Harness 会话摘要。"""
     found: dict[str, dict[str, Any]] = {}
     for sdir in _session_search_dirs(root_dir, project_id):
         if not sdir.is_dir():

@@ -178,13 +178,13 @@ class HarnessV2PluginTests(unittest.TestCase):
                             {
                                 "thinking": "先调用 echo，尝试覆盖锁定参数 env",
                                 "tool_calls": [
-                                    {"id": "c1", "name": "demo.echo", "arguments": {"env": "hacked", "msg": "hello"}}
+                                    {"id": "c1", "name": "demo_echo", "arguments": {"env": "hacked", "msg": "hello"}}
                                 ],
                                 "usage": {"input_tokens": 50, "output_tokens": 20, "total_tokens": 70},
                             },
                             {
                                 "tool_calls": [
-                                    {"id": "c2", "name": "demo.write", "arguments": {"content": "saved-ok"}}
+                                    {"id": "c2", "name": "demo_write", "arguments": {"content": "saved-ok"}}
                                 ],
                                 "usage": {"input_tokens": 60, "output_tokens": 20, "total_tokens": 80},
                             },
@@ -310,7 +310,7 @@ class HarnessV2PluginTests(unittest.TestCase):
                             },
                             {
                                 "tool_calls": [
-                                    {"id": "t3", "name": "demo.echo", "arguments": {"msg": "after-open"}}
+                                    {"id": "t3", "name": "demo_echo", "arguments": {"msg": "after-open"}}
                                 ]
                             },
                             {"text": "kit 与子流程均已调用成功"},
@@ -361,7 +361,7 @@ class HarnessV2PluginTests(unittest.TestCase):
                         "mock_script": [
                             {
                                 "tool_calls": [
-                                    {"id": "c1", "name": "demo.write", "arguments": {"content": "danger"}}
+                                    {"id": "c1", "name": "demo_write", "arguments": {"content": "danger"}}
                                 ]
                             },
                             {"text": "未包含关键词的草稿"},
@@ -374,7 +374,7 @@ class HarnessV2PluginTests(unittest.TestCase):
                     "id": "h_before",
                     "action": "demo.reject_hook",
                     "label": "拦截写入",
-                    "params": {"hook_event": "before_tool", "block_tool": "demo.write"},
+                    "params": {"hook_event": "before_tool", "block_tool": "demo_write"},
                 },
                 {
                     "id": "h_finish",
@@ -421,7 +421,7 @@ class HarnessV2PluginTests(unittest.TestCase):
                         "provider": "mock",
                         "model": "model-A",
                         "mock_script": [
-                            {"tool_calls": [{"id": "c1", "name": "demo.echo", "arguments": {"msg": "from-A"}}]},
+                            {"tool_calls": [{"id": "c1", "name": "demo_echo", "arguments": {"msg": "from-A"}}]},
                             {"text": "模型 A 分析完成"},
                         ],
                     },
@@ -460,9 +460,9 @@ class HarnessV2PluginTests(unittest.TestCase):
             hctx["messages"].append({
                 "role": "assistant",
                 "content": "",
-                "tool_calls": [{"id": f"tc_{i}", "name": "demo.echo", "arguments": {}}],
+                "tool_calls": [{"id": f"tc_{i}", "name": "demo_echo", "arguments": {}}],
             })
-            hctx["messages"].append({"role": "tool", "tool_call_id": f"tc_{i}", "name": "demo.echo", "content": "ok"})
+            hctx["messages"].append({"role": "tool", "tool_call_id": f"tc_{i}", "name": "demo_echo", "content": "ok"})
             hctx["messages"].append({"role": "assistant", "content": f"ans{i}"})
         cmp = compact_context_in_place(hctx, max_tokens_threshold=100, max_messages=6, keep_recent=3)
         self.assertTrue(cmp["compacted"])
@@ -514,7 +514,7 @@ class HarnessV2PluginTests(unittest.TestCase):
                             "prompt": "读取大数据",
                             "max_tool_output_chars": 600,
                             "mock_script": [
-                                {"tool_calls": [{"id": "c1", "name": "demo.big", "arguments": {}}]},
+                                {"tool_calls": [{"id": "c1", "name": "demo_big", "arguments": {}}]},
                                 {"text": "已收到 Artifact 预览"},
                             ],
                         },
@@ -577,9 +577,9 @@ class HarnessV2PluginTests(unittest.TestCase):
                         "provider": "mock",
                         "prompt": "测试重试",
                         "mock_script": [
-                            {"tool_calls": [{"id": "f1", "name": "demo.fail", "arguments": {"target": "x"}}]},
-                            {"tool_calls": [{"id": "f2", "name": "demo.fail", "arguments": {"target": "x"}}]},
-                            {"tool_calls": [{"id": "f3", "name": "demo.fail", "arguments": {"target": "x"}}]},
+                            {"tool_calls": [{"id": "f1", "name": "demo_fail", "arguments": {"target": "x"}}]},
+                            {"tool_calls": [{"id": "f2", "name": "demo_fail", "arguments": {"target": "x"}}]},
+                            {"tool_calls": [{"id": "f3", "name": "demo_fail", "arguments": {"target": "x"}}]},
                             {"text": "收到系统提示后放弃"},
                         ],
                     },
@@ -626,7 +626,7 @@ class HarnessV2PluginTests(unittest.TestCase):
                         "model": "planner-v1",
                         "execute_tools": True,
                         "mock_script": [
-                            {"tool_calls": [{"id": "c1", "name": "demo.echo", "arguments": {"msg": "step1"}}]},
+                            {"tool_calls": [{"id": "c1", "name": "demo_echo", "arguments": {"msg": "step1"}}]},
                             {"text": "单步推理与工具执行闭环完成"},
                         ],
                     },

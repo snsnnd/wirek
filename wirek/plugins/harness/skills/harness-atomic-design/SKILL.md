@@ -47,5 +47,5 @@ description: 使用 Agent Harness v2（图原生能力绑定：顶部 cap/hook �
 - Agent / Model 节点可配置 `max_turns`、`max_budget_tokens`、`auto_compact_tokens`、`output_schema`、`fallbacks`、`allowed_tools` / `blocked_tools` 与流式 SSE 进度。
 - 工作区由 `workspace.open` 声明（支持命名 `alias` 与 `git_worktree`），下游 `fs.*`、`harness.*`、`agent_control.*` 自动继承。
 - 最后：`harness.agent` / `harness.model` 拼出的任意 Flow 都可作为 `agent_control.run(harness="flow", flow_id="...")` 的后端调度。
-- 节点工具暴露给模型时会自动把 action 中的点号等字符替换为下划线（如 `fs.read` → `fs_read`），以兼容 DeepSeek/OpenAI/Anthropic 的函数名规范；执行时仍映射回原始节点 action。
+- 节点工具暴露给模型时会自动把 action 中的点号等字符替换为下划线（如 `fs.read` → `fs_read`），以满足 DeepSeek/OpenAI/Anthropic 的函数名规范；节点执行时仍使用原始 action。
 - 多 Flow 协作时，子流程内 `harness.context(persist: true)` 会为各自 Agent 创建独立会话，并将会话 `flow_id` 记录为当前子流程 ID（如 `multi/analyze_agent`），便于在左侧按 Flow 分类查看。
