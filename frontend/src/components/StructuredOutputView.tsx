@@ -790,7 +790,11 @@ const ValuePill: React.FC<{ val: any }> = ({ val }) => {
   if (typeof val === "number") {
     return <span className="text-[11px] font-mono font-medium text-indigo-600">{val}</span>;
   }
-  return <span className="text-[11px] font-mono text-zinc-800 break-all">{String(val)}</span>;
+  return (
+    <span className="block text-left text-[11px] font-mono text-zinc-800 whitespace-pre-wrap break-all leading-relaxed">
+      {String(val)}
+    </span>
+  );
 };
 
 const TreeNode: React.FC<{
@@ -800,27 +804,43 @@ const TreeNode: React.FC<{
   saveAs?: string;
   depth?: number;
   onCopyExpr: (expr: string) => void;
-}> = ({ k, val, path, saveAs, depth = 0, onCopyExpr }) => {
+  onCopyValue?: (value: string) => void;
+}> = ({ k, val, path, saveAs, depth = 0, onCopyExpr, onCopyValue }) => {
   const isObj = val !== null && typeof val === "object";
   const isArr = Array.isArray(val);
   const [open, setOpen] = useState(depth < 1);
   const refExpr = saveAs ? `{{${saveAs}.${path}}}` : `{{${path}}}`;
+  const isString = typeof val === "string";
 
   if (!isObj) {
+    const valueText =
+      val === null || val === undefined
+        ? ""
+        : typeof val === "string"
+        ? val
+        : String(val);
     return (
-      <div className="group flex items-start justify-between gap-2 px-2.5 py-1.5 hover:bg-zinc-50 rounded-md">
-        <div className="min-w-0 flex items-center gap-1.5">
-          <span className="text-[11px] font-mono text-zinc-500 shrink-0">{k}</span>
-        </div>
-        <div className="flex items-center gap-1.5 min-w-0">
+      <div className="group grid grid-cols-[minmax(64px,auto)_minmax(0,1fr)_auto] items-start gap-2 px-2.5 py-1.5 hover:bg-zinc-50 rounded-md">
+        <span className="text-[11px] font-mono text-zinc-500 shrink-0 leading-5">{k}</span>
+        <div className={`min-w-0 leading-5 ${isString ? "text-left" : "text-right"}`}>
           <ValuePill val={val} />
+        </div>
+        <div className="flex items-center gap-0.5 shrink-0">
           <button
             type="button"
-            title={`复制引用 ${refExpr}`}
-            onClick={() => onCopyExpr(refExpr)}
+            title="复制字段值"
+            onClick={() => onCopyValue?.(valueText)}
             className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-zinc-400 hover:text-indigo-600 hover:bg-indigo-50 transition-opacity shrink-0"
           >
             <Copy className="w-3 h-3" />
+          </button>
+          <button
+            type="button"
+            title={`复制变量引用 ${refExpr}`}
+            onClick={() => onCopyExpr(refExpr)}
+            className="opacity-0 group-hover:opacity-100 px-1 py-0.5 rounded text-[9px] font-mono font-semibold text-zinc-400 hover:text-indigo-600 hover:bg-indigo-50 transition-opacity shrink-0"
+          >
+            {"{{}}"}
           </button>
         </div>
       </div>
@@ -873,6 +893,7 @@ const TreeNode: React.FC<{
                 saveAs={saveAs}
                 depth={depth + 1}
                 onCopyExpr={onCopyExpr}
+                onCopyValue={onCopyValue}
               />
             ))
           )}
@@ -1631,6 +1652,7 @@ export const StructuredOutputView: React.FC<StructuredOutputViewProps> = ({
                   path={k}
                   saveAs={saveAs}
                   onCopyExpr={copyText}
+                  onCopyValue={copyText}
                 />
               ))
             )}
