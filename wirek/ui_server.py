@@ -40,6 +40,7 @@ from .core import (
     list_envs,
     list_project_interfaces,
     create_project_script_folder,
+    delete_project_script_folder,
     list_project_script_folders,
     list_project_scripts,
     list_projects,
@@ -1059,6 +1060,26 @@ def api_project_create_script_folder(project_id: str, req: CreateFolderReq):
         raise HTTPException(400, str(e))
 
 
+@app.delete("/api/projects/{project_id}/folders")
+def api_project_delete_folder(project_id: str, path: str = ""):
+    try:
+        return flow_store.delete_flow_folder(path, project_id=project_id, root_dir=_root())
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/projects/{project_id}/script-folders")
+def api_project_delete_script_folder(project_id: str, path: str = ""):
+    try:
+        return delete_project_script_folder(_root(), project_id, path)
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 class RenameItemReq(BaseModel):
     kind: str  # "flow" | "script" | "env"
     old_id: str
@@ -1074,17 +1095,25 @@ def api_project_rename_item(project_id: str, req: RenameItemReq):
             old_p = flow_store._flow_path(req.old_id, project_id)
             if not old_p.is_file():
                 raise HTTPException(404, f"流程不存在: {req.old_id}")
+            old_data = flow_store.load_flow(req.old_id, project_id=project_id)
+            old_canonical = str(old_data.get("id") or req.old_id)
+            old_name = str(old_data.get("name") or old_canonical)
             new_id = flow_store._safe_id(req.new_id)
             new_p = flow_store._flow_path(new_id, project_id)
             if new_p.exists() and new_p != old_p:
                 raise HTTPException(409, f"目标流程已存在: {new_id}")
             new_p.parent.mkdir(parents=True, exist_ok=True)
-            data = flow_store.load_flow(req.old_id, project_id=project_id)
+            data = dict(old_data)
             data["id"] = new_id
-            flow_store.save_flow(data, project_id=project_id)
+            saved = flow_store.save_flow(data, project_id=project_id)
             if old_p != new_p and old_p.is_file():
                 old_p.unlink()
-            return {"ok": True, "kind": "flow", "old_id": req.old_id, "new_id": new_id}
+            new_name = str(saved.get("name") or old_name)
+            if old_canonical != new_id or old_name != new_name:
+                flow_store.propagate_flow_references(
+                    project_id, old_canonical, new_id, old_name, new_name, root_dir=_root()
+                )
+            return {"ok": True, "kind": "flow", "old_id": old_canonical, "new_id": new_id}
         if kind == "script":
             import re as _re
 

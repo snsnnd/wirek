@@ -180,6 +180,14 @@ export function App() {
   const setTabDirty = useCallback((key: string, isDirty: boolean) => {
     setDirtyTabs((prev) => (prev[key] === isDirty ? prev : { ...prev, [key]: isDirty }));
   }, []);
+  const canLeaveActiveTab = useCallback(
+    (nextKey?: string) => {
+      if (!activeTabKey || nextKey === activeTabKey) return true;
+      if (!dirtyTabs[activeTabKey]) return true;
+      return window.confirm("当前文件有未保存修改，切换后这些修改会丢失。是否继续？");
+    },
+    [activeTabKey, dirtyTabs]
+  );
   const [pendingInsertSubflow, setPendingInsertSubflow] = useState<{
     flow: FlowListItem;
     seq: number;
@@ -429,6 +437,9 @@ export function App() {
   }, [projectId, loadWorkspace]);
 
   const handleSelectProject = (pid: string) => {
+    if (Object.values(dirtyTabs).some(Boolean)) {
+      if (!window.confirm("当前有未保存修改的文件，切换项目后这些修改会丢失。是否继续？")) return;
+    }
     hydratedRef.current = false;
     setProjectId(pid);
     setTabs([]);
@@ -440,6 +451,7 @@ export function App() {
 
   const openFlowTab = useCallback((flowId: string) => {
     const key = `flow:${flowId}`;
+    if (!canLeaveActiveTab(key)) return;
     const base = flowId.includes("/") ? flowId.slice(flowId.lastIndexOf("/") + 1) : flowId;
     setTabs((prev) =>
       prev.some((t) => t.key === key)
@@ -448,10 +460,11 @@ export function App() {
     );
     setActiveTabKey(key);
     setActivity("explorer");
-  }, []);
+  }, [canLeaveActiveTab]);
 
   const openScriptTab = useCallback((scriptName: string) => {
     const key = `script:${scriptName}`;
+    if (!canLeaveActiveTab(key)) return;
     setTabs((prev) =>
       prev.some((t) => t.key === key)
         ? prev
@@ -459,10 +472,11 @@ export function App() {
     );
     setActiveTabKey(key);
     setActivity("explorer");
-  }, []);
+  }, [canLeaveActiveTab]);
 
   const openEnvTab = useCallback((envName: string) => {
     const key = `env:${envName}`;
+    if (!canLeaveActiveTab(key)) return;
     setTabs((prev) =>
       prev.some((t) => t.key === key)
         ? prev
@@ -470,10 +484,11 @@ export function App() {
     );
     setActiveTabKey(key);
     setActivity("explorer");
-  }, []);
+  }, [canLeaveActiveTab]);
 
   const openSessionTab = useCallback((sessionId: string) => {
     const key = `session:${sessionId}`;
+    if (!canLeaveActiveTab(key)) return;
     setTabs((prev) =>
       prev.some((t) => t.key === key)
         ? prev
@@ -481,7 +496,7 @@ export function App() {
     );
     setActiveTabKey(key);
     setActivity("explorer");
-  }, []);
+  }, [canLeaveActiveTab]);
 
   const openNewFlowSession = useCallback(
     (flowId: string) => {
@@ -571,6 +586,36 @@ export function App() {
       await loadWorkspace(projectId, false);
     } catch {
       // ignore
+    }
+  };
+
+  const handleDeleteFolder = async (kind: "flow_folder" | "script_folder", path: string) => {
+    if (!projectId) return;
+    const label = kind === "flow_folder" ? `流程文件夹 flows/${path}` : `文件夹 scripts/${path}`;
+    if (!window.confirm(`确定删除${label}及其中全部内容吗？此操作不可恢复。`)) return;
+    try {
+      if (kind === "flow_folder") await api.deleteFlowFolder(projectId, path);
+      else await api.deleteScriptFolder(projectId, path);
+      const tabPrefix = kind === "flow_folder" ? `flow:${path}/` : `script:${path}/`;
+      setTabs((prev) => {
+        const removed = prev.filter((t) => t.key.startsWith(tabPrefix));
+        if (removed.length === 0) return prev;
+        const next = prev.filter((t) => !t.key.startsWith(tabPrefix));
+        if (removed.some((t) => t.key === activeTabKey)) {
+          setActiveTabKey(next.length > 0 ? next[next.length - 1].key : "");
+        }
+        return next;
+      });
+      setDirtyTabs((prev) => {
+        const next = { ...prev };
+        for (const k of Object.keys(next)) {
+          if (k.startsWith(tabPrefix)) delete next[k];
+        }
+        return next;
+      });
+      await loadWorkspace(projectId, false);
+    } catch (err: any) {
+      window.alert(err?.message || "删除文件夹失败");
     }
   };
 
@@ -841,6 +886,7 @@ export function App() {
               setRenameError("");
             }}
             onDeleteItem={handleDeleteItem}
+            onDeleteFolder={handleDeleteFolder}
             onRefresh={() => loadWorkspace(projectId, false)}
           />
           <ResizeHandle
@@ -863,7 +909,10 @@ export function App() {
                 return (
                   <div
                     key={tab.key}
-                    onClick={() => setActiveTabKey(tab.key)}
+                    onClick={() => {
+                      if (!canLeaveActiveTab(tab.key)) return;
+                      setActiveTabKey(tab.key);
+                    }}
                     title={
                       tab.kind === "flow"
                         ? `flows/${tab.id}.yaml`

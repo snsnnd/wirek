@@ -117,3 +117,10 @@ When a flow mutates real hardware, device parameters, or shared state:
 - Horizontal node flip swaps left/right input/output handles and persists `flip_x: true`; vertical node flip moves top `cap`/`hook` ports to the bottom and persists `flip_y: true`.
 - Edges re-route from handle positions automatically; multi-select and undo/redo are supported. Flipping does not change execution semantics.
 
+### Resource Explorer & Subflow Reference Sync
+- Flow/script folders can be deleted recursively from the context menu (with confirmation); open tabs inside the deleted folder are closed.
+- Saving a flow display name auto-updates `control.call_flow` node labels in other flows when the label was the old name; renaming a flow ID auto-updates `flow_id` references in other flows and open parents refresh via file-watch.
+- Switching away from a dirty flow tab now prompts before discarding unsaved changes (FlowCanvasPane reloads from disk when remounted).
+- Session history Flow group rows support right-click: open flow, new session, copy flow ID.
+- Tool-to-tool `out` connection inside a capability subtree means progressive unlock: downstream tool becomes callable only after upstream succeeds; parallel tools attached directly to Agent `cap`/same portal are available together.
+

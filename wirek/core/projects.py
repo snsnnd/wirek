@@ -814,6 +814,19 @@ def create_project_script_folder(root_dir: Path, project_id: str, folder: str) -
     return {"ok": True, "path": rel}
 
 
+def delete_project_script_folder(root_dir: Path, project_id: str, folder: str) -> dict[str, Any]:
+    """递归删除 scripts/ 下的文件夹及其中的全部文件。"""
+    rel = _normalize_script_folder(folder)
+    sdir = project_subdir(root_dir, project_id, "scripts").resolve()
+    target = _safe_rel_path(sdir, rel)
+    if sdir not in target.parents:
+        raise ValueError(f"非法文件夹路径: {folder!r}")
+    if not target.is_dir():
+        raise FileNotFoundError(f"脚本文件夹不存在: {rel}")
+    shutil.rmtree(target)
+    return {"ok": True, "path": rel}
+
+
 def _inspect_script_ast(source: str, filename: str) -> tuple[list[str], str]:
     """静态解析 Python 脚本 AST：提取 @action(...) 声明的动作名并检测语法错误（不执行用户代码）。"""
     import ast

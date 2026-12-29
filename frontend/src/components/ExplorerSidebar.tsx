@@ -112,7 +112,8 @@ type ContextTarget =
   | { type: "script"; script: ScriptSummary }
   | { type: "envs_root" }
   | { type: "env"; name: string }
-  | { type: "session"; session: HarnessSessionSummary };
+  | { type: "session"; session: HarnessSessionSummary }
+  | { type: "session_flow"; flowId: string; flowName: string };
 
 interface ContextMenuState {
   x: number;
@@ -144,6 +145,7 @@ export interface ExplorerSidebarProps {
   onCreateEnv: () => void;
   onRenameItem: (kind: "flow" | "script" | "env" | "session", oldId: string) => void;
   onDeleteItem: (kind: "flow" | "script" | "env" | "session", id: string) => void;
+  onDeleteFolder: (kind: "flow_folder" | "script_folder", path: string) => void;
   onRefresh: () => void;
 }
 
@@ -171,6 +173,7 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
   onCreateEnv,
   onRenameItem,
   onDeleteItem,
+  onDeleteFolder,
   onRefresh,
 }) => {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({
@@ -199,7 +202,7 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
     e.preventDefault();
     e.stopPropagation();
     const x = Math.min(e.clientX, window.innerWidth - 200);
-    const y = Math.min(e.clientY, window.innerHeight - 220);
+    const y = Math.min(e.clientY, window.innerHeight - 280);
     setMenu({ x, y, target });
   };
 
@@ -679,7 +682,12 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
                     <div key={gk}>
                       <div
                         onClick={() => toggle(gk, true)}
-                        title={grp.flowId ? `${grp.flowName} (${grp.flowId}.yaml)` : "未关联流程的会话"}
+                        onContextMenu={(e) => {
+                          if (grp.flowId) {
+                            openMenu(e, { type: "session_flow", flowId: grp.flowId, flowName: grp.flowName });
+                          }
+                        }}
+                        title={grp.flowId ? `${grp.flowName} (${grp.flowId}.yaml) · 右键更多操作` : "未关联流程的会话"}
                         style={{ paddingLeft: "22px" }}
                         className="group flex items-center gap-1.5 pr-2 py-1 text-[12px] text-zinc-700 hover:bg-zinc-100 cursor-pointer select-none rounded-sm"
                       >
@@ -833,6 +841,19 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
                 <Copy className="w-3.5 h-3.5 text-zinc-500" />
                 复制目录路径
               </button>
+              <div className="my-1 border-t border-zinc-100" />
+              <button
+                type="button"
+                onClick={() => {
+                  const p = (menu.target as { type: "flow_folder"; path: string }).path;
+                  setMenu(null);
+                  onDeleteFolder("flow_folder", p);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-rose-50 text-rose-600 flex items-center gap-2"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                删除文件夹
+              </button>
             </>
           )}
 
@@ -908,6 +929,46 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   删除流程
+                </button>
+              </>
+            );
+          })()}
+
+          {menu.target.type === "session_flow" && (() => {
+            const sf = menu.target;
+            return (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenu(null);
+                    onOpenFlow(sf.flowId);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
+                >
+                  <GitBranch className="w-3.5 h-3.5 text-blue-500" />
+                  打开流程
+                </button>
+                {onNewFlowSession && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenu(null);
+                      onNewFlowSession(sf.flowId);
+                    }}
+                    className="w-full px-3 py-1.5 text-left hover:bg-violet-50 text-violet-700 flex items-center gap-2"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    新开会话
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => copyText(sf.flowId)}
+                  className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
+                >
+                  <Copy className="w-3.5 h-3.5 text-zinc-500" />
+                  复制流程 ID
                 </button>
               </>
             );
@@ -1039,6 +1100,19 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
               >
                 <Copy className="w-3.5 h-3.5 text-zinc-500" />
                 复制目录路径
+              </button>
+              <div className="my-1 border-t border-zinc-100" />
+              <button
+                type="button"
+                onClick={() => {
+                  const p = (menu.target as { type: "script_folder"; path: string }).path;
+                  setMenu(null);
+                  onDeleteFolder("script_folder", p);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-rose-50 text-rose-600 flex items-center gap-2"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                删除文件夹
               </button>
             </>
           )}

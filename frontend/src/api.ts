@@ -348,6 +348,16 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ path }),
     }),
+  deleteFlowFolder: (pid: string, path: string) =>
+    req<{ ok: boolean; path: string }>(
+      `/api/projects/${encodeURIComponent(pid)}/folders?path=${encodeURIComponent(path)}`,
+      { method: "DELETE" }
+    ),
+  deleteScriptFolder: (pid: string, path: string) =>
+    req<{ ok: boolean; path: string }>(
+      `/api/projects/${encodeURIComponent(pid)}/script-folders?path=${encodeURIComponent(path)}`,
+      { method: "DELETE" }
+    ),
   listEnvs: (pid: string) =>
     req<Array<{ name: string; description?: string }>>(`/api/projects/${encodeURIComponent(pid)}/environments`),
   getEnv: (pid: string, name: string, reveal = false) =>

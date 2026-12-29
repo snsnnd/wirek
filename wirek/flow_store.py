@@ -159,6 +159,86 @@ def create_flow_folder(folder_path: str, project_id: str = "hub") -> dict[str, A
     return {"ok": True, "path": safe}
 
 
+def delete_flow_folder(folder_path: str, project_id: str = "hub", root_dir: Path | None = None) -> dict[str, Any]:
+    """递归删除流程文件夹及其中的全部流程文件。"""
+    fd = flows_dir(project_id, root_dir=root_dir).resolve()
+    safe = _safe_id(folder_path)
+    target = (fd / safe).resolve()
+    if fd not in target.parents:
+        raise ValueError(f"非法文件夹路径: {folder_path!r}")
+    if not target.is_dir():
+        raise FileNotFoundError(f"流程文件夹不存在: {safe}")
+    shutil.rmtree(target)
+    return {"ok": True, "path": safe}
+
+
+def propagate_flow_references(
+    project_id: str,
+    old_id: str,
+    new_id: str,
+    old_name: str,
+    new_name: str,
+    *,
+    root_dir: Path | None = None,
+) -> int:
+    """同步更新其他流程中 control.call_flow 节点对该流程的引用与自动标签。"""
+    fd = flows_dir(project_id, root_dir=root_dir)
+    if not fd.is_dir():
+        return 0
+    old_name_s = str(old_name or "").strip()
+    new_name_s = str(new_name or "").strip()
+    changed_files = 0
+    skip_ids = {str(new_id or ""), str(old_id or "")}
+    for p in sorted(fd.rglob("*.yaml")):
+        if not p.is_file():
+            continue
+        fid = p.relative_to(fd).with_suffix("").as_posix()
+        if fid in skip_ids:
+            continue
+        try:
+            data = yaml.safe_load(p.read_text(encoding="utf-8-sig")) or {}
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        nodes = data.get("nodes")
+        if not isinstance(nodes, list):
+            continue
+        changed = False
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            if str(node.get("action") or "") != "control.call_flow":
+                continue
+            params = node.get("params")
+            if not isinstance(params, dict):
+                continue
+            cur = str(params.get("flow_id") or "")
+            label = str(node.get("label") or "")
+            matched = False
+            if old_id and new_id and old_id != new_id and cur == old_id:
+                params["flow_id"] = new_id
+                changed = True
+                matched = True
+            elif old_id and cur == old_id:
+                matched = True
+            if matched:
+                if old_name_s and new_name_s and old_name_s != new_name_s and label in (old_name_s, old_id, ""):
+                    node["label"] = new_name_s
+                    if str(node.get("label") or "") != label:
+                        changed = True
+                elif old_id != new_id and label in (old_id, old_name_s):
+                    target_label = new_name_s or new_id
+                    if label != target_label:
+                        node["label"] = target_label
+                        changed = True
+        if changed:
+            data["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            p.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            changed_files += 1
+    return changed_files
+
+
 DEFAULT_CATEGORY_ORDER: tuple[str, ...] = ()
 
 
@@ -323,10 +403,12 @@ def save_flow(data: dict[str, Any], project_id: str = "hub", root_dir: Path | No
     fpath = _flow_path(fid, project_id, root_dir=root_dir)
     existed = fpath.is_file()
     old_order: int | None = None
+    old_name: str | None = None
     if existed:
         try:
             old_data = yaml.safe_load(fpath.read_text(encoding="utf-8-sig")) or {}
             old_order = _parse_order(old_data.get("order"))
+            old_name = str(old_data.get("name") or fid)
         except Exception:
             old_order = None
 
@@ -358,6 +440,12 @@ def save_flow(data: dict[str, Any], project_id: str = "hub", root_dir: Path | No
         yaml.safe_dump(payload, allow_unicode=True, sort_keys=False),
         encoding="utf-8",
     )
+    new_name = str(payload.get("name") or fid)
+    if old_name is not None and old_name != new_name:
+        try:
+            propagate_flow_references(project_id, fid, fid, old_name, new_name, root_dir=root_dir)
+        except Exception:
+            pass
     return payload
 
 
