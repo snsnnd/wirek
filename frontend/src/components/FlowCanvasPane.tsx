@@ -401,6 +401,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   const [future, setFuture] = useState<Array<{ nodes: Node<FlowNodeData>[]; edges: Edge[] }>>([]);
   const lastInsertSeq = useRef<number>(0);
   const lastSelfSaveAtRef = useRef<number>(0);
+  const lastHandledFsTickRef = useRef<number>(0);
 
   const atomMap = useMemo(() => {
     const m = new Map<string, StepMeta>();
@@ -650,17 +651,25 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   // Live reload when external Agent/CLI/MCP edits this flow on disk
   useEffect(() => {
     if (!fsTick || fsTick.tick === 0) return;
+    // 同一个文件变更 tick 只处理一次，避免 running/dirty 状态变化时重复触发旧事件而清空节点输出
+    if (lastHandledFsTickRef.current === fsTick.tick) return;
     const myPath = `flows/${flowId}.yaml`;
-    if (fsTick.changed.some((c) => c === myPath || c === `flows/${flowId}.yml`)) {
-      if (Date.now() - lastSelfSaveAtRef.current < 2500) return;
-      if (!dirty || running) {
-        setExternalDiskChanged(false);
-        setReloadNonce((n) => n + 1);
-        showToast(running ? "Agent 已更新流程，已自动同步最新画布" : "已从磁盘同步最新改动");
-      } else {
-        setExternalDiskChanged(true);
-        showToast("磁盘文件已外部更新（点击右上角「加载磁盘版本」同步）");
-      }
+    if (!fsTick.changed.some((c) => c === myPath || c === `flows/${flowId}.yml`)) {
+      lastHandledFsTickRef.current = fsTick.tick;
+      return;
+    }
+    lastHandledFsTickRef.current = fsTick.tick;
+    if (Date.now() - lastSelfSaveAtRef.current < 2500) return;
+    if (running) {
+      setExternalDiskChanged(true);
+      showToast("磁盘文件已外部更新（运行结束后点击「加载磁盘版本」同步）");
+    } else if (!dirty) {
+      setExternalDiskChanged(false);
+      setReloadNonce((n) => n + 1);
+      showToast("已从磁盘同步最新改动");
+    } else {
+      setExternalDiskChanged(true);
+      showToast("磁盘文件已外部更新（点击右上角「加载磁盘版本」同步）");
     }
   }, [fsTick, flowId, dirty, running]);
 

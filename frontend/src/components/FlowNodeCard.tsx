@@ -74,7 +74,7 @@ export const FlowNodeCard: React.FC<NodeProps> = ({ data, selected }) => {
             <React.Fragment key={`top_${port}`}>
               <span
                 style={{ left: `${leftPct}%` }}
-                className={`pointer-events-none select-none absolute bottom-full mb-1.5 -translate-x-1/2 px-1.5 py-0.5 rounded border shadow-xs text-[10px] font-medium leading-none whitespace-nowrap z-20 ${pillClass}`}
+                className={`pointer-events-none select-none absolute bottom-full mb-1.5 -translate-x-1/2 px-1.5 py-0.5 rounded border shadow-xs text-[10px] font-medium leading-none whitespace-nowrap z-20 opacity-0 group-hover:opacity-100 transition-opacity ${pillClass}`}
               >
                 {lbl}
               </span>
@@ -84,7 +84,7 @@ export const FlowNodeCard: React.FC<NodeProps> = ({ data, selected }) => {
                 position={Position.Top}
                 style={{ left: `${leftPct}%` }}
                 title={`${lbl} (${port})`}
-                className={`!w-2.5 !h-2.5 ${dotClass} !border-2 !border-white`}
+                className={`!w-2.5 !h-2.5 ${dotClass} !border-2 !border-white opacity-0 group-hover:opacity-100 transition-opacity`}
               />
             </React.Fragment>
           );
@@ -93,7 +93,7 @@ export const FlowNodeCard: React.FC<NodeProps> = ({ data, selected }) => {
       <Handle
         type="target"
         position={Position.Left}
-        className="!w-2.5 !h-2.5 !bg-slate-400 !border-2 !border-white"
+        className="!w-2.5 !h-2.5 !bg-slate-400 !border-2 !border-white opacity-0 group-hover:opacity-100 transition-opacity"
       />
 
       <div className="px-3 py-2.5">
@@ -218,7 +218,7 @@ export const FlowNodeCard: React.FC<NodeProps> = ({ data, selected }) => {
               id={port}
               position={Position.Right}
               title={`${lbl} (${port})`}
-              className={`!w-2.5 !h-2.5 ${dotClass} !border-2 !border-white`}
+              className={`!w-2.5 !h-2.5 ${dotClass} !border-2 !border-white opacity-0 group-hover:opacity-100 transition-opacity`}
             />
           </>
         );
@@ -252,7 +252,7 @@ export const FlowNodeCard: React.FC<NodeProps> = ({ data, selected }) => {
                 position={Position.Right}
                 style={{ top: `${topPct}%` }}
                 title={`${lbl} (${port})`}
-                className={`!w-2.5 !h-2.5 ${dotClass} !border-2 !border-white`}
+                className={`!w-2.5 !h-2.5 ${dotClass} !border-2 !border-white opacity-0 group-hover:opacity-100 transition-opacity`}
               />
             </React.Fragment>
           );
