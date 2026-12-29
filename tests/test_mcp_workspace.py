@@ -4,8 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scptest.core.mcp_server import TOOLS, TestHubMCPServer
-from scptest.core.projects import save_project
+from wirek.core.mcp_server import TOOLS, WirekMCPServer
+from wirek.core.projects import save_project
 
 
 class TestMCPWorkspaceLoop(unittest.TestCase):
@@ -19,7 +19,7 @@ class TestMCPWorkspaceLoop(unittest.TestCase):
                 "enabled_plugins": ["control", "logic"],
             },
         )
-        self.server = TestHubMCPServer(root_dir=self.tmp)
+        self.server = WirekMCPServer(root_dir=self.tmp)
 
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -51,7 +51,7 @@ class TestMCPWorkspaceLoop(unittest.TestCase):
 
         # 2. write_script + read_script + list_plugins sees @action
         code = (
-            "from scptest.plugins.logic import action\n\n"
+            "from wirek.plugins.logic import action\n\n"
             "@action('agent.scale', label='缩放数值')\n"
             "def scale(ctx, value: int = 1, factor: int = 2):\n"
             "    return int(value) * int(factor)\n"

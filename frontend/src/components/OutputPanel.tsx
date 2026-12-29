@@ -42,12 +42,15 @@ export const OutputPanel: React.FC<OutputPanelProps> = ({
   const steps = output?.steps || [];
   const activeStep = steps[selectedIdx] || steps[0];
 
-  // Clear stale selection index if steps shrink
+  // 运行完成后自动聚焦到首个失败步，若全成功则聚焦最后一步
   useEffect(() => {
-    if (selectedIdx >= steps.length && steps.length > 0) {
+    if (steps.length === 0) {
       setSelectedIdx(0);
+      return;
     }
-  }, [steps.length, selectedIdx]);
+    const failIdx = steps.findIndex((st) => st.ok === false);
+    setSelectedIdx(failIdx >= 0 ? failIdx : steps.length - 1);
+  }, [output, steps.length]);
 
   const togglePin = (key: string) => {
     setPinnedKeys((prev) =>

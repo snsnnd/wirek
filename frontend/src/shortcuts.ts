@@ -62,7 +62,7 @@ export const SHORTCUT_ITEMS: ShortcutMeta[] = [
   },
 ];
 
-const STORAGE_KEY = "testhub.studio.shortcuts.v1";
+const STORAGE_KEY = "wirek.studio.shortcuts.v1";
 
 export function loadShortcuts(): ShortcutConfig {
   try {

@@ -7,8 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scptest.core.mcp_server import TestHubMCPServer
-from scptest.core.registry import PluginRegistry
+from wirek.core.mcp_server import WirekMCPServer
+from wirek.core.registry import PluginRegistry
 
 
 class TestPluginSkillsAndMcp(unittest.TestCase):
@@ -52,7 +52,7 @@ class TestPluginSkillsAndMcp(unittest.TestCase):
                 self.assertIn("fake-hw-usage", packs["fake_hw"]["skill_ids"])
                 self.assertIn("fake_hw_ping", packs["fake_hw"]["mcp_tool_ids"])
 
-                server = TestHubMCPServer(registry=reg, root_dir=root)
+                server = WirekMCPServer(registry=reg, root_dir=root)
 
                 # Dynamic MCP tools appear in tools/list
                 resp_list = server.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})

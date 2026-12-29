@@ -35,3 +35,7 @@ checklists/
 suites/
 interfaces/
 /data/
+
+# Harness local sessions & artifacts
+.harness/
+projects/*/.harness/

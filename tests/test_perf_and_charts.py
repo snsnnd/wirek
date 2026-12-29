@@ -11,19 +11,19 @@ from pathlib import Path
 
 import yaml
 
-from scptest.core.context import CancelToken, RunContext
-from scptest.core.engine import GenericEngine
-from scptest.core.registry import PluginRegistry
-from scptest.core.storage import LocalFileStorage
-from scptest.plugins.perf.stats import compare_metrics, linear_slope_per_min, percentile, summarize_series
-from scptest.plugins.perf.steps import (
+from wirek.core.context import CancelToken, RunContext
+from wirek.core.engine import GenericEngine
+from wirek.core.registry import PluginRegistry
+from wirek.core.storage import LocalFileStorage
+from wirek.plugins.perf.stats import compare_metrics, linear_slope_per_min, percentile, summarize_series
+from wirek.plugins.perf.steps import (
     PerfCompareBaselineStep,
     PerfHostMonitorStartStep,
     PerfHostMonitorStopStep,
     PerfRecordSeriesStep,
 )
-from scptest.plugins.reporters import HtmlReportListener
-from scptest.plugins.reporters.charts import (
+from wirek.plugins.reporters import HtmlReportListener
+from wirek.plugins.reporters.charts import (
     extract_charts,
     render_bar_chart_svg,
     render_charts_section,
@@ -35,7 +35,7 @@ from scptest.plugins.reporters.charts import (
 class TestPerfAndCharts(unittest.TestCase):
     def test_registry_discovers_perf_without_errors(self) -> None:
         reg = PluginRegistry()
-        reg.discover_package("scptest.plugins")
+        reg.discover_package("wirek.plugins")
         self.assertEqual(reg.list_load_errors(), [])
         expected = {
             "perf.host_monitor_start",
@@ -115,7 +115,7 @@ class TestPerfAndCharts(unittest.TestCase):
             self.assertGreaterEqual(len(charts), 2)
             self.assertIn("性能与趋势图表", render_charts_section(charts))
             for m in metrics:
-                from scptest.core.contracts import Metric
+                from wirek.core.contracts import Metric
                 lis.on_metric("r1", Metric(name=m["name"], value=m["value"], unit=m["unit"], limit_max=m["limit_max"]), m["step_no"])
             out = lis.on_run_end("r1", {"ok": True, "exec_status": "completed", "ok_count": 7, "total": 7, "pass_rate": 100, "duration_ms": 1200}, [])
             html_text = Path(out["report_html"]).read_text(encoding="utf-8")
@@ -125,7 +125,7 @@ class TestPerfAndCharts(unittest.TestCase):
 
     def test_generic_perf_flow_validates_cleanly(self) -> None:
         reg = PluginRegistry()
-        reg.discover_package("scptest.plugins")
+        reg.discover_package("wirek.plugins")
         plan = {
             "id": "demo_perf_flow",
             "name": "通用性能测试示例",

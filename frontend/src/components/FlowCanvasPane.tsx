@@ -50,9 +50,30 @@ import { formatShortcut, matchesShortcut, ShortcutConfig } from "../shortcuts";
 import { CodeEditor } from "./CodeEditor";
 import { FlowNodeCard, FlowNodeData } from "./FlowNodeCard";
 import { StructuredOutputView } from "./StructuredOutputView";
+import { AgentWorkbenchModal, LiveWorkingBanner, isAgentOutput } from "./AgentOutputPanel";
 
-function portBadgeClasses(port: string, selected?: boolean): string {
+function portBadgeClasses(
+  port: string,
+  selected?: boolean,
+  isLiveActive?: boolean,
+  callCount?: number
+): string {
+  if (isLiveActive) {
+    if (port === "hook") return "bg-amber-500 text-white border-amber-600 shadow-sm animate-pulse";
+    if (port === "cap") return "bg-violet-600 text-white border-violet-700 shadow-sm animate-pulse";
+    return "bg-blue-600 text-white border-blue-700 shadow-sm animate-pulse";
+  }
   if (selected) return "bg-indigo-50 text-indigo-700 border-indigo-300";
+  if (port === "cap") {
+    return callCount && callCount > 0
+      ? "bg-violet-100/95 text-violet-800 border-violet-300 font-semibold"
+      : "bg-violet-50/95 text-violet-700 border-violet-200/90";
+  }
+  if (port === "hook") {
+    return callCount && callCount > 0
+      ? "bg-amber-100/95 text-amber-800 border-amber-300 font-semibold"
+      : "bg-amber-50/95 text-amber-700 border-amber-200/90";
+  }
   if (port === "pass" || port === "true" || port === "confirm") return "bg-emerald-50/95 text-emerald-700 border-emerald-200/90";
   if (port === "fail" || port === "false" || port === "error" || port === "reject") return "bg-rose-50/95 text-rose-700 border-rose-200/90";
   if (port === "body") return "bg-indigo-50/95 text-indigo-700 border-indigo-200/90";
@@ -75,7 +96,13 @@ function PortSmoothStepEdge(props: EdgeProps) {
     selected,
     data,
   } = props;
-  const meta = (data || {}) as { port?: string; siblingIndex?: number; siblingCount?: number };
+  const meta = (data || {}) as {
+    port?: string;
+    siblingIndex?: number;
+    siblingCount?: number;
+    isLiveActive?: boolean;
+    callCount?: number;
+  };
   const siblingCount = Number(meta.siblingCount || 1);
   const siblingIndex = Number(meta.siblingIndex || 0);
   const dx = targetX - sourceX;
@@ -115,9 +142,11 @@ function PortSmoothStepEdge(props: EdgeProps) {
               transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
               pointerEvents: "none",
             }}
-            className={`px-1.5 py-0.5 rounded text-[10px] font-medium leading-none border shadow-xs whitespace-nowrap ${portBadgeClasses(
+            className={`px-1.5 py-0.5 rounded text-[10px] font-medium leading-none border shadow-xs whitespace-nowrap transition-colors ${portBadgeClasses(
               port,
-              selected
+              selected,
+              Boolean(meta.isLiveActive),
+              Number(meta.callCount || 0)
             )}`}
           >
             {label}
@@ -205,12 +234,15 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   const [popoverExpanded, setPopoverExpanded] = useState<boolean>(false);
   const [showOutputCol, setShowOutputCol] = useState<boolean>(true);
   const [nodeOutputs, setNodeOutputs] = useState<Record<string, any>>({});
+  const [nodeLiveActivity, setNodeLiveActivity] = useState<Record<string, string>>({});
+  const [edgeCallCounts, setEdgeCallCounts] = useState<Record<string, number>>({});
+  const [pulsedTargets, setPulsedTargets] = useState<Record<string, number>>({});
 
   // Pinned multi-output dock (watch multiple waveforms / JSON outputs side-by-side)
-  const pinStorageKey = `testhub_pinned_outputs:${projectId}:${flowId}`;
+  const pinStorageKey = `wirek_pinned_outputs:${projectId}:${flowId}`;
   const [pinnedNodeIds, setPinnedNodeIds] = useState<string[]>(() => {
     try {
-      const raw = localStorage.getItem(`testhub_pinned_outputs:${projectId}:${flowId}`);
+      const raw = localStorage.getItem(`wirek_pinned_outputs:${projectId}:${flowId}`);
       const parsed = raw ? JSON.parse(raw) : [];
       return Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : [];
     } catch {
@@ -316,6 +348,31 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   const [availableSkills, setAvailableSkills] = useState<PluginSkillMeta[]>([]);
   const [availableMcpTools, setAvailableMcpTools] = useState<PluginMcpToolMeta[]>([]);
   const [customTagInputs, setCustomTagInputs] = useState<Record<string, string>>({});
+  const [showAdvancedParams, setShowAdvancedParams] = useState(false);
+  const [detachedOutputNodeId, setDetachedOutputNodeId] = useState<string | null>(null);
+  const [pinnedTokenNodeIds, setPinnedTokenNodeIds] = useState<string[]>([]);
+  const [workbenchNodeId, setWorkbenchNodeId] = useState<string | null>(null);
+  const togglePinTokenNode = useCallback((nid: string) => {
+    setPinnedTokenNodeIds((prev) =>
+      prev.includes(nid) ? prev.filter((id) => id !== nid) : [...prev, nid]
+    );
+  }, []);
+
+  const resetNodeSession = useCallback((nid: string) => {
+    setNodeOutputs((prev) => {
+      if (!(nid in prev)) return prev;
+      const next = { ...prev };
+      delete next[nid];
+      return next;
+    });
+    setNodes((nds) =>
+      nds.map((n) => (n.id === nid ? { ...n, data: { ...n.data, status: "idle" } } : n))
+    );
+    showToast("已清空当前对话，下次发送将开启新会话（不改动画布模板）");
+  }, [setNodes]);
+  useEffect(() => {
+    setShowAdvancedParams(false);
+  }, [inspectedNodeId]);
   useEffect(() => {
     let alive = true;
     api
@@ -339,6 +396,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     onDirtyChange?.(dirty);
   }, [dirty, onDirtyChange]);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
+  const [externalDiskChanged, setExternalDiskChanged] = useState<boolean>(false);
   const [past, setPast] = useState<Array<{ nodes: Node<FlowNodeData>[]; edges: Edge[] }>>([]);
   const [future, setFuture] = useState<Array<{ nodes: Node<FlowNodeData>[]; edges: Edge[] }>>([]);
   const lastInsertSeq = useRef<number>(0);
@@ -544,6 +602,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               save_as: n.save_as || "",
               params: n.params || {},
               ports: meta?.ports || ["out"],
+              top_ports: meta?.top_ports || [],
               portLabels: curPortLabels,
               status: "idle",
               scriptName: curScriptMap[n.action],
@@ -555,6 +614,9 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         const rfEdges: Edge[] = (doc.edges || []).map((e, i) => {
           const port = e.port || "out";
           const lbl = curPortLabels[port] ? curPortLabels[port] : undefined;
+          const isCap = port === "cap";
+          const isHook = port === "hook";
+          const strokeColor = isCap ? "#7c3aed" : isHook ? "#f59e0b" : "#94a3b8";
           return {
             id: `e_${e.from}_${e.to}_${port}_${i}`,
             source: e.from,
@@ -562,13 +624,18 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
             sourceHandle: port,
             label: lbl,
             type: "smoothstep",
-            markerEnd: { type: MarkerType.ArrowClosed, color: "#94a3b8" },
-            style: { stroke: "#94a3b8", strokeWidth: 1.75 },
+            markerEnd: { type: MarkerType.ArrowClosed, color: strokeColor },
+            style: {
+              stroke: strokeColor,
+              strokeWidth: isCap || isHook ? 1.8 : 1.75,
+              ...(isCap || isHook ? { strokeDasharray: "5 3" } : {}),
+            },
           };
         });
         setNodes(rfNodes);
         setEdges(rfEdges);
         setDirty(false);
+        setExternalDiskChanged(false);
         setPast([]);
         setFuture([]);
       })
@@ -586,14 +653,16 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     const myPath = `flows/${flowId}.yaml`;
     if (fsTick.changed.some((c) => c === myPath || c === `flows/${flowId}.yml`)) {
       if (Date.now() - lastSelfSaveAtRef.current < 2500) return;
-      if (!dirty) {
+      if (!dirty || running) {
+        setExternalDiskChanged(false);
         setReloadNonce((n) => n + 1);
-        showToast("已从磁盘同步最新改动");
+        showToast(running ? "Agent 已更新流程，已自动同步最新画布" : "已从磁盘同步最新改动");
       } else {
-        showToast("磁盘文件已外部更新（当前有未保存修改）");
+        setExternalDiskChanged(true);
+        showToast("磁盘文件已外部更新（点击右上角「加载磁盘版本」同步）");
       }
     }
-  }, [fsTick, flowId, dirty]);
+  }, [fsTick, flowId, dirty, running]);
 
   const addSubflowNode = useCallback(
     (target: FlowListItem, pos?: { x: number; y: number }) => {
@@ -703,6 +772,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         save_as: "",
         params: mergedParams,
         ports: atom.ports && atom.ports.length ? atom.ports : ["out"],
+        top_ports: atom.top_ports && atom.top_ports.length ? atom.top_ports : [],
         portLabels,
         status: "idle",
         scriptName: scriptActionMap[atom.action],
@@ -857,13 +927,24 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   const onConnect = useCallback(
     (conn: Connection) => {
       pushHistory();
+      const port = conn.sourceHandle || "out";
+      const curPortLabels = portLabelsRef.current;
+      const lbl = curPortLabels[port] ? curPortLabels[port] : undefined;
+      const isCap = port === "cap";
+      const isHook = port === "hook";
+      const strokeColor = isCap ? "#7c3aed" : isHook ? "#f59e0b" : "#94a3b8";
       setEdges((eds) =>
         addEdge(
           {
             ...conn,
+            label: lbl,
             type: "smoothstep",
-            markerEnd: { type: MarkerType.ArrowClosed, color: "#94a3b8" },
-            style: { stroke: "#94a3b8", strokeWidth: 1.75 },
+            markerEnd: { type: MarkerType.ArrowClosed, color: strokeColor },
+            style: {
+              stroke: strokeColor,
+              strokeWidth: isCap || isHook ? 1.8 : 1.75,
+              ...(isCap || isHook ? { strokeDasharray: "5 3" } : {}),
+            },
           },
           eds
         )
@@ -873,7 +954,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   );
 
   const onDragOver = useCallback((e: React.DragEvent) => {
-    if (e.dataTransfer.types.includes("application/x-testhub-flow")) {
+    if (e.dataTransfer.types.includes("application/x-wirek-flow")) {
       e.preventDefault();
       e.dataTransfer.dropEffect = "copy";
     }
@@ -881,7 +962,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
 
   const onDrop = useCallback(
     (e: React.DragEvent) => {
-      const raw = e.dataTransfer.getData("application/x-testhub-flow");
+      const raw = e.dataTransfer.getData("application/x-wirek-flow");
       if (!raw) return;
       e.preventDefault();
       try {
@@ -1007,7 +1088,8 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       const popH = 340;
       const rawLeft = nRect.left - cRect.left + nRect.width / 2 - popW / 2;
       const left = Math.max(12, Math.min(rawLeft, cRect.width - popW - 12));
-      const belowTop = nRect.bottom - cRect.top + 12;
+      const hasBottomSlot = Boolean(nodeEl.querySelector('[data-node-bottom-slot="true"]'));
+      const belowTop = nRect.bottom - cRect.top + (hasBottomSlot ? 38 : 12);
       const aboveTop = nRect.top - cRect.top - popH - 12;
       if (belowTop + 220 <= cRect.height) {
         setDecisionAnchor({ left, top: Math.max(12, belowTop), placement: "bottom" });
@@ -1026,18 +1108,111 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     };
   }, [pendingDecision]);
 
-  const handleRun = async () => {
+  const handleRun = async (overrideArg?: { nodeId: string; prompt: string } | React.MouseEvent) => {
     if (running) return;
+    const overrideOpts =
+      overrideArg && typeof overrideArg === "object" && "nodeId" in overrideArg
+        ? overrideArg
+        : undefined;
     cancelRequestedRef.current = false;
     setCancelling(false);
     setRunning(true);
-    setNodes((nds) => nds.map((n) => ({ ...n, data: { ...n.data, status: "running" } })));
+    setNodeLiveActivity({});
+    setPulsedTargets({});
+
+    const payload = buildPayload();
+    let runPayload: any = payload;
+    let partialSubgraphIds: Set<string> | null = null;
+    let preservedContext: any = null;
+    let preservedSessionId = "";
+
+    if (overrideOpts) {
+      const targetId = overrideOpts.nodeId;
+      const prevOut = nodeOutputs[targetId];
+      const prevRaw = prevOut?.meta?.body_json ?? prevOut?.actual ?? prevOut?.output;
+      const prevCtx =
+        prevRaw && typeof prevRaw === "object" && prevRaw.context && typeof prevRaw.context === "object"
+          ? prevRaw.context
+          : null;
+      preservedContext = prevCtx;
+      preservedSessionId = prevRaw && typeof prevRaw === "object" ? String(prevRaw.session_id || "") : "";
+
+      if (prevCtx) {
+        // 有状态续聊：仅提取目标节点 + 其挂载的 cap / hook 能力子图，不重跑上游，不修改画布模板
+        const subIds = new Set<string>([targetId]);
+        const queue: string[] = [targetId];
+        while (queue.length > 0) {
+          const cur = queue.shift()!;
+          for (const ed of payload.edges || []) {
+            if (ed.from !== cur) continue;
+            const p = ed.port || "out";
+            // 从目标节点仅沿 cap/hook 走；能力/钩子内部子图可继续沿任意出边展开
+            if (cur === targetId && p !== "cap" && p !== "hook") continue;
+            if (!subIds.has(ed.to)) {
+              subIds.add(ed.to);
+              queue.push(ed.to);
+            }
+          }
+        }
+        partialSubgraphIds = subIds;
+        runPayload = {
+          ...payload,
+          nodes: (payload.nodes || [])
+            .filter((n: any) => subIds.has(n.id))
+            .map((n: any) =>
+              n.id === targetId
+                ? {
+                    ...n,
+                    params: {
+                      ...(n.params || {}),
+                      prompt: overrideOpts.prompt,
+                      context: prevCtx,
+                    },
+                  }
+                : n
+            ),
+          edges: (payload.edges || []).filter(
+            (ed: any) => subIds.has(ed.from) && subIds.has(ed.to) && ed.to !== targetId
+          ),
+        };
+        setNodes((nds) =>
+          nds.map((n) => (subIds.has(n.id) ? { ...n, data: { ...n.data, status: "idle" } } : n))
+        );
+        showToast("续聊运行中（不修改画布模板）...");
+      } else {
+        // 无状态节点 / 首次临时指令：克隆内存副本临时覆盖 prompt，不保存 YAML、不改画布状态
+        runPayload = {
+          ...payload,
+          nodes: (payload.nodes || []).map((n: any) =>
+            n.id === targetId
+              ? {
+                  ...n,
+                  params: {
+                    ...(n.params || {}),
+                    prompt: overrideOpts.prompt,
+                  },
+                }
+              : n
+          ),
+        };
+        setNodeOutputs({});
+        setEdgeCallCounts({});
+        setNodes((nds) => nds.map((n) => ({ ...n, data: { ...n.data, status: "idle" } })));
+        showToast("临时指令运行中（不修改画布模板）...");
+      }
+    } else {
+      setNodeOutputs({});
+      setEdgeCallCounts({});
+      setNodes((nds) => nds.map((n) => ({ ...n, data: { ...n.data, status: "idle" } })));
+    }
+
     try {
-      const payload = buildPayload();
-      lastSelfSaveAtRef.current = Date.now();
-      await api.saveFlow(projectId, payload);
+      if (!overrideOpts) {
+        lastSelfSaveAtRef.current = Date.now();
+        await api.saveFlow(projectId, payload);
+      }
       const effectiveEnv = activeEnv || payload.default_env || "";
-      const res = await api.startJob(projectId, payload, effectiveEnv);
+      const res = await api.startJob(projectId, runPayload, effectiveEnv);
       const jobId = res.job_id;
       activeJobIdRef.current = jobId;
 
@@ -1053,8 +1228,22 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       let lastPromptId = "";
       let eventCursor = 0;
       const liveStreams: Record<string, any> = {};
+      if (overrideOpts && preservedContext) {
+        liveStreams[overrideOpts.nodeId] = {
+          harness: "agent",
+          text: "",
+          thinking: [] as string[],
+          actions: [] as any[],
+          trace: [] as any[],
+          streaming: true,
+          context: preservedContext,
+          session_id: preservedSessionId || preservedContext.session_id || "",
+        };
+      }
+      const liveNodeStatuses = new Map<string, "running" | "ok" | "error">();
+      const liveNodeOutputs: Record<string, any> = {};
       while (true) {
-        await new Promise((r) => setTimeout(r, 300));
+        await new Promise((r) => setTimeout(r, 200));
         job = await api.getJob(jobId, eventCursor);
         const newEvents: any[] = Array.isArray(job?.events) ? job.events : [];
         if (typeof job?.next_event_index === "number") {
@@ -1064,20 +1253,40 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         }
         if (newEvents.length > 0) {
           const statusUpdates = new Map<string, "running" | "ok" | "error">();
+          const activityUpdates: Record<string, string> = {};
+          const callCountDeltas: Record<string, number> = {};
+          const newlyPulsed: string[] = [];
           let streamDirty = false;
           for (const ev of newEvents) {
             const nid = String(ev?.node_id || "");
             if (!nid) continue;
             if (ev.phase === "start") {
               statusUpdates.set(nid, "running");
+              liveNodeStatuses.set(nid, "running");
+              const lbl = String(ev.label || ev.action || "").trim();
+              activityUpdates[nid] = lbl ? `执行 ${lbl}...` : "准备执行...";
+              callCountDeltas[nid] = (callCountDeltas[nid] || 0) + 1;
+              newlyPulsed.push(nid);
             } else if (ev.phase === "end") {
-              statusUpdates.set(nid, ev.ok === false ? "error" : "ok");
+              const endSt: "ok" | "error" = ev.ok === false ? "error" : "ok";
+              statusUpdates.set(nid, endSt);
+              liveNodeStatuses.set(nid, endSt);
+              activityUpdates[nid] = "";
+              liveNodeOutputs[nid] = {
+                node_id: nid,
+                action: ev.action,
+                label: ev.label,
+                ok: ev.ok !== false,
+                duration_ms: ev.duration_ms,
+                actual: ev.actual,
+              };
               if (liveStreams[nid]) {
                 liveStreams[nid] = { ...liveStreams[nid], streaming: false };
                 streamDirty = true;
               }
             } else if (ev.phase === "stream") {
               statusUpdates.set(nid, "running");
+              liveNodeStatuses.set(nid, "running");
               const cur = liveStreams[nid] || {
                 harness: String(ev.harness || "agent"),
                 text: "",
@@ -1095,13 +1304,18 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                 streaming: true,
               };
               const et = String(ev.event || "");
+              const turnNum = typeof ev.turn === "number" && ev.turn > 0 ? ev.turn : 0;
+              const turnPrefix = turnNum > 0 ? `第 ${turnNum} 轮 · ` : "";
               if (et === "thinking" && ev.text) {
                 next.thinking.push(String(ev.text));
                 next.trace.push({ type: "thinking", text: String(ev.text) });
+                activityUpdates[nid] = `${turnPrefix}正在思考...`;
               } else if (et === "action_start") {
+                const toolName = String(ev.tool || "tool");
+                activityUpdates[nid] = `${turnPrefix}调用 ${toolName}`;
                 const act = {
                   id: String(ev.id || `act_${next.actions.length + 1}`),
-                  tool: String(ev.tool || "tool"),
+                  tool: toolName,
                   status: "running",
                   input: ev.input,
                   output: "",
@@ -1110,6 +1324,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                 next.actions.push(act);
                 next.trace.push({ type: "action", action: act });
               } else if (et === "action_end") {
+                activityUpdates[nid] = `${turnPrefix}处理返回结果...`;
                 const tid = String(ev.id || "");
                 let matched = false;
                 for (let i = next.actions.length - 1; i >= 0; i--) {
@@ -1144,6 +1359,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                 }
               } else if ((et === "text" || et === "delta") && ev.text) {
                 next.text = `${next.text}${String(ev.text)}`;
+                activityUpdates[nid] = `${turnPrefix}生成回复中...`;
               }
               liveStreams[nid] = next;
               streamDirty = true;
@@ -1156,6 +1372,46 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                 return nextStatus ? { ...n, data: { ...n.data, status: nextStatus } } : n;
               })
             );
+          }
+          if (Object.keys(activityUpdates).length > 0) {
+            setNodeLiveActivity((prev) => {
+              const next = { ...prev };
+              for (const [k, v] of Object.entries(activityUpdates)) {
+                if (v) next[k] = v;
+                else delete next[k];
+              }
+              return next;
+            });
+          }
+          if (Object.keys(callCountDeltas).length > 0) {
+            setEdgeCallCounts((prev) => {
+              const next = { ...prev };
+              for (const [k, delta] of Object.entries(callCountDeltas)) {
+                next[k] = (next[k] || 0) + delta;
+              }
+              return next;
+            });
+          }
+          if (newlyPulsed.length > 0) {
+            const stamp = Date.now();
+            setPulsedTargets((prev) => {
+              const next = { ...prev };
+              for (const tid of newlyPulsed) next[tid] = stamp;
+              return next;
+            });
+            window.setTimeout(() => {
+              setPulsedTargets((prev) => {
+                let changed = false;
+                const next = { ...prev };
+                for (const tid of newlyPulsed) {
+                  if (next[tid] === stamp) {
+                    delete next[tid];
+                    changed = true;
+                  }
+                }
+                return changed ? next : prev;
+              });
+            }, 850);
           }
           if (streamDirty) {
             setNodeOutputs((prev) => {
@@ -1183,6 +1439,12 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
             setDecisionChoice(opts.length > 0 ? String(opts[0].value ?? "") : "");
             setDecisionComment("");
             setDecisionSubmitting(false);
+            if (pi.node_id) {
+              setNodeLiveActivity((prev) => ({
+                ...prev,
+                [String(pi.node_id)]: "等待人工审批...",
+              }));
+            }
             setPendingDecision({
               jobId,
               prompt_id: pid,
@@ -1216,17 +1478,26 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
           outputsByNode[sid] = st;
         }
       });
-      setNodeOutputs(outputsByNode);
+      if (partialSubgraphIds) {
+        setNodeOutputs((prev) => ({ ...prev, ...liveNodeOutputs, ...outputsByNode }));
+      } else {
+        setNodeOutputs({ ...liveNodeOutputs, ...outputsByNode });
+      }
 
       const wasCancelled = job?.status === "cancelled" || job?.status === "canceled" || cancelRequestedRef.current;
       setNodes((nds) =>
-        nds.map((n) => ({
-          ...n,
-          data: {
-            ...n.data,
-            status: stepStatus.get(n.id) || (wasCancelled ? "idle" : result.ok ? "ok" : "idle"),
-          },
-        }))
+        nds.map((n) => {
+          if (partialSubgraphIds && !partialSubgraphIds.has(n.id)) return n;
+          return {
+            ...n,
+            data: {
+              ...n.data,
+              status:
+                stepStatus.get(n.id) ||
+                (wasCancelled ? "idle" : liveNodeStatuses.get(n.id) || "idle"),
+            },
+          };
+        })
       );
 
       const summary = result.summary || {};
@@ -1264,6 +1535,8 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       cancelRequestedRef.current = false;
       setPendingDecision(null);
       setDecisionSubmitting(false);
+      setNodeLiveActivity({});
+      setPulsedTargets({});
       setCancelling(false);
       setRunning(false);
     }
@@ -1639,6 +1912,20 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               <span className="px-1.5 py-0.2 rounded-full bg-indigo-600 text-white text-[10px] font-mono leading-4">
                 {pinnedNodeIds.length}
               </span>
+            </button>
+          )}
+          {externalDiskChanged && (
+            <button
+              type="button"
+              onClick={() => {
+                setExternalDiskChanged(false);
+                setReloadNonce((n) => n + 1);
+                showToast("已加载磁盘最新版本");
+              }}
+              title="磁盘上的流程文件已更新，点击放弃当前未保存改动并同步最新画布"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-300 shadow-sm text-xs font-medium text-amber-800 hover:bg-amber-100 transition-colors"
+            >
+              <span>加载磁盘版本</span>
             </button>
           )}
           <button
@@ -2121,9 +2408,14 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
-                  title={showOutputCol ? "隐藏输出栏" : "显示输出栏"}
-                  onClick={() => setShowOutputCol((v) => !v)}
-                  className={`px-2 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition-colors ${
+                  title={showOutputCol ? "隐藏内嵌输出栏" : "内嵌显示输出栏"}
+                  onClick={() => {
+                    setShowOutputCol((v) => !v);
+                    if (!showOutputCol && detachedOutputNodeId === inspectedNode.id) {
+                      setDetachedOutputNodeId(null);
+                    }
+                  }}
+                  className={`px-2 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
                     showOutputCol
                       ? "bg-zinc-200/80 text-zinc-800"
                       : "text-zinc-500 hover:bg-zinc-200/50"
@@ -2131,6 +2423,31 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                 >
                   <Terminal className="w-3 h-3" />
                   输出
+                </button>
+                <button
+                  type="button"
+                  title={
+                    detachedOutputNodeId === inspectedNode.id
+                      ? "已拆分为独立输出窗（点击合并回属性栏）"
+                      : "将输出拆分为右侧独立浮窗，与属性栏解耦"
+                  }
+                  onClick={() => {
+                    if (detachedOutputNodeId === inspectedNode.id) {
+                      setDetachedOutputNodeId(null);
+                      setShowOutputCol(true);
+                    } else {
+                      setDetachedOutputNodeId(inspectedNode.id);
+                      setShowOutputCol(false);
+                    }
+                  }}
+                  className={`px-2 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
+                    detachedOutputNodeId === inspectedNode.id
+                      ? "bg-violet-100 text-violet-700 border border-violet-200"
+                      : "text-zinc-500 hover:bg-zinc-200/50"
+                  }`}
+                >
+                  <Columns2 className="w-3 h-3" />
+                  {detachedOutputNodeId === inspectedNode.id ? "合并" : "拆分"}
                 </button>
                 <button
                   type="button"
@@ -2281,8 +2598,26 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                       </button>
                     )}
                     <div className="text-[11px] font-semibold text-zinc-600">参数配置</div>
-                    {Object.entries(inspectedMeta?.params_schema?.properties || {}).map(
-                      ([k, schema]: [string, any]) => {
+                    {(() => {
+                      const allProps = Object.entries(inspectedMeta?.params_schema?.properties || {});
+                      const nodeParams = inspectedNode.data.params || {};
+                      const isFieldVisible = (schema: any) => {
+                        const cond = schema?.x_visible_when;
+                        if (!cond || typeof cond !== "object") return true;
+                        return Object.entries(cond).every(([depKey, depVal]) => {
+                          const cur = nodeParams[depKey];
+                          if (typeof depVal === "boolean") return Boolean(cur) === depVal;
+                          return cur === depVal;
+                        });
+                      };
+                      const visibleProps = allProps.filter(([, s]) => isFieldVisible(s));
+                      const primaryProps = visibleProps.filter(([, s]) => !s?.x_advanced);
+                      const advancedProps = visibleProps.filter(([, s]) => Boolean(s?.x_advanced));
+                      const overriddenCount = advancedProps.filter(([k]) => {
+                        const v = nodeParams[k];
+                        return v !== undefined && v !== null && v !== "";
+                      }).length;
+                      const renderParamField = ([k, schema]: [string, any]) => {
                         const val = inspectedNode.data.params?.[k];
                         const type = schema?.type || "string";
                         const isReq = (inspectedMeta?.params_schema?.required || []).includes(k);
@@ -2302,8 +2637,21 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                                 {schema?.title || k}
                                 {isReq && <span className="text-rose-500 ml-0.5">*</span>}
                               </span>
-                              <span className="text-[10px] font-mono text-zinc-400 shrink-0">
-                                {k}
+                              <span className="inline-flex items-center gap-1.5 shrink-0">
+                                {k === "prompt" &&
+                                  (inspectedNode.data.action === "harness.agent" ||
+                                    inspectedNode.data.action === "harness.model") && (
+                                    <button
+                                      type="button"
+                                      title="放大为完整 Agent 对话工作台（查看完整上下文、思考与调用）"
+                                      onClick={() => setWorkbenchNodeId(inspectedNode.id)}
+                                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-violet-50 border border-violet-200 text-violet-700 hover:bg-violet-100 text-[10px] font-medium whitespace-nowrap"
+                                    >
+                                      <Maximize2 className="w-2.5 h-2.5" />
+                                      放大对话
+                                    </button>
+                                  )}
+                                <span className="text-[10px] font-mono text-zinc-400">{k}</span>
                               </span>
                             </label>
                             {hasEnum ? (
@@ -2567,6 +2915,17 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                                 }}
                                 className="w-full px-2 py-1.5 text-[11px] font-mono border border-zinc-200 rounded-md focus:outline-none focus:ring-1 focus:ring-indigo-500"
                               />
+                            ) : xWidget === "textarea" ? (
+                              <textarea
+                                rows={3}
+                                value={
+                                  typeof val === "object" && val !== null
+                                    ? JSON.stringify(val, null, 2)
+                                    : val ?? ""
+                                }
+                                onChange={(e) => updateInspectedParam(k, e.target.value)}
+                                className="w-full px-2 py-1.5 text-xs font-mono border border-zinc-200 rounded-md focus:outline-none focus:ring-1 focus:ring-indigo-500 resize-y"
+                              />
                             ) : (
                               <input
                                 value={
@@ -2585,11 +2944,41 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                             )}
                           </div>
                         );
+                      };
+                      if (allProps.length === 0) {
+                        return <div className="text-xs text-zinc-400">该积木无需额外参数</div>;
                       }
-                    )}
-                    {Object.keys(inspectedMeta?.params_schema?.properties || {}).length === 0 && (
-                      <div className="text-xs text-zinc-400">该积木无需额外参数</div>
-                    )}
+                      return (
+                        <>
+                          {primaryProps.map(renderParamField)}
+                          {advancedProps.length > 0 && (
+                            <div className="pt-1.5 border-t border-zinc-100 space-y-2">
+                              <button
+                                type="button"
+                                onClick={() => setShowAdvancedParams((v) => !v)}
+                                className="w-full flex items-center justify-between px-2 py-1.5 rounded-md bg-zinc-50 hover:bg-zinc-100 border border-zinc-200/80 text-[11px] text-zinc-600 transition-colors"
+                              >
+                                <span className="font-medium">
+                                  {showAdvancedParams ? "▾" : "▸"} 高级 / 覆盖环境配置 ({advancedProps.length})
+                                </span>
+                                {overriddenCount > 0 ? (
+                                  <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[10px] font-medium">
+                                    已覆盖 {overriddenCount} 项
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] text-zinc-400">默认继承环境</span>
+                                )}
+                              </button>
+                              {showAdvancedParams && (
+                                <div className="space-y-2.5 rounded-lg border border-zinc-200/80 bg-zinc-50/50 p-2.5">
+                                  {advancedProps.map(renderParamField)}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                 )}
               </div>
@@ -2669,7 +3058,11 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                   </div>
 
                   <div className="flex-1 overflow-auto p-3">
-                    {!inspectedStepOutput ? (
+                    {!inspectedStepOutput && inspectedNode.data.status === "running" ? (
+                      <div className="py-4">
+                        <LiveWorkingBanner label="正在执行当前节点，结果将实时更新..." />
+                      </div>
+                    ) : !inspectedStepOutput ? (
                       <div className="h-full min-h-[160px] flex flex-col items-center justify-center text-center text-[11px] text-zinc-400 gap-2 px-3">
                         <Terminal className="w-5 h-5 text-zinc-300" />
                         <div>尚未运行此流程</div>
@@ -2688,6 +3081,15 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                         savedFileUrls={inspectedStepOutput.saved_file_urls}
                         error={inspectedStepOutput.error}
                         branch={inspectedStepOutput.branch}
+                        tokenPinned={pinnedTokenNodeIds.includes(inspectedNode.id)}
+                        onTogglePinToken={() => togglePinTokenNode(inspectedNode.id)}
+                        isRunning={inspectedNode.data.status === "running"}
+                        nodeLabel={inspectedNode.data.label || inspectedNode.data.action}
+                        templatePrompt={String(inspectedNode.data.params?.prompt || "")}
+                        onSendFollowUp={(txt) => {
+                          handleRun({ nodeId: inspectedNode.id, prompt: txt });
+                        }}
+                        onResetSession={() => resetNodeSession(inspectedNode.id)}
                         onCopied={(txt) => showToast(`已复制 ${txt.slice(0, 32)}`)}
                       />
                     )}
@@ -2697,6 +3099,124 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
             </div>
           </div>
         )}
+
+        {/* Independent Detached Node Output Window (split from Properties) */}
+        {detachedOutputNodeId && (() => {
+          const outNode = nodes.find((n) => n.id === detachedOutputNodeId);
+          if (!outNode) return null;
+          const outStep = nodeOutputs[detachedOutputNodeId];
+          return (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{ width: "440px", maxHeight: "calc(100% - 76px)" }}
+              className="absolute right-4 top-14 z-30 bg-white/98 backdrop-blur-md border border-zinc-200/90 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+            >
+              <div className="px-3.5 py-2.5 bg-zinc-50/90 border-b border-zinc-200/80 flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Terminal className="w-3.5 h-3.5 text-violet-600 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-zinc-900 truncate">
+                      {outNode.data.label || outNode.data.action} · 节点输出
+                    </div>
+                    <div className="text-[10px] font-mono text-zinc-400 truncate">
+                      {outNode.data.action} · #{outNode.id}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {outStep && (
+                    <span
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold whitespace-nowrap ${
+                        (outStep.ok ?? true) ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700"
+                      }`}
+                    >
+                      {(outStep.ok ?? true) ? "完成" : "失败"}
+                      {typeof outStep.duration_ms === "number" ? ` · ${outStep.duration_ms.toFixed(1)}ms` : ""}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    title="打开该节点属性栏"
+                    onClick={() => {
+                      setInspectedNodeId(outNode.id);
+                      setShowOutputCol(false);
+                    }}
+                    className="px-1.5 py-1 rounded-md text-[10.5px] text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 whitespace-nowrap"
+                  >
+                    属性
+                  </button>
+                  <button
+                    type="button"
+                    title="关闭独立输出窗"
+                    onClick={() => setDetachedOutputNodeId(null)}
+                    className="p-1 rounded-md text-zinc-400 hover:text-zinc-700 hover:bg-zinc-200/60"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+              <div className="flex-1 overflow-auto p-3 bg-zinc-50/50">
+                {!outStep && outNode.data.status === "running" ? (
+                  <div className="py-4">
+                    <LiveWorkingBanner label="正在执行当前节点，结果将实时更新..." />
+                  </div>
+                ) : !outStep ? (
+                  <div className="h-44 flex flex-col items-center justify-center text-center text-[11px] text-zinc-400 gap-2">
+                    <Terminal className="w-5 h-5 text-zinc-300" />
+                    <div>尚未运行此节点</div>
+                  </div>
+                ) : (
+                  <StructuredOutputView
+                    value={outStep.meta?.body_json ?? outStep.actual ?? outStep.output ?? {}}
+                    saveAs={outNode.data.save_as}
+                    metrics={outStep.metrics}
+                    charts={outStep.meta?.charts}
+                    attachments={outStep.attachments}
+                    meta={outStep.meta}
+                    savedFileUrls={outStep.saved_file_urls}
+                    error={outStep.error}
+                    branch={outStep.branch}
+                    tokenPinned={pinnedTokenNodeIds.includes(outNode.id)}
+                    onTogglePinToken={() => togglePinTokenNode(outNode.id)}
+                    isRunning={outNode.data.status === "running"}
+                    nodeLabel={outNode.data.label || outNode.data.action}
+                    templatePrompt={String(outNode.data.params?.prompt || "")}
+                    onSendFollowUp={(txt) => {
+                      handleRun({ nodeId: outNode.id, prompt: txt });
+                    }}
+                    onResetSession={() => resetNodeSession(outNode.id)}
+                    onCopied={(txt) => showToast(`已复制 ${txt.slice(0, 32)}`)}
+                  />
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Unified Agent Workbench Modal (opened from Properties prompt「放大对话」) */}
+        {workbenchNodeId && (() => {
+          const wbNode = nodes.find((n) => n.id === workbenchNodeId);
+          if (!wbNode) return null;
+          const wbStep = nodeOutputs[workbenchNodeId];
+          const wbRaw = wbStep?.meta?.body_json ?? wbStep?.actual ?? wbStep?.output;
+          const wbAgentData = isAgentOutput(wbRaw) ? wbRaw : null;
+          return (
+            <AgentWorkbenchModal
+              open={true}
+              onClose={() => setWorkbenchNodeId(null)}
+              nodeLabel={wbNode.data.label || wbNode.data.action}
+              templatePrompt={String(wbNode.data.params?.prompt || "")}
+              systemPrompt={String(wbNode.data.params?.system_prompt || "")}
+              data={wbAgentData}
+              isRunning={wbNode.data.status === "running"}
+              onSendFollowUp={(txt) => {
+                handleRun({ nodeId: wbNode.id, prompt: txt });
+              }}
+              onResetSession={() => resetNodeSession(wbNode.id)}
+              onCopy={(txt) => showToast(`已复制 ${txt.slice(0, 32)}`)}
+            />
+          );
+        })()}
 
         {/* Pinned Multi-Output Comparison Dock */}
         {pinnedDockOpen && pinnedNodeIds.length > 0 && (
@@ -2849,7 +3369,36 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         )}
 
         <ReactFlow
-          nodes={nodes}
+          nodes={nodes.map((n) => {
+            const st = nodeOutputs[n.id];
+            const act = st?.meta?.body_json ?? st?.actual ?? st?.output;
+            const usage = act && typeof act === "object" && act.usage && typeof act.usage === "object" ? act.usage : null;
+            const inTok = usage ? Number(usage.input_tokens ?? usage.prompt_tokens ?? 0) : 0;
+            const outTok = usage ? Number(usage.output_tokens ?? usage.completion_tokens ?? 0) : 0;
+            const totTok = usage ? Number(usage.total_tokens ?? (inTok + outTok)) : 0;
+            const pinnedTokenSummary =
+              pinnedTokenNodeIds.includes(n.id) && usage && (inTok > 0 || outTok > 0 || totTok > 0)
+                ? {
+                    input: inTok,
+                    output: outTok,
+                    total: totTok,
+                    turns: typeof act.turns === "number" ? act.turns : undefined,
+                  }
+                : null;
+            return {
+              ...n,
+              data: {
+                ...n.data,
+                hasOutput: Boolean(st),
+                liveActivity: nodeLiveActivity[n.id] || "",
+                pinnedTokenSummary,
+                onOpenOutputOnly: () => {
+                  setDetachedOutputNodeId(n.id);
+                  if (inspectedNodeId === n.id) setShowOutputCol(false);
+                },
+              },
+            };
+          })}
           edges={(() => {
             const pairGroups = new Map<string, string[]>();
             for (const e of edges) {
@@ -2858,26 +3407,63 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               arr.push(e.id);
               pairGroups.set(key, arr);
             }
+            const nodeStatusById = new Map<string, string>();
+            for (const n of nodes) {
+              nodeStatusById.set(n.id, String(n.data?.status || "idle"));
+            }
             return edges.map((e) => {
               const group = pairGroups.get(`${e.source}::${e.target}`) || [e.id];
               const siblingIndex = Math.max(0, group.indexOf(e.id));
               const isSel = e.id === selectedEdgeId;
+              const port = e.sourceHandle || "out";
+              const isCap = port === "cap";
+              const isHook = port === "hook";
+              const isCapOrHook = isCap || isHook;
+              const targetRunning = nodeStatusById.get(e.target) === "running";
+              const targetPulsed = Boolean(pulsedTargets[e.target]);
+              const isLiveActive = isCapOrHook && (targetRunning || targetPulsed);
+              const callCount = isCapOrHook ? (edgeCallCounts[e.target] || 0) : 0;
+              const baseLabel = typeof e.label === "string" ? e.label : "";
+              const displayLabel =
+                isCapOrHook && callCount > 0
+                  ? `${baseLabel || (isHook ? "钩子" : "能力")} ×${callCount}`
+                  : e.label;
+              const activeStroke = isHook ? "#d97706" : "#7c3aed";
+              const baseStyle = e.style || { stroke: "#94a3b8", strokeWidth: 1.75 };
+              const computedStyle = isLiveActive
+                ? {
+                    ...baseStyle,
+                    stroke: activeStroke,
+                    strokeWidth: 2.8,
+                    strokeDasharray: "6 3",
+                    filter: isHook
+                      ? "drop-shadow(0 0 3px rgba(217,119,6,0.45))"
+                      : "drop-shadow(0 0 3px rgba(124,58,237,0.45))",
+                  }
+                : isSel
+                  ? { ...baseStyle, stroke: "#4f46e5", strokeWidth: 2.5 }
+                  : baseStyle;
+              const computedMarkerEnd = isLiveActive
+                ? { type: MarkerType.ArrowClosed, color: activeStroke }
+                : isSel
+                  ? { type: MarkerType.ArrowClosed, color: "#4f46e5" }
+                  : e.markerEnd || { type: MarkerType.ArrowClosed, color: "#94a3b8" };
               return {
                 ...e,
                 type: "portSmoothStep",
                 selected: isSel,
+                animated: isLiveActive || Boolean(e.animated),
+                label: displayLabel,
                 data: {
                   ...(e.data || {}),
-                  port: e.sourceHandle || "out",
+                  port,
                   siblingIndex,
                   siblingCount: group.length,
+                  isLiveActive,
+                  callCount,
                 },
-                style: isSel
-                  ? { stroke: "#4f46e5", strokeWidth: 2.5 }
-                  : e.style || { stroke: "#94a3b8", strokeWidth: 1.75 },
-                markerEnd: isSel
-                  ? { type: MarkerType.ArrowClosed, color: "#4f46e5" }
-                  : e.markerEnd || { type: MarkerType.ArrowClosed, color: "#94a3b8" },
+                style: computedStyle,
+                markerEnd: computedMarkerEnd,
               };
             });
           })()}

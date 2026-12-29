@@ -1,6 +1,6 @@
 import React from "react";
 import { Handle, Position, NodeProps } from "@xyflow/react";
-import { ArrowUpRight, CheckCircle2, Code2, GitBranch, Loader2, XCircle } from "lucide-react";
+import { ArrowUpRight, CheckCircle2, Code2, GitBranch, Loader2, Terminal, XCircle } from "lucide-react";
 
 export interface FlowNodeData extends Record<string, unknown> {
   label: string;
@@ -9,11 +9,21 @@ export interface FlowNodeData extends Record<string, unknown> {
   save_as?: string;
   params?: Record<string, any>;
   ports?: string[];
+  top_ports?: string[];
   portLabels?: Record<string, string>;
   status?: "idle" | "running" | "ok" | "error";
   scriptName?: string;
   onJumpSubflow?: (flowId: string) => void;
   onJumpScript?: (scriptName: string) => void;
+  pinnedTokenSummary?: {
+    input?: number;
+    output?: number;
+    total?: number;
+    turns?: number;
+  } | null;
+  hasOutput?: boolean;
+  onOpenOutputOnly?: () => void;
+  liveActivity?: string;
 }
 
 export const FlowNodeCard: React.FC<NodeProps> = ({ data, selected }) => {
@@ -23,11 +33,14 @@ export const FlowNodeCard: React.FC<NodeProps> = ({ data, selected }) => {
   const isScriptNode = d.action === "logic.script";
   const accent = isSubflow ? "#4f46e5" : d.color || "#3b82f6";
   const ports = d.ports && d.ports.length > 0 ? d.ports : ["out"];
+  const topPorts = Array.isArray(d.top_ports) ? d.top_ports : [];
 
   const borderClass = selected
     ? isSubflow
       ? "border-indigo-500 ring-2 ring-indigo-200/80 shadow-md"
       : "border-slate-800 ring-2 ring-slate-200 shadow-md"
+    : d.status === "running"
+    ? "border-blue-400 ring-2 ring-blue-100 shadow-sm"
     : d.status === "error"
     ? "border-rose-400 shadow-sm"
     : d.status === "ok"
@@ -43,15 +56,45 @@ export const FlowNodeCard: React.FC<NodeProps> = ({ data, selected }) => {
           ? `inset 0 0 0 1px ${accent}55, inset 0 0 22px -2px ${accent}33`
           : `inset 0 0 0 1px ${accent}2e, inset 0 0 18px -4px ${accent}26`,
       }}
-      className={`group min-w-[220px] max-w-[260px] rounded-xl border transition-all bg-white ${borderClass}`}
+      className={`group relative min-w-[220px] max-w-[260px] rounded-xl border transition-all bg-white ${borderClass}`}
     >
+      {/* 顶部挂载端口（能力 cap / 钩子 hook），底部留空给人工审批弹窗 */}
+      {topPorts.length > 0 &&
+        topPorts.map((port, idx) => {
+          const leftPct = Math.round(((idx + 1) / (topPorts.length + 1)) * 100);
+          const lbl =
+            d.portLabels?.[port] ||
+            (port === "cap" ? "能力" : port === "hook" ? "钩子" : port);
+          const isHook = port === "hook";
+          const dotClass = isHook ? "!bg-amber-500" : "!bg-violet-600";
+          const pillClass = isHook
+            ? "bg-amber-50/95 border-amber-200 text-amber-700"
+            : "bg-violet-50/95 border-violet-200 text-violet-700";
+          return (
+            <React.Fragment key={`top_${port}`}>
+              <span
+                style={{ left: `${leftPct}%` }}
+                className={`pointer-events-none select-none absolute bottom-full mb-1.5 -translate-x-1/2 px-1.5 py-0.5 rounded border shadow-xs text-[10px] font-medium leading-none whitespace-nowrap z-20 ${pillClass}`}
+              >
+                {lbl}
+              </span>
+              <Handle
+                type="source"
+                id={port}
+                position={Position.Top}
+                style={{ left: `${leftPct}%` }}
+                title={`${lbl} (${port})`}
+                className={`!w-2.5 !h-2.5 ${dotClass} !border-2 !border-white`}
+              />
+            </React.Fragment>
+          );
+        })}
+
       <Handle
         type="target"
         position={Position.Left}
         className="!w-2.5 !h-2.5 !bg-slate-400 !border-2 !border-white"
       />
-
-
 
       <div className="px-3 py-2.5">
         <div className="flex items-start justify-between gap-2">
@@ -116,6 +159,19 @@ export const FlowNodeCard: React.FC<NodeProps> = ({ data, selected }) => {
                 className="p-1 rounded-md bg-amber-50 border border-amber-200 text-amber-700 hover:bg-amber-600 hover:text-white transition-colors"
               >
                 <ArrowUpRight className="w-3 h-3" />
+              </button>
+            )}
+            {d.hasOutput && d.onOpenOutputOnly && (
+              <button
+                type="button"
+                title="单独打开节点输出"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  d.onOpenOutputOnly?.();
+                }}
+                className="p-1 rounded-md bg-violet-50/90 border border-violet-200 text-violet-600 hover:bg-violet-600 hover:text-white transition-colors"
+              >
+                <Terminal className="w-3 h-3" />
               </button>
             )}
             {d.status === "running" && <Loader2 className="w-4 h-4 text-blue-500 animate-spin" />}
@@ -201,6 +257,47 @@ export const FlowNodeCard: React.FC<NodeProps> = ({ data, selected }) => {
             </React.Fragment>
           );
         })
+      )}
+
+      {/* 节点底部统一挂载槽（运行中动态提示 / 固定 Token 徽章；审批弹窗复用同一底部锚点并自动避让） */}
+      {(d.status === "running" || d.pinnedTokenSummary) && (
+        <div
+          data-node-bottom-slot="true"
+          className="absolute top-full left-1/2 -translate-x-1/2 mt-1.5 z-20 flex items-center gap-1 whitespace-nowrap"
+        >
+          {d.status === "running" ? (
+            <span
+              title={d.liveActivity || "正在工作..."}
+              className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-blue-50/95 border border-blue-200 text-blue-700 shadow-xs text-[10px] font-medium max-w-[240px]"
+            >
+              <Loader2 className="w-2.5 h-2.5 shrink-0 animate-spin" />
+              <span className="truncate">{d.liveActivity || "正在工作..."}</span>
+            </span>
+          ) : (
+            d.pinnedTokenSummary && (
+              <button
+                type="button"
+                title="点击查看节点输出"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  d.onOpenOutputOnly?.();
+                }}
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-violet-50/95 border border-violet-200/90 text-violet-800 shadow-xs text-[10px] font-mono hover:bg-violet-100 transition-colors"
+              >
+                <span>↑{d.pinnedTokenSummary.input ?? 0}</span>
+                <span>↓{d.pinnedTokenSummary.output ?? 0}</span>
+                <span className="text-violet-300">·</span>
+                <strong className="text-violet-950">{d.pinnedTokenSummary.total ?? 0} tok</strong>
+                {typeof d.pinnedTokenSummary.turns === "number" && d.pinnedTokenSummary.turns > 0 && (
+                  <>
+                    <span className="text-violet-300">·</span>
+                    <span>{d.pinnedTokenSummary.turns}轮</span>
+                  </>
+                )}
+              </button>
+            )
+          )}
+        </div>
       )}
     </div>
   );

@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from typing import Literal
 
-from scptest.core import (
+from wirek.core import (
     GenericEngine,
     PluginRegistry,
     ResourcePlugin,
@@ -16,7 +16,7 @@ from scptest.core import (
     StepResult,
     get_default_registry,
 )
-from scptest.plugins.logic import (
+from wirek.plugins.logic import (
     LogicScriptStep,
     action,
     infer_params_schema,
@@ -215,7 +215,7 @@ class TestLogicPluginAndBus(unittest.TestCase):
         reg = PluginRegistry()
         reg.register_step(_EchoStep())
         reg.register_step(LogicScriptStep())
-        reg.register_step(tune_pid._scptest_step)
+        reg.register_step(tune_pid._wirek_step)
         eng = GenericEngine(reg)
 
         res = eng.run({
@@ -239,7 +239,7 @@ class TestLogicPluginAndBus(unittest.TestCase):
             sdir = Path(td) / "scripts"
             sdir.mkdir()
             (sdir / "biz_calc.py").write_text(
-                "from scptest.plugins.logic import action\n\n"
+                "from wirek.plugins.logic import action\n\n"
                 "@action('biz.add', label='加法计算', group='业务')\n"
                 "def add_nums(ctx, a: int, b: int = 10) -> int:\n"
                 "    '''计算两数之和'''\n"
@@ -264,7 +264,7 @@ class TestLogicPluginAndBus(unittest.TestCase):
 
 
     def test_build_project_registry_isolation_and_error_quarantine(self) -> None:
-        from scptest.core import build_project_registry, save_project
+        from wirek.core import build_project_registry, save_project
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -273,7 +273,7 @@ class TestLogicPluginAndBus(unittest.TestCase):
             sdir_a = root / "projects" / "proj_a" / "scripts"
             self.assertTrue(sdir_a.is_dir())
             (sdir_a / "good.py").write_text(
-                "from scptest.plugins.logic import action\n\n"
+                "from wirek.plugins.logic import action\n\n"
                 "@action('proj_a.double', label='翻倍')\n"
                 "def dbl(ctx, x: int) -> int:\n"
                 "    return x * 2\n",
@@ -282,7 +282,7 @@ class TestLogicPluginAndBus(unittest.TestCase):
             (sdir_a / "broken.py").write_text("def oops(:\n    pass\n", encoding="utf-8")
 
             base = PluginRegistry()
-            base.discover_package("scptest.plugins")
+            base.discover_package("wirek.plugins")
             reg_a = build_project_registry(root, "proj_a", base_registry=base)
             reg_b = build_project_registry(root, "proj_b", base_registry=base)
 
@@ -302,16 +302,16 @@ class TestLogicPluginAndBus(unittest.TestCase):
 
         from fastapi.testclient import TestClient
 
-        from scptest import cli, flow_store, ui_server
-        from scptest.core import save_project
-        from scptest.core.mcp_server import TestHubMCPServer
+        from wirek import cli, flow_store, ui_server
+        from wirek.core import save_project
+        from wirek.core.mcp_server import WirekMCPServer
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             save_project(root, {"id": "alpha", "name": "Alpha", "enabled_plugins": ["control", "logic", "reporters"]})
             save_project(root, {"id": "beta", "name": "Beta", "enabled_plugins": ["control", "logic", "reporters"]})
             (root / "projects" / "alpha" / "scripts" / "calc.py").write_text(
-                "from scptest.plugins.logic import action\n\n"
+                "from wirek.plugins.logic import action\n\n"
                 "@action('alpha.mul', label='乘法')\n"
                 "def mul(ctx, a: int, b: int = 3) -> int:\n"
                 "    return a * b\n",
@@ -371,7 +371,7 @@ class TestLogicPluginAndBus(unittest.TestCase):
             ):
                 buf_list = io.StringIO()
                 with (
-                    mock.patch("sys.argv", ["scptest", "plugin", "list", "--project", "alpha", "--json"]),
+                    mock.patch("sys.argv", ["wirek", "plugin", "list", "--project", "alpha", "--json"]),
                     redirect_stdout(buf_list),
                 ):
                     with self.assertRaises(SystemExit) as cm_list:
@@ -382,7 +382,7 @@ class TestLogicPluginAndBus(unittest.TestCase):
 
                 buf_run = io.StringIO()
                 with (
-                    mock.patch("sys.argv", ["scptest", "flow", "run", "fl_mul", "--project", "alpha", "--json"]),
+                    mock.patch("sys.argv", ["wirek", "flow", "run", "fl_mul", "--project", "alpha", "--json"]),
                     redirect_stdout(buf_run),
                 ):
                     with self.assertRaises(SystemExit) as cm_run:
@@ -392,7 +392,7 @@ class TestLogicPluginAndBus(unittest.TestCase):
                 self.assertTrue(run_out["summary"]["ok"])
 
             # 3) MCP Server: list_plugins / validate_plan / run_plan
-            mcp = TestHubMCPServer(root_dir=root)
+            mcp = WirekMCPServer(root_dir=root)
             mcp_plg = mcp.call_tool("list_plugins", {"project_id": "alpha"})
             self.assertIn("alpha.mul", {s["action"] for s in mcp_plg["steps"]})
             mcp_val = mcp.call_tool("validate_plan", {"plan": plan})
@@ -405,8 +405,8 @@ class TestLogicPluginAndBus(unittest.TestCase):
 
         from fastapi.testclient import TestClient
 
-        from scptest import flow_store, ui_server
-        from scptest.core import save_project
+        from wirek import flow_store, ui_server
+        from wirek.core import save_project
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -439,7 +439,7 @@ class TestLogicPluginAndBus(unittest.TestCase):
 
                 # 保存合法脚本并返回自动推导的 actions_meta
                 code_v1 = (
-                    "from scptest.plugins.logic import action\n\n"
+                    "from wirek.plugins.logic import action\n\n"
                     "@action('demo.square', label='求平方')\n"
                     "def sq(ctx, n: int) -> int:\n"
                     "    return n * n\n"

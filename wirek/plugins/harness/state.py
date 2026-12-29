@@ -1,0 +1,247 @@
+# -*- coding: utf-8 -*-
+"""Harness v2 状态与会话模型（零历史包袱，彻底解耦上下文与模型）。"""
+
+from __future__ import annotations
+
+import copy
+import json
+import math
+import uuid
+from pathlib import Path
+from typing import Any
+
+CONTEXT_SCHEMA = "harness.context.v2"
+
+
+def new_session_id() -> str:
+    return f"hses_{uuid.uuid4().hex[:12]}"
+
+
+def empty_context(session_id: str = "") -> dict[str, Any]:
+    return {
+        "schema": CONTEXT_SCHEMA,
+        "session_id": session_id or new_session_id(),
+        "system": [],       # list[{"text": str, "source": str, "cache": bool}]
+        "messages": [],     # list[dict]: role in (user, assistant, tool)
+        "artifacts": {},    # artifact_id -> {"path": str, "summary": str, "chars": int, "tool": str}
+        "capabilities": {
+            "active_tools": [],       # list[dict] LLM tool defs
+            "unlocked_nodes": [],     # list[str] unlocked capability node keys
+            "opened_kits": [],        # list[str] opened kit/skill IDs
+            "loaded_skills": [],      # list[str]
+            "hooks": {                # event -> list[dict] (chained hooks!)
+                "before_model": [],
+                "before_tool": [],
+                "after_tool": [],
+                "finish": [],
+            },
+            "graph_bindings": [],     # list[dict] bound graph descriptors (for inheritance across context -> agent)
+        },
+        "meta": {
+            "turns": 0,
+            "compactions": 0,
+            "estimated_tokens": 0,
+            "usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "cached_tokens": 0},
+        },
+    }
+
+
+def looks_like_context(obj: Any) -> bool:
+    if not isinstance(obj, dict):
+        return False
+    if obj.get("schema") == CONTEXT_SCHEMA:
+        return True
+    inner = obj.get("context")
+    return isinstance(inner, dict) and inner.get("schema") == CONTEXT_SCHEMA
+
+
+def normalize_context(raw: Any) -> dict[str, Any]:
+    """将上游传入的 context（或 harness.agent / harness.context 输出）标准化为 harness.context.v2。"""
+    if isinstance(raw, dict):
+        if raw.get("schema") == CONTEXT_SCHEMA:
+            hctx = copy.deepcopy(raw)
+        elif isinstance(raw.get("context"), dict):
+            hctx = normalize_context(raw["context"])
+        else:
+            hctx = empty_context(str(raw.get("session_id") or ""))
+            for s in raw.get("system") or []:
+                if isinstance(s, dict) and str(s.get("text") or "").strip():
+                    hctx["system"].append({
+                        "text": str(s["text"]).strip(),
+                        "source": str(s.get("source") or "user"),
+                        "cache": bool(s.get("cache", True)),
+                    })
+                elif isinstance(s, str) and s.strip():
+                    hctx["system"].append({"text": s.strip(), "source": "user", "cache": True})
+            if isinstance(raw.get("messages"), list):
+                hctx["messages"] = copy.deepcopy(raw["messages"])
+    else:
+        hctx = empty_context()
+
+    hctx["schema"] = CONTEXT_SCHEMA
+    hctx.setdefault("session_id", new_session_id())
+    hctx.setdefault("system", [])
+    hctx.setdefault("messages", [])
+    hctx.setdefault("artifacts", {})
+    caps = hctx.setdefault("capabilities", {})
+    caps.setdefault("active_tools", [])
+    caps.setdefault("unlocked_nodes", [])
+    caps.setdefault("opened_kits", [])
+    caps.setdefault("loaded_skills", [])
+    hooks = caps.setdefault("hooks", {})
+    for ev in ("before_model", "before_tool", "after_tool", "finish"):
+        hooks.setdefault(ev, [])
+    caps.setdefault("graph_bindings", [])
+
+    meta = hctx.setdefault("meta", {})
+    meta.setdefault("turns", 0)
+    meta.setdefault("compactions", 0)
+    usage = meta.setdefault("usage", {})
+    for k in ("input_tokens", "output_tokens", "total_tokens", "cached_tokens"):
+        usage.setdefault(k, 0)
+    meta["estimated_tokens"] = estimate_context_tokens(hctx)
+    return hctx
+
+
+def append_system_block(hctx: dict[str, Any], text: str, *, source: str = "system", cache: bool = True) -> None:
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        return
+    for blk in hctx["system"]:
+        if isinstance(blk, dict) and blk.get("text") == cleaned:
+            return
+    hctx["system"].append({"text": cleaned, "source": source, "cache": cache})
+
+
+def get_system_texts(hctx: dict[str, Any]) -> list[str]:
+    out: list[str] = []
+    for blk in hctx.get("system") or []:
+        if isinstance(blk, dict):
+            t = str(blk.get("text") or "").strip()
+            if t:
+                out.append(t)
+        elif isinstance(blk, str) and blk.strip():
+            out.append(blk.strip())
+    return out
+
+
+def estimate_text_tokens(text: str) -> int:
+    """轻量中英文混合 token 估算（零外部依赖）。"""
+    if not text:
+        return 0
+    ascii_chars = sum(1 for ch in text if ord(ch) < 128)
+    non_ascii = len(text) - ascii_chars
+    return int(math.ceil(ascii_chars / 4.0 + non_ascii * 1.5))
+
+
+def estimate_context_tokens(hctx: dict[str, Any], extra_tools: list[dict[str, Any]] | None = None) -> int:
+    total = 0
+    for s in get_system_texts(hctx):
+        total += estimate_text_tokens(s) + 4
+    for m in hctx.get("messages") or []:
+        if not isinstance(m, dict):
+            continue
+        total += 6
+        total += estimate_text_tokens(str(m.get("content") or ""))
+        if m.get("thinking"):
+            total += estimate_text_tokens(str(m.get("thinking")))
+        if m.get("tool_calls"):
+            total += estimate_text_tokens(json.dumps(m["tool_calls"], ensure_ascii=False))
+    tools = extra_tools if extra_tools is not None else (hctx.get("capabilities", {}).get("active_tools") or [])
+    for t in tools:
+        total += estimate_text_tokens(json.dumps(t, ensure_ascii=False))
+    return total
+
+
+def extract_total_tokens(usage: dict[str, Any] | None) -> int:
+    if not isinstance(usage, dict):
+        return 0
+    if isinstance(usage.get("total_tokens"), (int, float)) and usage["total_tokens"] > 0:
+        return int(usage["total_tokens"])
+    return int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0) + int(
+        usage.get("output_tokens") or usage.get("completion_tokens") or 0
+    )
+
+
+def build_trace_from_context(hctx: dict[str, Any]) -> tuple[list[str], list[dict[str, Any]], list[dict[str, Any]]]:
+    """从上下文消息构建兼容前端 AgentOutputPanel 的 thinking / actions / trace。"""
+    thinking_list: list[str] = []
+    actions_list: list[dict[str, Any]] = []
+    trace_list: list[dict[str, Any]] = []
+    tool_outputs: dict[str, tuple[str, bool]] = {}
+
+    for m in hctx.get("messages") or []:
+        if isinstance(m, dict) and m.get("role") == "tool" and m.get("tool_call_id"):
+            tool_outputs[str(m["tool_call_id"])] = (str(m.get("content") or ""), bool(m.get("is_error", False)))
+
+    for m in hctx.get("messages") or []:
+        if not isinstance(m, dict) or m.get("role") != "assistant":
+            continue
+        th = str(m.get("thinking") or "").strip()
+        if th:
+            thinking_list.append(th)
+            trace_list.append({"type": "thinking", "text": th})
+        for tc in m.get("tool_calls") or []:
+            if not isinstance(tc, dict):
+                continue
+            tc_id = str(tc.get("id") or "")
+            out_str, is_err = tool_outputs.get(tc_id, ("", False))
+            act = {
+                "id": tc_id,
+                "tool": str(tc.get("name") or "tool"),
+                "status": ("error" if is_err else "done") if tc_id in tool_outputs else "pending",
+                "is_error": is_err,
+                "input": tc.get("arguments") or {},
+                "output": out_str,
+            }
+            actions_list.append(act)
+            trace_list.append({"type": "action", "action": act})
+
+    return thinking_list, actions_list, trace_list
+def _safe_session_name(session_id: str) -> str:
+    raw = str(session_id or "").strip()
+    cleaned = "".join(ch if (ch.isalnum() or ch in ("_", "-", ".")) else "_" for ch in raw).strip("._")
+    return cleaned or new_session_id()
+
+
+def resolve_harness_storage_dir(root_dir: Path, project_id: str = "") -> Path:
+    """解析运行时会话与 Artifact 的独立存储根目录（与 flows/*.yaml 彻底分离）。
+
+    目录约定：
+    - `<root>/projects/<project_id>/.harness/sessions/<session_id>.json`
+    - `<root>/projects/<project_id>/.harness/artifacts/<session_id>/<art_id>.txt`
+    """
+    base = Path(root_dir).resolve()
+    pid = str(project_id or "").strip()
+    if pid and (base / "projects" / pid).is_dir():
+        return base / "projects" / pid / ".harness"
+    return base / ".harness"
+
+
+def save_session_context(hctx: dict[str, Any], storage_dir: Path) -> Path:
+    """将运行时上下文序列化到独立 JSON 文件（不写入画布 YAML）。"""
+    sid = _safe_session_name(str(hctx.get("session_id") or ""))
+    sessions_dir = Path(storage_dir) / "sessions"
+    sessions_dir.mkdir(parents=True, exist_ok=True)
+    snap = copy.deepcopy(hctx)
+    # 图拓扑绑定属于画布静态信息，无需持久化到会话 JSON
+    if isinstance(snap.get("capabilities"), dict):
+        snap["capabilities"]["graph_bindings"] = []
+    fp = sessions_dir / f"{sid}.json"
+    fp.write_text(json.dumps(snap, ensure_ascii=False, indent=2), encoding="utf-8")
+    return fp
+
+
+def load_session_context(session_id: str, storage_dir: Path) -> dict[str, Any] | None:
+    """从独立会话 JSON 恢复历史上下文。"""
+    sid = _safe_session_name(session_id)
+    fp = Path(storage_dir) / "sessions" / f"{sid}.json"
+    if not fp.is_file():
+        return None
+    try:
+        raw = json.loads(fp.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return normalize_context(raw)
+    except Exception:
+        return None
+    return None

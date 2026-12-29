@@ -7,9 +7,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scptest.core.context import RunContext
-from scptest.core.engine import GenericEngine
-from scptest.core.projects import (
+from wirek.core.context import RunContext
+from wirek.core.engine import GenericEngine
+from wirek.core.projects import (
     build_project_registry,
     delete_project_script,
     list_project_scripts,
@@ -17,7 +17,7 @@ from scptest.core.projects import (
     save_project,
     save_project_script,
 )
-from scptest.plugins.logic.polyglot import parse_polyglot_header
+from wirek.plugins.logic.polyglot import parse_polyglot_header
 
 
 class TestPolyglotScripts(unittest.TestCase):
@@ -87,11 +87,11 @@ class TestPolyglotScripts(unittest.TestCase):
             root = Path(tmp)
             save_project(root, {"id": "demo", "name": "Demo"})
 
-            # Save a nested .sh script using TESTHUB_PARAM_* and plain JSON return
+            # Save a nested .sh script using WIREK_PARAM_* and plain JSON return
             sh_content = (
                 "#!/usr/bin/env bash\n"
                 '# @action {"name": "ops.greet_sh", "label": "Shell 问候", "params": {"who": {"type": "string", "default": "world"}}}\n'
-                'printf \'{"greeting": "hello %s", "source": "bash"}\\n\' "${TESTHUB_PARAM_WHO:-world}"\n'
+                'printf \'{"greeting": "hello %s", "source": "bash"}\\n\' "${WIREK_PARAM_WHO:-world}"\n'
             )
             saved_sh = save_project_script(root, "demo", "utils/greet.sh", sh_content, validate_syntax=True)
             self.assertEqual(saved_sh["name"], "utils/greet.sh")
@@ -102,7 +102,7 @@ class TestPolyglotScripts(unittest.TestCase):
 
             # Save a .py script alongside to ensure backward compatibility
             py_content = (
-                "from scptest.plugins.logic import action\n"
+                "from wirek.plugins.logic import action\n"
                 "@action('ops.double_py', label='Python 翻倍')\n"
                 "def double_py(x: int = 2):\n"
                 "    return {'val': x * 2}\n"
@@ -130,7 +130,7 @@ class TestPolyglotScripts(unittest.TestCase):
                 "id": "poly_flow",
                 "name": "Polyglot Flow",
                 "nodes": [
-                    {"id": "n1", "action": "ops.greet_sh", "params": {"who": "TestHub"}, "save_as": "g"},
+                    {"id": "n1", "action": "ops.greet_sh", "params": {"who": "wirek"}, "save_as": "g"},
                     {"id": "n2", "action": "ops.double_py", "params": {"x": 21}, "save_as": "d"},
                 ],
                 "edges": [{"from": "n1", "to": "n2", "port": "out"}],
@@ -139,7 +139,7 @@ class TestPolyglotScripts(unittest.TestCase):
             res = engine.run(plan)
             self.assertTrue(res["summary"]["ok"], res)
             by_id = {s.get("step_id") or s.get("node_id") or s.get("id"): s for s in res["steps"]}
-            self.assertEqual(by_id["n1"]["actual"], {"greeting": "hello TestHub", "source": "bash"})
+            self.assertEqual(by_id["n1"]["actual"], {"greeting": "hello wirek", "source": "bash"})
             self.assertEqual(by_id["n2"]["actual"], {"val": 42})
 
             # If node is available, also test a .js script with stdin JSON + full envelope + metrics

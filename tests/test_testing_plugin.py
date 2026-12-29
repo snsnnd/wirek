@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import unittest
 
-from scptest.core import GenericEngine, PluginRegistry, annotate_plugins_meta
+from wirek.core import GenericEngine, PluginRegistry, annotate_plugins_meta
 
 
 class TestTestingPluginExtraction(unittest.TestCase):
     def test_testing_pack_discovered_and_separated_from_control(self) -> None:
         reg = PluginRegistry()
-        reg.discover_package("scptest.plugins")
+        reg.discover_package("wirek.plugins")
         self.assertEqual(reg.list_load_errors(), [])
 
         packs = {p["id"]: p for p in reg.list_packs()}
@@ -43,7 +43,7 @@ class TestTestingPluginExtraction(unittest.TestCase):
 
     def test_testing_steps_execute_via_engine_and_ctx_ops(self) -> None:
         reg = PluginRegistry()
-        reg.discover_package("scptest.plugins")
+        reg.discover_package("wirek.plugins")
         eng = GenericEngine(reg)
 
         plan = {
@@ -79,7 +79,7 @@ class TestTestingPluginExtraction(unittest.TestCase):
 
     def test_testing_pack_can_be_toggled_off_per_project(self) -> None:
         reg = PluginRegistry()
-        reg.discover_package("scptest.plugins")
+        reg.discover_package("wirek.plugins")
         meta = annotate_plugins_meta(reg.describe_all(), enabled_plugins=["control", "logic"])
 
         step_map = {s["action"]: s for s in meta["steps"]}

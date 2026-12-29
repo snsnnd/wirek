@@ -1,9 +1,9 @@
 ---
 name: env-and-data
-description: Guidelines for managing TestHub environments, secrets, interface catalogs, and dataset CSV/JSON/YAML/XLSX files. Use whenever configuring device IPs, credentials, variables, scanning/updating interfaces, or choosing between Flow mode:dataset and data.* nodes.
+description: Guidelines for managing wirek environments, secrets, interface catalogs, and dataset CSV/JSON/YAML/XLSX files. Use whenever configuring device IPs, credentials, variables, scanning/updating interfaces, or choosing between Flow mode:dataset and data.* nodes.
 ---
 
-# TestHub Environments, Interfaces & Data Governance
+# wirek Environments, Interfaces & Data Governance
 
 Keep flows reusable and safe to commit by separating **configuration**, **interface catalogs**, **test data tables**, and **execution logic**.
 

@@ -1,14 +1,14 @@
 ---
 name: plugin-authoring
 description: >-
-  Authoring standard for TestHub (scptest) built-in and standalone external plugins.
+  Authoring standard for wirek built-in and standalone external plugins.
   Use whenever creating, refactoring, splitting, or reviewing StepPlugin, ResourcePlugin,
-  ImporterPlugin, ResultListener, or entry_points plugin packages for TestHub.
+  ImporterPlugin, ResultListener, or entry_points plugin packages for wirek.
 ---
 
-# TestHub 插件开发规范
+# wirek 插件开发规范
 
-本规范适用于所有 TestHub（`scptest`）插件——包括核心仓库内置通用插件，以及通过 Python `entry_points` 挂载的任意独立业务/硬件插件包。
+本规范适用于所有 wirek 插件——包括核心仓库内置通用插件，以及通过 Python `entry_points` 挂载的任意独立业务/硬件插件包。
 
 ---
 
@@ -16,10 +16,10 @@ description: >-
 
 | 插件类型 | 存放位置 | 注册方式 |
 |---|---|---|
-| **通用基础插件**（与具体产品、型号、客户无关，如 HTTP / Shell / 网络 / 探测 / 性能 / 拟人操作 / 桌面 / 浏览器 / 报告） | `scptest/plugins/<name>/` | `PluginRegistry.discover_package("scptest.plugins")` 自动发现 |
-| **专用 / 硬件 / 业务插件**（如某型号读码器、私有二进制协议、某上位机 EXE、客户专属系统） | **任意独立目录或独立仓库**（如 `testhub-plugin-xxx/`） | 在插件自己的 `pyproject.toml` 声明 `entry_points`，安装进运行环境（如 `pip install -e <路径>`） |
+| **通用基础插件**（与具体产品、型号、客户无关，如 HTTP / Shell / 网络 / 探测 / 性能 / 拟人操作 / 桌面 / 浏览器 / 报告） | `wirek/plugins/<name>/` | `PluginRegistry.discover_package("wirek.plugins")` 自动发现 |
+| **专用 / 硬件 / 业务插件**（如某型号读码器、私有二进制协议、某上位机 EXE、客户专属系统） | **任意独立目录或独立仓库**（如 `wirek-plugin-xxx/`） | 在插件自己的 `pyproject.toml` 声明 `entry_points`，安装进运行环境（如 `pip install -e <路径>`） |
 
-> **铁律**：严禁把具体产品名、固件型号、私有协议、实验 IP 或默认凭据写进 `scptest/` 核心仓库。
+> **铁律**：严禁把具体产品名、固件型号、私有协议、实验 IP 或默认凭据写进 `wirek/` 核心仓库。
 
 ---
 
@@ -50,17 +50,17 @@ def register(registry: PluginRegistry) -> None:
 
 ```toml
 [project]
-name = "testhub-plugin-example"
+name = "wirek-plugin-example"
 version = "0.1.0"
 requires-python = ">=3.11"
 
-[project.entry-points."scptest.plugins"]
-example = "testhub_plugin_example:register"
+[project.entry-points."wirek.plugins"]
+example = "wirek_plugin_example:register"
 ```
 
 ---
 
-## 3. 四大插件基类契约（来自 `scptest.core.contracts`）
+## 3. 四大插件基类契约（来自 `wirek.core.contracts`）
 
 ### 3.1 `StepPlugin`（原子步骤）
 - `action`：全局唯一，必须采用 **`<pack>.<verb>`** 小写命名（如 `probe.endpoint`、`http.request`）。
@@ -139,7 +139,7 @@ example = "testhub_plugin_example:register"
 
 在提交或启用新插件前，逐项确认：
 
-- [ ] **目录归属正确**：通用插件在 `scptest/plugins/<name>/`；专用/硬件插件在独立包并声明 `entry_points`。
+- [ ] **目录归属正确**：通用插件在 `wirek/plugins/<name>/`；专用/硬件插件在独立包并声明 `entry_points`。
 - [ ] **零硬编码**：无固定实验 IP、端口、进程名、默认密码或业务分类词。
 - [ ] **动态发现零报错**：`PluginRegistry` 加载后 `load_errors == []`，出现在 `/api/plugins` 的 `packs` 与 `steps` 中。
 - [ ] **Schema 完整**：每个参数与资源字段都有准确中文 `title`、`type` 与合理 `default`/`enum`。
@@ -167,4 +167,4 @@ example = "testhub_plugin_example:register"
        lambda args, mcp_ctx: {"ok": True, "host": args["host"]},
    )
    ```
-   `TestHubMCPServer` 的 `tools/list` 会自动合并基础工具与插件工具，并在 `tools/call` 时分发到 `handler(args, mcp_ctx)`。
+   `WirekMCPServer` 的 `tools/list` 会自动合并基础工具与插件工具，并在 `tools/call` 时分发到 `handler(args, mcp_ctx)`。

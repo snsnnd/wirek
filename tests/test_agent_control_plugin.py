@@ -11,10 +11,10 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from scptest.core.context import CancelToken
-from scptest.core.registry import get_default_registry
-from scptest.plugins import agent_control as ac_mod
-from scptest.plugins.agent_control.adapters import (
+from wirek.core.context import CancelToken
+from wirek.core.registry import get_default_registry
+from wirek.plugins import agent_control as ac_mod
+from wirek.plugins.agent_control.adapters import (
     build_agent_spec,
     diagnose_cli_error,
     is_stream_flag_unsupported,
@@ -82,9 +82,9 @@ class AgentControlPluginTests(unittest.TestCase):
         self.assertEqual(len(res.output_var["trace"]), 2)
         self.assertEqual(res.output_var["trace"][0]["type"], "thinking")
         self.assertEqual(res.output_var["trace"][1]["type"], "action")
-        self.assertTrue(any(e.get("kind") == "thinking" for e in events_seen))
-        self.assertTrue(any(e.get("kind") == "action_start" for e in events_seen))
-        self.assertTrue(any(e.get("kind") == "action_end" for e in events_seen))
+        self.assertTrue(any(e.get("kind") == "thinking" and e.get("event") == "thinking" and e.get("text") == "先查日志" for e in events_seen))
+        self.assertTrue(any(e.get("kind") == "action_start" and e.get("event") == "action_start" and e.get("input") == {"path": "a.log"} for e in events_seen))
+        self.assertTrue(any(e.get("kind") == "action_end" and e.get("event") == "action_end" and e.get("ok") is True and e.get("output") == "ok" for e in events_seen))
 
     def test_flow_budget_limits(self):
         ctx = self._make_ctx()

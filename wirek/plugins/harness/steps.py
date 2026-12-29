@@ -1,0 +1,616 @@
+# -*- coding: utf-8 -*-
+"""Harness v2 极简画布积木（4 个核心节点；Skill/MCP 资产卡由菜单「MCP / Skills」点选生成）。
+
+核心节点（在「添加节点 → Agent Harness」中展示）：
+1. `harness.agent`   — 标准一键 Agent Loop（横向 in -> out，顶部 cap / hook）
+2. `harness.model`   — 单步模型推理（单次会话 / 换模型接力 / 配合 control.while 自建 Loop，顶部 cap / hook）
+3. `harness.context` — 独立上下文/记忆盒（默认继承环境配置，支持节点覆盖、独立小模型压缩与 .harness/sessions/ 落盘）
+4. `harness.kit`     — 渐进式能力包入口卡（在子 Flow 中通过并联/串联编排大量工具、Skills 与 MCP）
+
+内部资产卡（`hidden_in_palette = True`，通过顶部菜单「MCP / Skills」直接点选生成）：
+5. `harness.skill`   — Skill 资产卡
+6. `harness.mcp`     — MCP 工具资产卡
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+from wirek.core.contracts import StepPlugin, StepResult
+from wirek.core.registry import get_default_registry
+
+from .compaction import compact_context_in_place
+from .graph_binder import CapabilityGraphRuntime
+from .providers import resolve_llm_config
+from .runtime import AgentRuntime
+from .state import (
+    append_system_block,
+    estimate_context_tokens,
+    load_session_context,
+    looks_like_context,
+    normalize_context,
+    resolve_harness_storage_dir,
+    save_session_context,
+)
+
+
+def _resolve_root_dir(ctx: Any) -> Path:
+    vars_map = getattr(ctx, "vars", {}) if ctx is not None else {}
+    for key in ("root_dir", "workdir"):
+        val = vars_map.get(key)
+        if val and Path(str(val)).is_dir():
+            return Path(str(val))
+    return Path.cwd()
+
+
+def _resolve_context_input(val: Any, ctx: Any) -> dict[str, Any]:
+    """解析上游上下文；留空时自动继承上一步输出的 harness 上下文。"""
+    obj: Any = None
+    if isinstance(val, dict):
+        obj = val
+    elif isinstance(val, str) and val.strip():
+        key = val.strip()
+        vars_map = getattr(ctx, "vars", {}) if ctx is not None else {}
+        if isinstance(vars_map, dict) and key in vars_map:
+            obj = vars_map[key]
+        elif key.startswith("{") and key.endswith("}"):
+            try:
+                obj = json.loads(key)
+            except Exception:
+                obj = None
+    if obj is None:
+        vars_map = getattr(ctx, "vars", {}) if ctx is not None else {}
+        last = vars_map.get("last") if isinstance(vars_map, dict) else None
+        if looks_like_context(last):
+            obj = last
+    return normalize_context(obj)
+
+
+def _env_var(ctx: Any, key: str, default: Any = None) -> Any:
+    vars_map = getattr(ctx, "vars", None)
+    if isinstance(vars_map, dict) and vars_map.get(key) not in (None, ""):
+        return vars_map.get(key)
+    return default
+
+
+def _run_with_scoped_system(
+    hctx: dict[str, Any],
+    ctx: Any,
+    params: dict[str, Any],
+    source: str,
+    runner: Any,
+) -> StepResult:
+    """将节点的 system_prompt（留空则继承环境默认）仅作用于当前节点，执行完自动剥离，不污染下游节点。"""
+    eff_sys = str(params.get("system_prompt") or "").strip()
+    if not eff_sys:
+        eff_sys = str(_env_var(ctx, "context_system_prompt", "") or "").strip()
+    scoped_tag = f"scoped_{source}"
+    if eff_sys:
+        append_system_block(hctx, eff_sys, source=scoped_tag)
+    try:
+        sr = runner()
+    finally:
+        if isinstance(hctx.get("system"), list):
+            hctx["system"] = [b for b in hctx["system"] if not (isinstance(b, dict) and b.get("source") == scoped_tag)]
+    if isinstance(sr.actual, dict):
+        if isinstance(sr.actual.get("context"), dict) and isinstance(sr.actual["context"].get("system"), list):
+            sr.actual["context"]["system"] = [
+                b for b in sr.actual["context"]["system"] if not (isinstance(b, dict) and b.get("source") == scoped_tag)
+            ]
+        if eff_sys:
+            sr.actual["system_prompt"] = eff_sys
+    if hctx.get("session_id") and isinstance(hctx.get("meta"), dict) and hctx["meta"].get("persisted"):
+        try:
+            root_dir = _resolve_root_dir(ctx)
+            vars_map = getattr(ctx, "vars", None)
+            project_id = str((vars_map or {}).get("project_id") or "") if isinstance(vars_map, dict) else ""
+            save_session_context(hctx, resolve_harness_storage_dir(root_dir, project_id))
+        except Exception:
+            pass
+    return sr
+
+
+# ───────────────────────── 1. harness.agent（标准一键 Agent Loop） ─────────────────────────
+
+class HarnessAgentStep(StepPlugin):
+    action = "harness.agent"
+    label = "Agent"
+    group = "Agent Harness"
+    lane = "agent"
+    color = "#5b21b6"
+    ports = ["out"]
+    top_ports = ["cap", "hook"]
+    description = (
+        "标准一键 Agent Loop：默认继承当前环境的模型与上下文配置，顶部「能力」口直连任意画布节点/子 Flow/Kit/Skill/MCP，"
+        "顶部「钩子」口直连审批（manual.decide）或验收（testing.assert）节点，右侧单出口 out"
+    )
+
+    params_schema = {
+        "type": "object",
+        "properties": {
+            "prompt": {
+                "type": "string",
+                "title": "任务 Prompt (可选，支持 {{var}})",
+                "description": "留空则直接沿用上游上下文中的用户消息",
+                "x_widget": "textarea",
+                "default": "",
+            },
+            "system_prompt": {
+                "type": "string",
+                "title": "角色 / System 规则 (仅本节点生效，留空继承环境)",
+                "x_widget": "textarea",
+                "default": "",
+            },
+            "max_turns": {
+                "type": "integer",
+                "title": "最大循环轮数",
+                "default": 12,
+            },
+            # ── 高级 / 覆盖环境配置（前端默认折叠） ──
+            "provider": {
+                "type": "string",
+                "title": "覆盖模型提供商 (留空继承环境)",
+                "enum": ["", "openai", "openai_compatible", "anthropic", "gemini", "mock"],
+                "x_advanced": True,
+                "default": "",
+            },
+            "model": {
+                "type": "string",
+                "title": "覆盖模型名称 (留空继承环境)",
+                "x_advanced": True,
+                "default": "",
+            },
+            "context": {
+                "type": "string",
+                "title": "显式指定上游上下文变量 (留空自动继承上一步)",
+                "x_advanced": True,
+                "default": "",
+            },
+            "output_schema": {
+                "type": "object",
+                "title": "结构化输出 JSON Schema (可选)",
+                "x_advanced": True,
+            },
+            "stream": {
+                "type": "boolean",
+                "title": "开启实时流式输出 (SSE)",
+                "x_advanced": True,
+                "default": True,
+            },
+            "parallel_tools": {
+                "type": "boolean",
+                "title": "单轮多工具并发执行",
+                "x_advanced": True,
+                "default": True,
+            },
+            "auto_compact_tokens": {
+                "type": "integer",
+                "title": "覆盖自动压缩 Token 阈值 (留空继承环境)",
+                "x_advanced": True,
+            },
+            "max_budget_tokens": {
+                "type": "integer",
+                "title": "覆盖 Flow 累计 Token 上限 (留空继承环境)",
+                "x_advanced": True,
+            },
+            "temperature": {"type": "number", "title": "覆盖温度 (留空继承环境)", "x_advanced": True},
+            "max_tokens": {"type": "integer", "title": "覆盖单次最大输出 Token", "x_advanced": True},
+            "timeout_s": {"type": "number", "title": "覆盖单次请求超时 (秒)", "x_advanced": True},
+            "fallbacks": {
+                "type": "array",
+                "title": "备选模型 Fallback 列表 (可选)",
+                "items": {"type": "object"},
+                "x_advanced": True,
+            },
+            "allowed_tools": {
+                "type": "array",
+                "title": "工具白名单 (可选)",
+                "items": {"type": "string"},
+                "x_advanced": True,
+            },
+            "blocked_tools": {
+                "type": "array",
+                "title": "工具黑名单 (可选)",
+                "items": {"type": "string"},
+                "x_advanced": True,
+            },
+        },
+    }
+
+    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        root_dir = _resolve_root_dir(ctx)
+        reg = getattr(ctx, "registry", None) or get_default_registry(auto_discover=True, root_dir=root_dir)
+        vars_map = getattr(ctx, "vars", None)
+        project_id = str((vars_map or {}).get("project_id") or "") if isinstance(vars_map, dict) else ""
+
+        hctx = _resolve_context_input(params.get("context"), ctx)
+        user_p = str(params.get("prompt") or "").strip()
+        if user_p:
+            hctx["messages"].append({"role": "user", "content": user_p})
+
+        owner_nid = str(getattr(ctx, "current_node_id", "") or "")
+        rt = AgentRuntime(
+            ctx=ctx,
+            reg=reg,
+            root_dir=root_dir,
+            project_id=project_id,
+            hctx=hctx,
+            params=params,
+            owner_node_id=owner_nid,
+        )
+        return _run_with_scoped_system(hctx, ctx, params, "agent", rt.run)
+
+
+# ───────────────────────── 2. harness.model（单步模型推理 / 自建 Loop 积木） ─────────────────────────
+
+class HarnessModelStep(StepPlugin):
+    action = "harness.model"
+    label = "模型推理 (Model)"
+    group = "Agent Harness"
+    lane = "agent"
+    color = "#6d28d9"
+    ports = ["out"]
+    top_ports = ["cap", "hook"]
+    description = (
+        "单步模型推理：默认继承环境模型配置，既可直接用于单次问答/评审/异构模型接力，"
+        "也可放进 control.while 中自建白盒 Loop（开启执行工具后自动跑完本轮工具并触发 hook 审批）"
+    )
+
+    params_schema = {
+        "type": "object",
+        "properties": {
+            "prompt": {
+                "type": "string",
+                "title": "本轮 Prompt (可选，留空沿用上游上下文)",
+                "x_widget": "textarea",
+                "default": "",
+            },
+            "system_prompt": {
+                "type": "string",
+                "title": "角色 / System 规则 (仅本节点生效，留空继承环境)",
+                "x_widget": "textarea",
+                "default": "",
+            },
+            "execute_tools": {
+                "type": "boolean",
+                "title": "自动执行本轮模型调用的工具 (并触发 hook 审批)",
+                "default": True,
+            },
+            # ── 高级 / 覆盖环境配置 ──
+            "provider": {
+                "type": "string",
+                "title": "覆盖模型提供商 (留空继承环境)",
+                "enum": ["", "openai", "openai_compatible", "anthropic", "gemini", "mock"],
+                "x_advanced": True,
+                "default": "",
+            },
+            "model": {
+                "type": "string",
+                "title": "覆盖模型名称 (留空继承环境)",
+                "x_advanced": True,
+                "default": "",
+            },
+            "context": {
+                "type": "string",
+                "title": "显式指定上游上下文变量 (留空自动继承上一步)",
+                "x_advanced": True,
+                "default": "",
+            },
+            "output_schema": {
+                "type": "object",
+                "title": "结构化输出 JSON Schema (可选)",
+                "x_advanced": True,
+            },
+            "stream": {
+                "type": "boolean",
+                "title": "开启实时流式输出 (SSE)",
+                "x_advanced": True,
+                "default": True,
+            },
+            "temperature": {"type": "number", "title": "覆盖温度 (留空继承环境)", "x_advanced": True},
+            "max_tokens": {"type": "integer", "title": "覆盖单次最大输出 Token", "x_advanced": True},
+            "timeout_s": {"type": "number", "title": "覆盖单次请求超时 (秒)", "x_advanced": True},
+            "fallbacks": {
+                "type": "array",
+                "title": "备选模型 Fallback 列表 (可选)",
+                "items": {"type": "object"},
+                "x_advanced": True,
+            },
+        },
+    }
+
+    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        root_dir = _resolve_root_dir(ctx)
+        reg = getattr(ctx, "registry", None) or get_default_registry(auto_discover=True, root_dir=root_dir)
+        vars_map = getattr(ctx, "vars", None)
+        project_id = str((vars_map or {}).get("project_id") or "") if isinstance(vars_map, dict) else ""
+
+        hctx = _resolve_context_input(params.get("context"), ctx)
+        user_p = str(params.get("prompt") or "").strip()
+        if user_p:
+            hctx["messages"].append({"role": "user", "content": user_p})
+
+        owner_nid = str(getattr(ctx, "current_node_id", "") or "")
+        rt = AgentRuntime(
+            ctx=ctx,
+            reg=reg,
+            root_dir=root_dir,
+            project_id=project_id,
+            hctx=hctx,
+            params=params,
+            owner_node_id=owner_nid,
+        )
+        return _run_with_scoped_system(hctx, ctx, params, "model", rt.run_single_model_turn)
+
+
+# ───────────────────────── 3. harness.context（独立上下文/记忆盒） ─────────────────────────
+
+class HarnessContextStep(StepPlugin):
+    action = "harness.context"
+    label = "上下文"
+    group = "Agent Harness"
+    lane = "agent"
+    color = "#7c3aed"
+    ports = ["out"]
+    top_ports = ["cap", "hook"]
+    description = (
+        "会话记忆与窗口治理盒：专注按 session_id 读写独立会话 JSON（不污染画布 YAML）、"
+        "显式触发安全压缩（支持独立小模型）与清空历史；顶部可挂整条会话共享的公共能力/钩子"
+    )
+
+    params_schema = {
+        "type": "object",
+        "properties": {
+            "session_id": {
+                "type": "string",
+                "title": "会话 ID (可选，填写后自动读写 .harness/sessions/ 独立 JSON)",
+                "default": "",
+            },
+            "compact": {
+                "type": "boolean",
+                "title": "立即执行安全压缩 (Turn 边界对齐)",
+                "default": False,
+            },
+            "compact_strategy": {
+                "type": "string",
+                "title": "压缩策略 (留空继承环境)",
+                "enum": ["", "rule", "llm"],
+                "x_visible_when": {"compact": True},
+                "default": "",
+            },
+            "keep_recent": {
+                "type": "integer",
+                "title": "保留最近消息条数 (留空继承环境)",
+                "x_visible_when": {"compact": True},
+            },
+            "compact_provider": {
+                "type": "string",
+                "title": "压缩专用模型提供商 (留空继承环境)",
+                "enum": ["", "openai", "openai_compatible", "anthropic", "gemini", "mock"],
+                "x_visible_when": {"compact": True},
+                "default": "",
+            },
+            "compact_model": {
+                "type": "string",
+                "title": "压缩专用模型名称 (留空继承环境)",
+                "x_visible_when": {"compact": True},
+                "default": "",
+            },
+            # ── 高级 ──
+            "context": {
+                "type": "string",
+                "title": "显式指定上游上下文变量 (留空自动继承上一步)",
+                "x_advanced": True,
+                "default": "",
+            },
+            "reset_messages": {
+                "type": "boolean",
+                "title": "清空历史消息",
+                "x_advanced": True,
+                "default": False,
+            },
+        },
+    }
+
+    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        t0 = time.monotonic()
+        root_dir = _resolve_root_dir(ctx)
+        reg = getattr(ctx, "registry", None) or get_default_registry(auto_discover=True, root_dir=root_dir)
+        vars_map = getattr(ctx, "vars", None)
+        project_id = str((vars_map or {}).get("project_id") or "") if isinstance(vars_map, dict) else ""
+
+        storage_dir = resolve_harness_storage_dir(root_dir, project_id)
+        req_sid = str(params.get("session_id") or "").strip()
+        should_persist = bool(params.get("persist")) or bool(req_sid)
+        raw_ctx_arg = params.get("context")
+        loaded_from_disk = False
+
+        if not raw_ctx_arg and req_sid and should_persist:
+            disk_ctx = load_session_context(req_sid, storage_dir)
+            if disk_ctx is not None:
+                hctx = disk_ctx
+                loaded_from_disk = True
+            else:
+                hctx = _resolve_context_input(raw_ctx_arg, ctx)
+                hctx["session_id"] = req_sid
+        else:
+            hctx = _resolve_context_input(raw_ctx_arg, ctx)
+            if req_sid:
+                hctx["session_id"] = req_sid
+
+        if bool(params.get("reset_messages")):
+            hctx["messages"] = []
+
+        # Context 仅负责会话记忆读写、窗口压缩与共享能力绑定；角色规则与任务输入统一归属下游 Agent / Model
+
+        # 绑定挂在 harness.context 顶部的公共能力/钩子，供下游 Agent / Model 继承
+        owner_nid = str(getattr(ctx, "current_node_id", "") or "")
+        graph = getattr(ctx, "graph", {}) if ctx is not None else {}
+        if owner_nid and isinstance(graph, dict) and graph.get("nodes"):
+            cap_rt = CapabilityGraphRuntime(
+                ctx=ctx, reg=reg, root_dir=root_dir, project_id=project_id, hctx=hctx
+            )
+            cap_rt.bind_from_context_and_graph(owner_nid, graph)
+
+        compact_info: dict[str, Any] | None = None
+        if bool(params.get("compact")):
+            cmp_params = dict(params)
+            eff_provider = str(params.get("compact_provider") or _env_var(ctx, "context_compact_provider", "") or "").strip()
+            eff_model = str(params.get("compact_model") or _env_var(ctx, "context_compact_model", "") or "").strip()
+            if eff_provider:
+                cmp_params["provider"] = eff_provider
+            if eff_model:
+                cmp_params["model"] = eff_model
+            sum_cfg = resolve_llm_config(ctx, cmp_params, role="summary")
+            eff_strategy = str(
+                params.get("compact_strategy") or _env_var(ctx, "context_compact_strategy", "rule") or "rule"
+            ).strip().lower()
+            eff_keep = max(1, int(params.get("keep_recent") or _env_var(ctx, "context_keep_recent", 6) or 6))
+            compact_info = compact_context_in_place(
+                hctx,
+                keep_recent=eff_keep,
+                strategy=eff_strategy,
+                summary_provider=sum_cfg["provider"],
+                summary_model=sum_cfg["model"],
+                api_key=sum_cfg["api_key"],
+                base_url=sum_cfg["base_url"],
+                force=True,
+            )
+
+        session_file = ""
+        if should_persist:
+            hctx.setdefault("meta", {})["persisted"] = True
+            session_file = str(save_session_context(hctx, storage_dir))
+
+        hctx["meta"]["estimated_tokens"] = estimate_context_tokens(hctx)
+        dur = int((time.monotonic() - t0) * 1000)
+        actual: dict[str, Any] = {
+            "session_id": hctx["session_id"],
+            "context": hctx,
+            "messages_count": len(hctx["messages"]),
+            "tools_count": len(hctx["capabilities"].get("active_tools") or []),
+            "estimated_tokens": hctx["meta"]["estimated_tokens"],
+            "loaded_from_disk": loaded_from_disk,
+            "session_file": session_file,
+        }
+        if compact_info is not None:
+            actual["compaction"] = compact_info
+        return StepResult(
+            ok=True,
+            duration_ms=dur,
+            next_port="out",
+            actual=actual,
+            output_var=hctx,
+        )
+
+
+# ───────────────────────── 4. harness.kit（能力包 / 渐进式入口卡） ─────────────────────────
+
+class HarnessKitStep(StepPlugin):
+    action = "harness.kit"
+    label = "能力包 (Kit)"
+    group = "Agent Harness"
+    lane = "agent"
+    color = "#0ea5e9"
+    ports = ["out"]
+    top_ports = ["cap"]
+    description = (
+        "渐进式能力包入口卡：放在独立子 Flow 或直接挂在 Agent 顶部，用并联/串联组织大量工具、Skills 与 MCP；"
+        "启动时仅暴露一句话目录，模型调用 harness.open(id) 后动态解锁下游"
+    )
+
+    params_schema = {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+            "name": {
+                "type": "string",
+                "title": "能力包名称 / ID",
+                "description": "例如 coding_kit、qa_kit",
+            },
+            "description": {
+                "type": "string",
+                "title": "一句话简介（供模型决定是否展开）",
+                "default": "",
+            },
+        },
+    }
+
+    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        return StepResult(
+            ok=True,
+            next_port="out",
+            actual={"kit": str(params.get("name") or ""), "description": str(params.get("description") or "")},
+        )
+
+
+# ───────────────────────── 内部资产卡（通过「MCP / Skills」菜单点选生成） ─────────────────────────
+
+class HarnessSkillStep(StepPlugin):
+    action = "harness.skill"
+    label = "Skill"
+    group = "Agent Harness"
+    lane = "agent"
+    color = "#8b5cf6"
+    ports = ["out"]
+    hidden_in_palette = True
+    description = "通过「MCP / Skills」菜单生成的 Skill 卡片：连到 Agent / Context / Kit 上按需加载"
+
+    params_schema = {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+            "name": {
+                "type": "string",
+                "title": "Skill 名称",
+                "x_widget": "skill_select",
+            },
+            "progressive": {
+                "type": "boolean",
+                "title": "渐进式按需加载",
+                "default": True,
+            },
+        },
+    }
+
+    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        return StepResult(ok=True, next_port="out", actual={"skill": str(params.get("name") or "")})
+
+
+class HarnessMcpStep(StepPlugin):
+    action = "harness.mcp"
+    label = "MCP 工具"
+    group = "Agent Harness"
+    lane = "agent"
+    color = "#10b981"
+    ports = ["out"]
+    hidden_in_palette = True
+    description = "通过「MCP / Skills」菜单生成的 MCP 工具卡片：连到 Agent / Context / Kit 上直接暴露给模型"
+
+    params_schema = {
+        "type": "object",
+        "properties": {
+            "tool": {
+                "type": "string",
+                "title": "MCP 工具名称",
+                "x_widget": "mcp_tool_select",
+                "default": "",
+            },
+            "include_all": {
+                "type": "boolean",
+                "title": "挂载全部已注册 MCP 工具",
+                "x_advanced": True,
+                "default": False,
+            },
+        },
+    }
+
+    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        return StepResult(
+            ok=True,
+            next_port="out",
+            actual={"tool": str(params.get("tool") or ""), "include_all": bool(params.get("include_all"))},
+        )

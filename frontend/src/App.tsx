@@ -46,7 +46,7 @@ interface CreateModalState {
 }
 
 
-const WORKSPACE_STATE_KEY = "testhub_workspace_state_v1";
+const WORKSPACE_STATE_KEY = "wirek_workspace_state_v1";
 const VALID_ACTIVITIES: Activity[] = ["explorer", "plugins", "interfaces", "runs", "settings"];
 
 interface SavedProjectState {
@@ -102,8 +102,8 @@ function buildScriptTemplate(ext: string, actionSlug: string): string {
 # @action {"name": "custom.${slug}", "label": "${slug}", "description": "Shell 脚本积木", "params": {"value": {"type": "string", "default": "hello"}}}
 set -euo pipefail
 
-# 参数也可从 stdin JSON 读取，或直接使用环境变量 TESTHUB_PARAM_<KEY> / TESTHUB_PARAMS_JSON
-VAL="\${TESTHUB_PARAM_VALUE:-hello}"
+# 参数也可从 stdin JSON 读取，或直接使用环境变量 WIREK_PARAM_<KEY> / WIREK_PARAMS_JSON
+VAL="\${WIREK_PARAM_VALUE:-hello}"
 printf '{"ok": true, "actual": {"echo": "%s"}}\n' "$VAL"
 `;
   }
@@ -134,11 +134,11 @@ $val = if ($payload.params.value) { $payload.params.value } else { "hello" }
     return `@echo off
 :: @action {"name": "custom.${slug}", "label": "${slug}", "description": "Windows Batch 脚本积木", "params": {"value": {"type": "string", "default": "hello"}}}
 setlocal
-if "%TESTHUB_PARAM_VALUE%"=="" set TESTHUB_PARAM_VALUE=hello
-echo {"ok": true, "actual": {"echo": "%TESTHUB_PARAM_VALUE%"}}
+if "%WIREK_PARAM_VALUE%"=="" set WIREK_PARAM_VALUE=hello
+echo {"ok": true, "actual": {"echo": "%WIREK_PARAM_VALUE%"}}
 `;
   }
-  return `from scptest.plugins.logic import action
+  return `from wirek.plugins.logic import action
 
 @action("custom.${slug}", label="${slug}")
 def run(ctx, value: str = "hello"):
@@ -815,6 +815,9 @@ export function App() {
                   onOpenScriptTab={openScriptTab}
                   onRunOutput={(out) => {
                     setLiveOutput(out);
+                    if (out && Array.isArray(out.steps) && out.steps.length > 0) {
+                      setOutputOpen(true);
+                    }
                   }}
                   shortcuts={shortcuts}
                   fsTick={fsTick}

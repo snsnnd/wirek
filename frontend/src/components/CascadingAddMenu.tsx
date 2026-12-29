@@ -183,7 +183,7 @@ export const CascadingAddMenu: React.FC<CascadingAddMenuProps> = ({
     [interfaces]
   );
 
-  const enabledAtoms = useMemo(() => atoms.filter((a) => a.enabled), [atoms]);
+  const enabledAtoms = useMemo(() => atoms.filter((a) => a.enabled && !a.hidden_in_palette), [atoms]);
   const hasAiPlugin = useMemo(
     () =>
       enabledAtoms.some(

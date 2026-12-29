@@ -14,7 +14,16 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { AgentActionsView, AgentReplyView, isAgentOutput } from "./AgentOutputPanel";
+import {
+  AgentActionsView,
+  AgentReplyView,
+  HarnessContextOutputView,
+  LiveWorkingBanner,
+  WorkspaceFileOutputView,
+  isAgentOutput,
+  isContextOutput,
+  isWorkspaceFileOutput,
+} from "./AgentOutputPanel";
 
 export interface ChartSpec {
   title?: string;
@@ -57,6 +66,13 @@ interface StructuredOutputViewProps {
   error?: string;
   branch?: string;
   onCopied?: (text: string) => void;
+  tokenPinned?: boolean;
+  onTogglePinToken?: () => void;
+  isRunning?: boolean;
+  nodeLabel?: string;
+  templatePrompt?: string;
+  onSendFollowUp?: (text: string) => void;
+  onResetSession?: () => void;
 }
 
 const WAVE_COLORS = ["#4f46e5", "#10b981", "#f59e0b", "#ec4899", "#06b6d4", "#8b5cf6"];
@@ -1237,6 +1253,13 @@ export const StructuredOutputView: React.FC<StructuredOutputViewProps> = ({
   error,
   branch,
   onCopied,
+  tokenPinned,
+  onTogglePinToken,
+  isRunning,
+  nodeLabel,
+  templatePrompt,
+  onSendFollowUp,
+  onResetSession,
 }) => {
   const { value, extraLines } = useMemo(() => parseMixedOutput(rawValue), [rawValue]);
   const { charts, isExplicit } = useMemo(
@@ -1248,10 +1271,25 @@ export const StructuredOutputView: React.FC<StructuredOutputViewProps> = ({
     [attachments, meta, savedFileUrls, value]
   );
   const agentOutput = useMemo(() => (isAgentOutput(value) ? value : null), [value]);
+  const contextOutput = useMemo(() => (!agentOutput && isContextOutput(value) ? value : null), [agentOutput, value]);
+  const workspaceFileOutput = useMemo(
+    () => (!agentOutput && !contextOutput && isWorkspaceFileOutput(value) ? value : null),
+    [agentOutput, contextOutput, value]
+  );
   const agentActionsCount = agentOutput && Array.isArray(agentOutput.actions) ? agentOutput.actions.length : 0;
-  const defaultMode: "agent" | "actions" | "image" | "tree" | "chart" | "raw" =
-    agentOutput ? "agent" : images.length > 0 ? "image" : isExplicit ? "chart" : "tree";
-  const [mode, setMode] = useState<"agent" | "actions" | "image" | "tree" | "chart" | "raw">(defaultMode);
+  const defaultMode: "agent" | "actions" | "context" | "file" | "image" | "tree" | "chart" =
+    agentOutput
+      ? "agent"
+      : contextOutput
+        ? "context"
+        : workspaceFileOutput
+          ? "file"
+          : images.length > 0
+            ? "image"
+            : isExplicit
+              ? "chart"
+              : "tree";
+  const [mode, setMode] = useState<"agent" | "actions" | "context" | "file" | "image" | "tree" | "chart">(defaultMode);
   useEffect(() => {
     setMode(defaultMode);
   }, [defaultMode, rawValue, attachments]);
@@ -1269,101 +1307,87 @@ export const StructuredOutputView: React.FC<StructuredOutputViewProps> = ({
 
   return (
     <div className="space-y-2">
-      {/* Toolbar: tree / chart / raw switch + copy */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="inline-flex items-center rounded-md bg-zinc-200/70 p-0.5 text-[10px]">
-          {agentOutput && (
-            <>
+      {/* Toolbar: clean domain tabs (no redundant 结构化 / JSON tabs) + copy */}
+      {(agentOutput || images.length > 0 || charts.length > 0 || branch) && (
+        <div className="flex items-center justify-between gap-2 flex-nowrap">
+          <div className="inline-flex items-center rounded-md bg-zinc-200/70 p-0.5 text-[10.5px] shrink-0">
+            {agentOutput && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setMode("agent")}
+                  className={`px-2 py-0.5 rounded font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
+                    mode === "agent"
+                      ? "bg-white text-violet-700 shadow-sm"
+                      : "text-zinc-500 hover:text-zinc-800"
+                  }`}
+                >
+                  <MessageSquareText className="w-3 h-3 shrink-0" />
+                  回复
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMode("actions")}
+                  className={`px-2 py-0.5 rounded font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
+                    mode === "actions"
+                      ? "bg-white text-violet-700 shadow-sm"
+                      : "text-zinc-500 hover:text-zinc-800"
+                  }`}
+                >
+                  <Wrench className="w-3 h-3 shrink-0" />
+                  动作记录{agentActionsCount > 0 ? ` (${agentActionsCount})` : ""}
+                </button>
+              </>
+            )}
+            {images.length > 0 && (
               <button
                 type="button"
-                onClick={() => setMode("agent")}
-                className={`px-2 py-0.5 rounded font-medium inline-flex items-center gap-1 transition-colors ${
-                  mode === "agent"
-                    ? "bg-white text-violet-700 shadow-sm"
+                onClick={() => setMode("image")}
+                className={`px-2 py-0.5 rounded font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
+                  mode === "image"
+                    ? "bg-white text-indigo-700 shadow-sm"
                     : "text-zinc-500 hover:text-zinc-800"
                 }`}
               >
-                <MessageSquareText className="w-2.5 h-2.5" />
-                回复
+                <ImageIcon className="w-3 h-3 shrink-0" />
+                图像{images.length > 1 ? ` (${images.length})` : ""}
               </button>
+            )}
+            {charts.length > 0 && (
               <button
                 type="button"
-                onClick={() => setMode("actions")}
-                className={`px-2 py-0.5 rounded font-medium inline-flex items-center gap-1 transition-colors ${
-                  mode === "actions"
-                    ? "bg-white text-violet-700 shadow-sm"
+                onClick={() => setMode("chart")}
+                className={`px-2 py-0.5 rounded font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
+                  mode === "chart"
+                    ? "bg-white text-indigo-700 shadow-sm"
                     : "text-zinc-500 hover:text-zinc-800"
                 }`}
               >
-                <Wrench className="w-2.5 h-2.5" />
-                动作记录{agentActionsCount > 0 ? ` (${agentActionsCount})` : ""}
+                <Activity className="w-3 h-3 shrink-0" />
+                波形
               </button>
-            </>
-          )}
-          {images.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setMode("image")}
-              className={`px-2 py-0.5 rounded font-medium inline-flex items-center gap-1 transition-colors ${
-                mode === "image"
-                  ? "bg-white text-indigo-700 shadow-sm"
-                  : "text-zinc-500 hover:text-zinc-800"
-              }`}
-            >
-              <ImageIcon className="w-2.5 h-2.5" />
-              图像{images.length > 1 ? ` (${images.length})` : ""}
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setMode("tree")}
-            className={`px-2 py-0.5 rounded font-medium transition-colors ${
-              mode === "tree" ? "bg-white text-zinc-900 shadow-sm" : "text-zinc-500 hover:text-zinc-800"
-            }`}
-          >
-            结构化
-          </button>
-          {charts.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setMode("chart")}
-              className={`px-2 py-0.5 rounded font-medium inline-flex items-center gap-1 transition-colors ${
-                mode === "chart"
-                  ? "bg-white text-indigo-700 shadow-sm"
-                  : "text-zinc-500 hover:text-zinc-800"
-              }`}
-            >
-              <Activity className="w-2.5 h-2.5" />
-              波形
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setMode("raw")}
-            className={`px-2 py-0.5 rounded font-medium transition-colors ${
-              mode === "raw" ? "bg-white text-zinc-900 shadow-sm" : "text-zinc-500 hover:text-zinc-800"
-            }`}
-          >
-            JSON
-          </button>
-        </div>
+            )}
+          </div>
 
-        <div className="flex items-center gap-1.5">
-          {branch && (
-            <span className="text-[10px] font-mono text-indigo-600 bg-indigo-50 px-1.5 py-0.5 rounded">
-              {branch}
-            </span>
-          )}
-          <button
-            type="button"
-            onClick={() => copyText(typeof value === "string" ? value : JSON.stringify(value, null, 2))}
-            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] text-zinc-500 hover:text-zinc-800 hover:bg-zinc-200/60"
-          >
-            {copiedFlag ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-            {copiedFlag ? "已复制" : "复制"}
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {branch && (
+              <span className="text-[10px] font-mono text-indigo-600 bg-indigo-50 px-1.5 py-0.5 rounded whitespace-nowrap">
+                {branch}
+              </span>
+            )}
+            {!agentOutput && (
+              <button
+                type="button"
+                onClick={() => copyText(typeof value === "string" ? value : JSON.stringify(value, null, 2))}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] text-zinc-500 hover:text-zinc-800 hover:bg-zinc-200/60 whitespace-nowrap"
+              >
+                {copiedFlag ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                {copiedFlag ? "已复制" : "复制"}
+              </button>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Error Banner */}
       {error && (
@@ -1387,15 +1411,29 @@ export const StructuredOutputView: React.FC<StructuredOutputViewProps> = ({
         </div>
       )}
 
+      {/* Dynamic Working Banner for non-agent running steps */}
+      {isRunning && !agentOutput && <LiveWorkingBanner label="节点正在执行中..." />}
+
       {/* Output Body */}
       {mode === "agent" && agentOutput ? (
         <AgentReplyView
           data={agentOutput}
           onCopy={copyText}
           onOpenActions={() => setMode("actions")}
+          tokenPinned={tokenPinned}
+          onTogglePinToken={onTogglePinToken}
+          isRunning={isRunning}
+          nodeLabel={nodeLabel}
+          templatePrompt={templatePrompt}
+          onSendFollowUp={onSendFollowUp}
+          onResetSession={onResetSession}
         />
       ) : mode === "actions" && agentOutput ? (
         <AgentActionsView data={agentOutput} onCopy={copyText} />
+      ) : mode === "context" && contextOutput ? (
+        <HarnessContextOutputView data={contextOutput} onCopy={copyText} />
+      ) : mode === "file" && workspaceFileOutput ? (
+        <WorkspaceFileOutputView data={workspaceFileOutput} onCopy={copyText} />
       ) : mode === "image" && images.length > 0 ? (
         <div className="space-y-2">
           {images.map((img, idx) => (
@@ -1413,10 +1451,7 @@ export const StructuredOutputView: React.FC<StructuredOutputViewProps> = ({
             <WaveformSvgChart key={idx} spec={c} />
           ))}
         </div>
-      ) : mode === "raw" ? (
-        <pre className="text-[11px] font-mono text-zinc-700 bg-white border border-zinc-200/80 rounded-lg p-2.5 overflow-x-auto leading-relaxed">
-          {typeof value === "string" ? value : JSON.stringify(value ?? {}, null, 2)}
-        </pre>
+
       ) : isComplex ? (
         <div className="space-y-2">
           <div className="bg-white border border-zinc-200/80 rounded-lg p-1.5 divide-y divide-zinc-100/80">

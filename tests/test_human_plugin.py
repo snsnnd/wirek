@@ -5,9 +5,9 @@ from __future__ import annotations
 import random
 import unittest
 
-from scptest.core.context import CancelToken, RunContext
-from scptest.core.registry import PluginRegistry
-from scptest.plugins.human.motion import (
+from wirek.core.context import CancelToken, RunContext
+from wirek.core.registry import PluginRegistry
+from wirek.plugins.human.motion import (
     cubic_bezier_path,
     estimate_move_duration_ms,
     get_profile,
@@ -15,13 +15,13 @@ from scptest.plugins.human.motion import (
     sample_typing_delays_ms,
     step_sleep_schedule,
 )
-from scptest.plugins.human.steps import HumanResource, HumanThinkStep
+from wirek.plugins.human.steps import HumanResource, HumanThinkStep
 
 
 class TestHumanPlugin(unittest.TestCase):
     def test_registry_discovers_human_without_errors(self) -> None:
         reg = PluginRegistry()
-        reg.discover_package("scptest.plugins")
+        reg.discover_package("wirek.plugins")
         self.assertEqual(reg.list_load_errors(), [])
         self.assertTrue(reg.has_resource("human"))
         expected = {

@@ -1,11 +1,11 @@
 ---
 name: flow-authoring
-description: Full capability map and white-box authoring guide for TestHub Studio. Exposes built-in plugin packs, workspace layout, rich output contracts (images, waveforms, structured trees, metrics), MCP/CLI tools, and node-first Flow YAML composition rules instead of monolithic black-box scripts. Use whenever designing, building, debugging, or refactoring a TestHub project flow, script, or environment.
+description: Full capability map and white-box authoring guide for wirek. Exposes built-in plugin packs, workspace layout, rich output contracts (images, waveforms, structured trees, metrics), MCP/CLI tools, and node-first Flow YAML composition rules instead of monolithic black-box scripts. Use whenever designing, building, debugging, or refactoring a wirek project flow, script, or environment.
 ---
 
-# TestHub Studio — System Capabilities & Flow Authoring Guide
+# wirek — System Capabilities & Flow Authoring Guide
 
-TestHub is a **white-box, visual DAG workflow & test studio**. Its value comes from step-level observability (structured JSON trees, live image previews, interactive oscilloscope waveforms, pinned multi-node comparison, branch routing, and C11 codegen). Always compose workflows with explicit nodes and edges rather than hiding end-to-end logic inside a single script.
+wirek is a **white-box, visual DAG workflow & test studio**. Its value comes from step-level observability (structured JSON trees, live image previews, interactive oscilloscope waveforms, pinned multi-node comparison, branch routing, and C11 codegen). Always compose workflows with explicit nodes and edges rather than hiding end-to-end logic inside a single script.
 
 ## 1. Workspace & Project Layout
 
@@ -35,9 +35,12 @@ Always call `list_plugins(project_id)` first to get the exact `params_schema` an
 | **`desktop`** | Windows GUI automation, region diff/color/stability & screenshots | `desktop.launch_app`, `desktop.list_windows`, `desktop.focus_window`, `desktop.click`, `desktop.type_text`, `desktop.hotkey`, `desktop.screenshot`, `desktop.snapshot_region`, `desktop.assert_region_changed`, `desktop.assert_region_color`, `desktop.wait_region_stable`, `desktop.lock_input/unlock_input` |
 | **`human`** | Human-like mouse/keyboard motion & pacing | `human.move`, `human.hover`, `human.click`, `human.drag`, `human.scroll`, `human.type`, `human.hotkey`, `human.think` |
 | **`shell`** | External CLI / binary execution | `shell.exec` |
-| **`manual`** | Human-in-the-loop checkpoints | `manual.check` |
+| **`manual`** | Human-in-the-loop checkpoints & dynamic approval modal | `manual.check`, `manual.decide` |
 | **`codegen_c`** | Compile a Flow DAG directly to standalone C11 code & run | `codegen_c.export`, `codegen_c.compile_run` |
 | **`reporters`** | Event-listener persistence (`steps.jsonl`, `files/`, `report.html`) | Enabled per project in `project.yaml` (no standalone step atoms) |
+| **`agent_control`** | External CLI Agent orchestration (Claude / Gemini / Codex / custom) | `agent_control.context`, `agent_control.run` |
+| **`workspace`** | Named workspaces, Git worktree isolation & safe file tools | `workspace.open`, `workspace.diff`, `fs.list`, `fs.read`, `fs.write`, `fs.edit`, `fs.grep` |
+| **`harness`** | Graph-native white-box Agent runtime (v2) | `harness.agent`, `harness.model`, `harness.context`, `harness.kit` + hidden assets `harness.skill`, `harness.mcp` |
 
 ## 3. Rich Output & Observability Contracts
 
@@ -52,10 +55,10 @@ Returning structured outputs from nodes unlocks native Studio visualizations aut
 
 - **MCP tools** (preferred when connected): `list_projects`, `get_project_tree`, `list_plugins`, `read_flow`, `write_flow`, `run_flow`, `validate_plan`, `run_plan`, `read_script`, `write_script`, `read_env`, `write_env`, `list_runs`, `inspect_run`.
 - **CLI** (always pass `--json`; exit codes `0`=OK, `1`=FAIL, `2`=ENV/ARG ERROR):
-  - `uv run scptest plugin list --project <id> --json`
-  - `uv run scptest flow list --project <id> --json`
-  - `uv run scptest flow run <flow_id> --project <id> [--env <env>] --json`
-  - `uv run scptest codegen-c <flow.yaml> [-o out.c] --json`
+  - `uv run wirek plugin list --project <id> --json`
+  - `uv run wirek flow list --project <id> --json`
+  - `uv run wirek flow run <flow_id> --project <id> [--env <env>] --json`
+  - `uv run wirek codegen-c <flow.yaml> [-o out.c] --json`
 
 ## 5. White-Box Flow Composition Rules
 
@@ -83,7 +86,7 @@ Non-Python scripts under `scripts/` are automatically registered as Flow atoms b
 - Windows Batch: `:: @action {"name": "win.check", "params": {"service": "string"}}`
 
 Runtime contract:
-- **Input**: `stdin` receives `{"action": "...", "params": {...}, "vars": {...}}`; environment variables `TESTHUB_ACTION`, `TESTHUB_PARAMS_JSON`, `TESTHUB_VARS_JSON`, and scalar `TESTHUB_PARAM_<UPPER_KEY>` are also injected.
+- **Input**: `stdin` receives `{"action": "...", "params": {...}, "vars": {...}}`; environment variables `WIREK_ACTION`, `WIREK_PARAMS_JSON`, `WIREK_VARS_JSON`, and scalar `WIREK_PARAM_<UPPER_KEY>` are also injected.
 - **Output**: print either a full envelope JSON (`{"ok": true, "actual": ..., "metrics": {...}, "charts": [...], "attachments": [...], "next_port": "out"}`) or a plain business JSON object (`{"sum": 42}`) to `stdout`. Non-zero exit code marks the step failed.
 
 ## 7. Variable & Expression Syntax Quick Reference

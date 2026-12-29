@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""TestHub 通用微内核核心单元测试（纯标准库 unittest，零额外依赖）。"""
+"""wirek 通用微内核核心单元测试（纯标准库 unittest，零额外依赖）。"""
 from __future__ import annotations
 
 import sys
@@ -8,7 +8,7 @@ import time
 import unittest
 from pathlib import Path
 
-from scptest.core import (
+from wirek.core import (
     CancelToken,
     GenericEngine,
     LocalFileStorage,
@@ -16,8 +16,8 @@ from scptest.core import (
     StepResult,
     get_default_registry,
 )
-from scptest.core.env_data import load_dataset_file, load_env_profile, merge_env_into_plan
-from scptest.core.mcp_server import TestHubMCPServer
+from wirek.core.env_data import load_dataset_file, load_env_profile, merge_env_into_plan
+from wirek.core.mcp_server import WirekMCPServer
 
 
 class _FlakyStep(StepPlugin):
@@ -190,15 +190,15 @@ class CoreEngineTests(unittest.TestCase):
             loaded = st.load_entity("profiles", "p1", project_id="proj_a")
             self.assertEqual(loaded["name"], "Profile 1")
 
-            srv = TestHubMCPServer(self.reg, root_dir=root)
+            srv = WirekMCPServer(self.reg, root_dir=root)
             tools = srv.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
             self.assertIn("list_plugins", [t["name"] for t in tools])
 
 
 class KernelRegressionTests(unittest.TestCase):
     def setUp(self) -> None:
-        from scptest.core import PluginRegistry
-        from scptest.plugins import control as builtin_control, reporters as builtin_listeners, testing as builtin_testing
+        from wirek.core import PluginRegistry
+        from wirek.plugins import control as builtin_control, reporters as builtin_listeners, testing as builtin_testing
 
         self.reg = PluginRegistry()
         builtin_control.register(self.reg)
@@ -274,7 +274,7 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertEqual(res_ds["steps"][1]["actual"], "{{prefix}}:B")
 
     def test_unique_run_id_and_snapshot_resilience(self) -> None:
-        from scptest.core import ResourcePlugin, ResultListener
+        from wirek.core import ResourcePlugin, ResultListener
 
         r1 = self.engine.run({"id": "same", "steps": [{"action": "control.set_var", "params": {"name": "a", "value": "1"}}]})
         r2 = self.engine.run({"id": "same", "steps": [{"action": "control.set_var", "params": {"name": "a", "value": "2"}}]})
@@ -325,7 +325,7 @@ class KernelRegressionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_env_profile(root, "../evil", project_id="default")
 
-            srv = TestHubMCPServer(self.reg, root_dir=root)
+            srv = WirekMCPServer(self.reg, root_dir=root)
             with self.assertRaises(ValueError):
                 srv.call_tool("inspect_run", {"run_id": "../secret"})
 
@@ -340,7 +340,7 @@ class KernelRegressionTests(unittest.TestCase):
 
     def test_preflight_cycle_dup_and_bad_configs(self) -> None:
         spy_end = {"called": False}
-        from scptest.core import ResultListener
+        from wirek.core import ResultListener
 
         class _EndSpy(ResultListener):
             def on_run_end(self, run_id, summary, diff, extra=None):
@@ -446,13 +446,13 @@ class KernelRegressionTests(unittest.TestCase):
 
     def test_kernel_audit_mcp_project_isolation_and_http_root_list(self) -> None:
         import json as _json
-        from scptest.core import RunContext
-        from scptest.plugins.http import HttpRequestStep, HttpResource
+        from wirek.core import RunContext
+        from wirek.plugins.http import HttpRequestStep, HttpResource
 
         # 1) MCP run_plan 必须把复现包与 HTML 报告写到指定项目目录
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            srv = TestHubMCPServer(self.reg, root_dir=root)
+            srv = WirekMCPServer(self.reg, root_dir=root)
             out = srv.call_tool("run_plan", {
                 "project_id": "proj_x",
                 "plan": {
@@ -488,7 +488,7 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertEqual(ctx.vars["second_id"], "b2")
 
     def test_desktop_input_lock_filter_decisions_and_job_start_phase(self) -> None:
-        from scptest.plugins.desktop.input_lock import (
+        from wirek.plugins.desktop.input_lock import (
             LLKHF_INJECTED,
             LLMHF_INJECTED,
             VK_ESCAPE,
@@ -516,7 +516,7 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertEqual(decide_mouse_event(WM_LBUTTONDOWN, 0, block_mouse_buttons=False), "allow")
 
         # JobManager 事件流包含 phase=start/end，且前端可据 node_id 高亮当前执行节点
-        from scptest.core import JobManager
+        from wirek.core import JobManager
 
         jm = JobManager()
         job = jm.start(self.engine, {
@@ -634,8 +634,8 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertEqual(row2_seen, "{{leaked_tmp}}")
 
     def test_listener_isolation_attachment_dedup_and_traversal(self) -> None:
-        from scptest.core import Attachment, ResultListener
-        from scptest.plugins.reporters import ReproBundleListener
+        from wirek.core import Attachment, ResultListener
+        from wirek.plugins.reporters import ReproBundleListener
 
         ended = {"called": False}
 
@@ -714,8 +714,8 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertEqual(res_dsm["summary"]["exec_status"], "error")
 
     def test_schema_types_and_no_mock_in_registry(self) -> None:
-        from scptest.plugins import http as http_api
-        from scptest.core import PluginRegistry
+        from wirek.plugins import http as http_api
+        from wirek.core import PluginRegistry
 
         reg = PluginRegistry()
         http_api.register(reg)
@@ -733,7 +733,7 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertIn("取值非法", res["steps"][0]["error"])
 
     def test_safe_expr_evaluator_and_security(self) -> None:
-        from scptest.core import check_expr_syntax, safe_eval_expr
+        from wirek.core import check_expr_syntax, safe_eval_expr
 
         ctx_vars = {"count": 2, "items": [10, 20, 30], "user": {"name": "Alice"}}
         self.assertEqual(safe_eval_expr("count + len(items) * 2", ctx_vars), 8)
@@ -846,7 +846,7 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertFalse(chk_bad_w["ok"])
 
     def test_parallel_fanout_overlap_merge_and_conflict(self) -> None:
-        from scptest.core import ResultListener
+        from wirek.core import ResultListener
 
         logs = []
 
@@ -915,8 +915,8 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertTrue(any("并行分支变量冲突" in msg for _, msg in logs))
 
     def test_regressions_openapi_expr_dos_and_branch_deepcopy(self) -> None:
-        from scptest.core import safe_eval_expr
-        from scptest.plugins.http import OpenApiImporter
+        from wirek.core import safe_eval_expr
+        from wirek.plugins.http import OpenApiImporter
 
         # 1) OpenApiImporter 识别 > 1024B 描述头后的 paths
         big_desc = "x" * 2500
@@ -955,7 +955,7 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertEqual(lens, [1, 1])
 
     def test_redaction_actual_and_no_over_redaction(self) -> None:
-        from scptest.core import redact_sensitive
+        from wirek.core import redact_sensitive
 
         class _FakeLogin(StepPlugin):
             action = "reg.fake_login"
@@ -998,7 +998,7 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertEqual(cleaned["Set-Cookie"], "***")
 
     def test_teardown_failed_flag_and_html_banner(self) -> None:
-        from scptest.plugins.reporters import HtmlReportListener
+        from wirek.plugins.reporters import HtmlReportListener
 
         with tempfile.TemporaryDirectory() as td:
             st = LocalFileStorage(Path(td))
@@ -1017,8 +1017,8 @@ class KernelRegressionTests(unittest.TestCase):
             self.assertIn("清理阶段 (teardown) 存在失败", html_txt)
 
     def test_http_extract_fail_fast(self) -> None:
-        from scptest.plugins.http import HttpRequestStep, HttpResource
-        from scptest.core import RunContext
+        from wirek.plugins.http import HttpRequestStep, HttpResource
+        from wirek.core import RunContext
 
         class _FakeHttp(HttpResource):
             def request(self, method, path, body=None, headers=None):
@@ -1056,9 +1056,9 @@ class KernelRegressionTests(unittest.TestCase):
     def test_multipart_sha256_openapi_draft_and_browser_reg(self) -> None:
         import base64
         import hashlib
-        from scptest.plugins.http import HttpRequestStep, HttpResource, _encode_multipart
-        from scptest.plugins.http.openapi_gen import generate_plan_draft
-        from scptest.core import RunContext
+        from wirek.plugins.http import HttpRequestStep, HttpResource, _encode_multipart
+        from wirek.plugins.http.openapi_gen import generate_plan_draft
+        from wirek.core import RunContext
 
         payload_bytes = base64.b64decode("iVBORw0KGgoAAQID//4=")
         raw_mp, ctype = _encode_multipart({
@@ -1097,7 +1097,7 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertTrue(reg.has_step("browser.goto"))
 
     def test_job_manager_async_events_and_cancel(self) -> None:
-        from scptest.core import JobManager
+        from wirek.core import JobManager
 
         jm = JobManager()
         job = jm.start(self.engine, {
@@ -1127,7 +1127,7 @@ class KernelRegressionTests(unittest.TestCase):
 
     def test_job_events_reconnect_cursor_and_done_once(self) -> None:
         import threading as _threading
-        from scptest.core import JobManager
+        from wirek.core import JobManager
 
         gate = _threading.Event()
         started = _threading.Event()
@@ -1188,7 +1188,7 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertIn("project_id=proj_alpha", done_events[0]["report_html_url"])
 
     def test_job_completed_replay_and_cursor_validation(self) -> None:
-        from scptest.core import JobManager
+        from wirek.core import JobManager
 
         jm = JobManager()
         job = jm.start(self.engine, {
@@ -1243,8 +1243,8 @@ class KernelRegressionTests(unittest.TestCase):
             from fastapi.testclient import TestClient
         except Exception as exc:  # pragma: no cover
             self.skipTest(f"fastapi TestClient 不可用: {exc}")
-        from scptest import ui_server
-        from scptest.core import JobManager
+        from wirek import ui_server
+        from wirek.core import JobManager
 
         def _parse_sse(text):
             events = []
@@ -1389,7 +1389,7 @@ class KernelRegressionTests(unittest.TestCase):
 
     def test_resource_disconnect_on_pass_fail_cancel_timeout_and_errors(self) -> None:
         import threading as _threading
-        from scptest.core import CancelToken, ResourcePlugin
+        from wirek.core import CancelToken, ResourcePlugin
 
         log: list[tuple[str, str]] = []
 
@@ -1480,7 +1480,7 @@ class KernelRegressionTests(unittest.TestCase):
 
     def test_timeout_guard_blocks_all_dict_mutations(self) -> None:
         import threading as _threading
-        from scptest.core.engine import _GuardedVars
+        from wirek.core.engine import _GuardedVars
 
         live_backing = {"a": 1}
         live = _GuardedVars(live_backing, _threading.Event())
@@ -1510,7 +1510,7 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertEqual(backing, {"a": 1, "b": 2})
 
     def test_repeat_p95_nearest_rank(self) -> None:
-        from scptest.core.engine import _nearest_rank_percentile
+        from wirek.core.engine import _nearest_rank_percentile
 
         self.assertEqual(_nearest_rank_percentile([], 95), 0.0)
         self.assertEqual(_nearest_rank_percentile([42.0], 95), 42.0)
@@ -1533,7 +1533,7 @@ class KernelRegressionTests(unittest.TestCase):
 
     def test_exclusive_resource_locking(self) -> None:
         import threading
-        from scptest.core import ResourcePlugin, PluginRegistry
+        from wirek.core import ResourcePlugin, PluginRegistry
 
         state = {"active": 0, "max_active": 0}
         guard = threading.Lock()
@@ -1578,7 +1578,7 @@ class KernelRegressionTests(unittest.TestCase):
                 return StepResult(ok=True, actual="ok")
 
         reg = PluginRegistry()
-        from scptest.plugins import control
+        from wirek.plugins import control
         control.register(reg)
         reg.register_resource(_ExclusiveRes)
         reg.register_resource(_SharedRes)
@@ -1676,8 +1676,8 @@ class KernelRegressionTests(unittest.TestCase):
         import json as _json
         import tempfile
         from pathlib import Path
-        from scptest.plugins.http import HttpRequestStep, HttpResource
-        from scptest.core import RunContext
+        from wirek.plugins.http import HttpRequestStep, HttpResource
+        from wirek.core import RunContext
 
         sample_json = _json.dumps({
             "items": [
@@ -1766,7 +1766,7 @@ class KernelRegressionTests(unittest.TestCase):
     def test_projects_envs_plugin_packs_and_interfaces(self) -> None:
         import tempfile
         from pathlib import Path
-        from scptest.core import (
+        from wirek.core import (
             annotate_plugins_meta,
             find_plan_template_vars,
             list_envs,
@@ -1838,7 +1838,7 @@ class KernelRegressionTests(unittest.TestCase):
 
     def test_diff_check_track_and_ignore_keys(self) -> None:
         from types import SimpleNamespace
-        from scptest.plugins.testing import DiffCheckStep
+        from wirek.plugins.testing import DiffCheckStep
 
         class _FakeRes:
             def __init__(self, data):
@@ -1875,7 +1875,7 @@ class KernelRegressionTests(unittest.TestCase):
     def test_shell_result_contract_and_builtin_vars(self) -> None:
         import json, sys, tempfile
         from pathlib import Path
-        from scptest.core import GenericEngine, get_default_registry
+        from wirek.core import GenericEngine, get_default_registry
 
         eng = GenericEngine(get_default_registry())
         with tempfile.TemporaryDirectory() as td:
@@ -1952,8 +1952,8 @@ class KernelRegressionTests(unittest.TestCase):
             self.assertIn("未生成", res_miss["steps"][1]["error"])
 
     def test_control_restore_snapshot_and_desktop_registry(self) -> None:
-        from scptest.core import ResourcePlugin, get_default_registry
-        from scptest.plugins.desktop import DesktopResource
+        from wirek.core import ResourcePlugin, get_default_registry
+        from wirek.plugins.desktop import DesktopResource
 
         # DesktopResource 必须以类注册且可实例化
         inst = get_default_registry().create_resource("desktop")
@@ -2026,8 +2026,8 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertEqual(sum(1 for s in res["steps"] if s["node_id"] == "noop"), 210)
 
     def test_desktop_visual_helpers_and_steps(self) -> None:
-        from scptest.core import get_default_registry
-        from scptest.plugins.desktop import _color_match_ratio, _draw_rect_rgb, _region_diff_ratio
+        from wirek.core import get_default_registry
+        from wirek.plugins.desktop import _color_match_ratio, _draw_rect_rgb, _region_diff_ratio
 
         reg = get_default_registry()
         for act in (
@@ -2058,9 +2058,9 @@ class KernelRegressionTests(unittest.TestCase):
         import struct as _struct
         import zlib as _zlib
         from unittest.mock import patch
-        from scptest.core import RunContext
-        from scptest.plugins import desktop as dmod
-        from scptest.plugins.desktop import (
+        from wirek.core import RunContext
+        from wirek.plugins import desktop as dmod
+        from wirek.plugins.desktop import (
             DesktopAssertRegionChangedStep,
             DesktopWaitRegionStableStep,
             _encode_rgb_png,
@@ -2163,7 +2163,7 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertEqual(res_wait2.metrics["polls"], 6)
 
     def test_modbus_standard_fc04_fc06_fc16_codec(self) -> None:
-        from scptest.plugins.net import decode_modbus_response, encode_modbus_request
+        from wirek.plugins.net import decode_modbus_response, encode_modbus_request
 
         self.assertEqual(encode_modbus_request(4, address=0x10, quantity=2), bytes.fromhex("0400100002"))
         self.assertEqual(encode_modbus_request(6, address=0x20, value=0x1234), bytes.fromhex("0600201234"))
@@ -2199,7 +2199,7 @@ class KernelRegressionTests(unittest.TestCase):
 
     def test_modbus_step_handles_fragmented_standard_fc16_response(self) -> None:
         import socket, threading
-        from scptest.core import GenericEngine, get_default_registry
+        from wirek.core import GenericEngine, get_default_registry
 
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.bind(("127.0.0.1", 0))
@@ -2247,8 +2247,8 @@ class KernelRegressionTests(unittest.TestCase):
     def test_net_plugin_and_control_aggregation_and_html_tree(self) -> None:
         import socket, tempfile, threading
         from pathlib import Path
-        from scptest.core import GenericEngine, LocalFileStorage, get_default_registry
-        from scptest.plugins.reporters import HtmlReportListener
+        from wirek.core import GenericEngine, LocalFileStorage, get_default_registry
+        from wirek.plugins.reporters import HtmlReportListener
 
         reg = get_default_registry()
         for act in (
@@ -2326,7 +2326,7 @@ class KernelRegressionTests(unittest.TestCase):
     def test_flow_store_normalizes_steps_on_load_and_strips_on_save(self) -> None:
         from unittest.mock import patch
         import yaml
-        from scptest import flow_store
+        from wirek import flow_store
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -2375,8 +2375,8 @@ class KernelRegressionTests(unittest.TestCase):
     def test_flow_store_list_ordering_by_category_order_and_flow_order(self) -> None:
         from unittest.mock import patch
         import yaml
-        from scptest import flow_store
-        from scptest.core import load_project, save_project
+        from wirek import flow_store
+        from wirek.core import load_project, save_project
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -2407,8 +2407,8 @@ class KernelRegressionTests(unittest.TestCase):
                 self.assertEqual(listed[2]["order"], 1)
 
     def test_consistency_plugin_packs_category_word_boundary_and_status_cls(self) -> None:
-        from scptest.core import PluginRegistry, classify_run_status, get_plugin_packs
-        from scptest.flow_store import infer_category
+        from wirek.core import PluginRegistry, classify_run_status, get_plugin_packs
+        from wirek.flow_store import infer_category
 
         pack_map = {p["id"]: p for p in get_plugin_packs()}
         for pid in ("control", "reporters", "http", "shell", "net", "probe", "perf", "human", "manual", "desktop", "browser"):
@@ -2420,7 +2420,7 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertFalse(pack_map["reporters"]["locked"])
 
         # 纯 listener/router/cli 插件包（reporters）也应出现在项目插件中心并接受项目开关
-        from scptest.core import annotate_plugins_meta, get_default_registry
+        from wirek.core import annotate_plugins_meta, get_default_registry
         meta_proj = annotate_plugins_meta(
             get_default_registry().describe_all(),
             enabled_plugins=["control", "reporters"],
@@ -2472,7 +2472,7 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertEqual(classify_run_status({"ok": False, "exec_status": "error"}), "fail")
 
     def test_cli_exit_code_uses_unified_status(self) -> None:
-        from scptest.cli import _exit_code
+        from wirek.cli import _exit_code
 
         self.assertEqual(_exit_code({"summary": {"ok": True, "teardown_failed": False}}), 0)
         self.assertEqual(_exit_code({"summary": {"ok": True, "teardown_failed": True}}), 1)
@@ -2482,7 +2482,7 @@ class KernelRegressionTests(unittest.TestCase):
 
     def test_flow_store_auto_order_increment_and_decrement(self) -> None:
         from unittest.mock import patch
-        from scptest import flow_store
+        from wirek import flow_store
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -2506,7 +2506,7 @@ class KernelRegressionTests(unittest.TestCase):
                 self.assertEqual(f4["order"], 3)
 
     def test_project_interface_crud_and_kind_detection(self) -> None:
-        from scptest.core import (
+        from wirek.core import (
             delete_project_interface,
             list_project_interfaces,
             load_project_interface,
@@ -2557,9 +2557,9 @@ class KernelRegressionTests(unittest.TestCase):
         import argparse
         from fastapi import APIRouter, FastAPI
         from fastapi.testclient import TestClient
-        from scptest.core import PluginRegistry, ResultListener
-        from scptest.core import assertions as core_assertions
-        from scptest.core import utils as core_utils
+        from wirek.core import PluginRegistry, ResultListener
+        from wirek.core import assertions as core_assertions
+        from wirek.core import utils as core_utils
 
         # 1. core.utils 提供通用工具；assertions 只保留条件断言求值
         self.assertTrue(callable(core_utils.default_root_dir))
@@ -2638,9 +2638,9 @@ class KernelRegressionTests(unittest.TestCase):
 
 
     def test_reporters_plugin_extensions_and_scp_residue_removed(self) -> None:
-        from scptest import cli, ui_server
-        from scptest.core import get_default_registry
-        from scptest.core.projects import _detect_items_kind
+        from wirek import cli, ui_server
+        from wirek.core import get_default_registry
+        from wirek.core.projects import _detect_items_kind
 
         reg = get_default_registry()
         self.assertIn("reporters_cli", reg.list_cli_hooks())
@@ -2671,7 +2671,7 @@ class KernelRegressionTests(unittest.TestCase):
 
 
     def test_neutral_kernel_semantics(self) -> None:
-        from scptest.core import (
+        from wirek.core import (
             GenericEngine,
             PluginRegistry,
             StepPlugin,

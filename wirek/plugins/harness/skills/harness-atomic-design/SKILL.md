@@ -1,0 +1,48 @@
+---
+name: harness-atomic-design
+description: 使用 Agent Harness v2（图原生能力绑定：顶部 cap/hook 端口、harness.agent/model/context/kit 与 Skill/MCP 资产卡）拼装白盒专职 Agent Flow。
+---
+
+# Agent Harness v2 编排指南
+
+## 1. 极简节点模型
+
+- **`harness.agent`**：标准一键 Agent Loop，右侧 `out` 输出，顶部提供 `cap`（能力）与 `hook`（钩子）端口。
+- **`harness.model`**：单步模型推理；可单次问答、多模型接力，或配合 `control.while` 自建 Loop。`execute_tools: true` 时自动执行本轮工具调用。
+- **`harness.context`**：独立上下文/记忆盒；按 `session_id` 落盘到 `.harness/sessions/<id>.json`，支持显式压缩（可指定独立小模型）、清空历史，并在顶部挂整条会话共享的能力/钩子。
+- **`harness.kit`**：渐进式能力包入口卡；把大量工具 / Skills / MCP 组织在子 Flow 或画布中，启动时只给模型一句话索引。
+- **`harness.skill` / `harness.mcp`**：内部资产卡，不在「添加节点」列表常驻；通过画布顶部「MCP / Skills」菜单按插件分类点选生成，再连线到 Agent / Context / Kit 的顶部 `cap` 端口。
+
+## 2. 图原生能力绑定（cap 端口）
+
+1. **并联 = 同时可用**：多条 `cap` 边直连到 Agent / Context / Kit，或同一父节点下的多条出边，会同时暴露给模型。
+2. **串联 = 渐进解锁**：
+   - `harness.kit` / `harness.skill` 作为上游时，初始只暴露索引，模型调用 `harness.open(id)` 后才解锁下游；
+   - 普通工具节点（如 `fs.read`）执行成功后，才自动解锁其串联的下游工具（如 `fs.write` / `fs.edit`）。
+3. **Node-as-Tool 参数预填锁定**：画布节点直接在 `cap` 下游即成为 LLM 工具；已填写常量参数会被锁定并对模型隐藏，留空或写 `{{ai}}` / `{{ai:参数说明}}` 的字段才会暴露到模型的 Function Calling Schema。
+4. **子流程挂载（`control.call_flow`）**：若目标子流程入口是 `harness.kit` / `harness.skill` / `harness.mcp`，会自动展开为渐进式能力图；普通业务子链或子 Agent Flow 会封装为单个复合工具 / Sub-Agent 工具。
+5. **Skills 与 MCP**：通过 `harness.skill` / `harness.mcp` 资产卡连接到 `cap` 端口；当前未注册 MCP 工具时 `harness.mcp` 不产生工具。
+
+## 3. 顶部 hook 端口（流程钩子）
+
+把审批/验收节点直接连到 `hook` 端口即可，无需填写 Flow ID：
+
+- `manual.decide` / `manual.check` 默认在 **工具执行前（`before_tool`）** 触发人工审批，可拦截危险工具；
+- `testing.*` / `shell.exec` 默认在 **结束验收（`finish`）** 触发，可把反馈回灌给模型继续修复；
+- 需要显式指定时机时，可在节点上设置 `hook_event` 为 `before_model` / `before_tool` / `after_tool` / `finish`。
+
+## 4. 环境配置继承（API 归环境）
+
+节点高级参数中的 `provider` / `model` / `temperature` 等均为可选覆盖项，留空时从项目环境配置继承（环境编辑器的「AI 配置」分组或环境 `vars`）：
+
+- 主模型：`llm_provider`、`llm_model`、`llm_api_key`、`llm_base_url`、`llm_temperature`、`llm_max_tokens`、`llm_timeout_s`
+- 上下文：`context_system_prompt`、`context_auto_compact_tokens`、`context_keep_recent`、`context_compact_strategy`、`context_compact_provider`、`context_compact_model`、`context_max_budget_tokens`
+- 系统环境变量兜底：`WIREK_LLM_PROVIDER` / `WIREK_LLM_MODEL` / `WIREK_LLM_API_KEY` / `WIREK_LLM_BASE_URL`，以及 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY` 等。
+
+## 5. 会话、Artifact 与预算
+
+- `harness.context` 输出带 `session_id` 的 `harness.context.v2`；设置 `session_id` 后自动持久化到 `.harness/sessions/`，可用于跨次运行续聊。
+- 过长工具输出会自动转存为 Artifact，模型通过 `harness.read_artifact(artifact_id, start_line, end_line)` 分段读取。
+- Agent / Model 节点可配置 `max_turns`、`max_budget_tokens`、`auto_compact_tokens`、`output_schema`、`fallbacks`、`allowed_tools` / `blocked_tools` 与流式 SSE 进度。
+- 工作区由 `workspace.open` 声明（支持命名 `alias` 与 `git_worktree`），下游 `fs.*`、`harness.*`、`agent_control.*` 自动继承。
+- 最后：`harness.agent` / `harness.model` 拼出的任意 Flow 都可作为 `agent_control.run(harness="flow", flow_id="...")` 的后端调度。

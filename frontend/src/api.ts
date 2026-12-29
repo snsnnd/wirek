@@ -65,6 +65,7 @@ export interface StepMeta {
   description?: string;
   color?: string;
   ports?: string[];
+  top_ports?: string[];
   params_schema?: {
     type?: string;
     properties?: Record<string, any>;
@@ -72,6 +73,7 @@ export interface StepMeta {
   };
   pack_id: string;
   enabled: boolean;
+  hidden_in_palette?: boolean;
 }
 
 export interface FlowListItem {

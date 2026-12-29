@@ -5,9 +5,9 @@ import threading
 import time
 import unittest
 
-from scptest.core.engine import GenericEngine
-from scptest.core.jobs import JobManager
-from scptest.core.registry import get_default_registry
+from wirek.core.engine import GenericEngine
+from wirek.core.jobs import JobManager
+from wirek.core.registry import get_default_registry
 
 
 class ManualDecideTests(unittest.TestCase):

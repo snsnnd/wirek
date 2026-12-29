@@ -8,8 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scptest.core.engine import GenericEngine
-from scptest.core.registry import PluginRegistry, get_default_registry
+from wirek.core.engine import GenericEngine
+from wirek.core.registry import PluginRegistry, get_default_registry
 
 
 class TestDataPlugin(unittest.TestCase):

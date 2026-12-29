@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [react()],
   base: "/",
   build: {
-    outDir: path.resolve(__dirname, "../scptest/web/dist"),
+    outDir: path.resolve(__dirname, "../wirek/web/dist"),
     emptyOutDir: true,
     sourcemap: false,
   },

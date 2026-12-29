@@ -1,9 +1,9 @@
 ---
 name: run-triage
-description: Structured run failure triage, root-cause classification, and regression analysis for TestHub flows and dataset runs. Use after any run fails, returns unexpected output, or needs comparison against a previous run or baseline before retrying or editing flows.
+description: Structured run failure triage, root-cause classification, and regression analysis for wirek flows and dataset runs. Use after any run fails, returns unexpected output, or needs comparison against a previous run or baseline before retrying or editing flows.
 ---
 
-# TestHub Run Triage & Regression Analysis
+# wirek Run Triage & Regression Analysis
 
 Never blindly re-run a failing flow or rewrite a flow blindly. Follow a structured read-first triage loop to classify the root cause cleanly.
 

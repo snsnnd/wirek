@@ -269,7 +269,7 @@ export const ScriptEditorPane: React.FC<ScriptEditorPaneProps> = ({
   : '# @action {"name":"ops.demo","params":{"x":"string"}}'}
                   </pre>
                   <div className="text-[11px] text-zinc-400">
-                    运行时通过 stdin 接收 JSON（同时提供 TESTHUB_PARAMS_JSON），stdout 输出 JSON
+                    运行时通过 stdin 接收 JSON（同时提供 WIREK_PARAMS_JSON），stdout 输出 JSON
                   </div>
                 </>
               )}

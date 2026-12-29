@@ -276,7 +276,7 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
               draggable
               onDragStart={(e) => {
                 e.dataTransfer.setData(
-                  "application/x-testhub-flow",
+                  "application/x-wirek-flow",
                   JSON.stringify({ id: flow.id, name: flow.name })
                 );
                 e.dataTransfer.effectAllowed = "copy";

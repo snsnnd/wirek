@@ -11,8 +11,8 @@ import threading
 import unittest
 from pathlib import Path
 
-from scptest.core import CancelToken, RunContext, get_default_registry
-from scptest.plugins.probe import (
+from wirek.core import CancelToken, RunContext, get_default_registry
+from wirek.plugins.probe import (
     ProbeEndpointStep,
     ProbePortScanStep,
     ProbeScanExportStep,
@@ -210,7 +210,7 @@ class TestProbePlugin(unittest.TestCase):
 
     def test_update_interface_batch_and_type_inference(self) -> None:
         from unittest.mock import patch
-        from scptest.core import load_project_interface, save_project_interface
+        from wirek.core import load_project_interface, save_project_interface
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -227,7 +227,7 @@ class TestProbePlugin(unittest.TestCase):
                 },
             )
             step = ProbeUpdateInterfaceStep()
-            with patch("scptest.plugins.probe.default_root_dir", return_value=root):
+            with patch("wirek.plugins.probe.default_root_dir", return_value=root):
                 r = step.execute(self._ctx(), {
                     "project_id": "demo",
                     "interface_name": "svc_ifs",

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Eye, EyeOff, Lock, Plus, Save, Trash2 } from "lucide-react";
+import { Bot, Eye, EyeOff, Lock, Plus, Save, SlidersHorizontal, Trash2 } from "lucide-react";
 import { api, EnvDetail } from "../api";
 
 export interface EnvEditorPaneProps {
@@ -20,6 +20,32 @@ interface VarRow {
 }
 
 const SECRET_RE = /(password|passwd|secret|token|api[_-]?key|authorization|cookie|private[_-]?key)/i;
+
+const AI_CONFIG_KEYS = new Set([
+  "llm_provider",
+  "llm_model",
+  "llm_api_key",
+  "llm_base_url",
+  "llm_temperature",
+  "llm_max_tokens",
+  "llm_timeout_s",
+  "context_system_prompt",
+  "context_auto_compact_tokens",
+  "context_keep_recent",
+  "context_compact_strategy",
+  "context_compact_provider",
+  "context_compact_model",
+  "context_max_budget_tokens",
+]);
+
+const AI_NUMERIC_KEYS = new Set([
+  "llm_temperature",
+  "llm_max_tokens",
+  "llm_timeout_s",
+  "context_auto_compact_tokens",
+  "context_keep_recent",
+  "context_max_budget_tokens",
+]);
 
 function parseScalar(raw: string): any {
   const s = raw.trim();
@@ -55,6 +81,7 @@ export const EnvEditorPane: React.FC<EnvEditorPaneProps> = ({
   onDeleted,
 }) => {
   const [description, setDescription] = useState("");
+  const [aiConfig, setAiConfig] = useState<Record<string, string>>({});
   const [rows, setRows] = useState<VarRow[]>([]);
   const [resourcesText, setResourcesText] = useState("{}");
   const [resourcesErr, setResourcesErr] = useState("");
@@ -72,6 +99,11 @@ export const EnvEditorPane: React.FC<EnvEditorPaneProps> = ({
     setTimeout(() => setToast((cur) => (cur === msg ? "" : cur)), 2500);
   };
 
+  const updateAiField = (key: string, value: string) => {
+    setAiConfig((prev) => ({ ...prev, [key]: value }));
+    setDirty(true);
+  };
+
   useEffect(() => {
     let alive = true;
     setDirty(false);
@@ -82,13 +114,21 @@ export const EnvEditorPane: React.FC<EnvEditorPaneProps> = ({
         if (!alive) return;
         setDescription(d.description || "");
         const entries = Object.entries(d.vars || {});
-        setRows(
-          entries.map(([k, v], idx) => ({
-            id: `r_${idx}_${k}`,
-            key: k,
-            value: formatScalar(v),
-          }))
-        );
+        const nextAi: Record<string, string> = {};
+        const nextRows: VarRow[] = [];
+        entries.forEach(([k, v], idx) => {
+          if (AI_CONFIG_KEYS.has(k)) {
+            nextAi[k] = formatScalar(v);
+          } else {
+            nextRows.push({
+              id: `r_${idx}_${k}`,
+              key: k,
+              value: formatScalar(v),
+            });
+          }
+        });
+        setAiConfig(nextAi);
+        setRows(nextRows);
         setResourcesText(JSON.stringify(d.resources || {}, null, 2));
       })
       .catch((err) => {
@@ -115,6 +155,18 @@ export const EnvEditorPane: React.FC<EnvEditorPaneProps> = ({
     }
 
     const varsObj: Record<string, any> = {};
+    for (const key of AI_CONFIG_KEYS) {
+      const raw = aiConfig[key];
+      if (raw === undefined || raw === "") continue;
+      if (raw === "__KEEP_SECRET__") {
+        varsObj[key] = "__KEEP_SECRET__";
+      } else if (AI_NUMERIC_KEYS.has(key)) {
+        const num = Number(raw);
+        varsObj[key] = Number.isFinite(num) ? num : raw;
+      } else {
+        varsObj[key] = raw;
+      }
+    }
     for (const r of rows) {
       const k = r.key.trim();
       if (!k) continue;
@@ -176,6 +228,8 @@ export const EnvEditorPane: React.FC<EnvEditorPaneProps> = ({
     setRows((prev) => [...prev, { id: `r_${Date.now()}`, key: "", value: "" }]);
     setDirty(true);
   };
+
+  const apiKeyMasked = aiConfig.llm_api_key === "__KEEP_SECRET__";
 
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-white overflow-hidden">
@@ -253,11 +307,245 @@ export const EnvEditorPane: React.FC<EnvEditorPaneProps> = ({
             />
           </div>
 
+          {/* AI Model & Context Defaults */}
+          <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/25 overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-indigo-100 bg-indigo-50/60 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Bot className="w-4 h-4 text-indigo-600" />
+                <div>
+                  <div className="text-xs font-semibold text-indigo-950">AI 模型与上下文默认配置</div>
+                  <div className="text-[11px] text-indigo-700/80">
+                    Agent / Model / Context 节点默认继承此处配置；若在节点内显式填写参数，则节点参数优先覆盖
+                  </div>
+                </div>
+              </div>
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-white border border-indigo-200 text-indigo-700 shrink-0">
+                节点 &gt; 环境 &gt; 默认
+              </span>
+            </div>
+
+            <div className="p-4 space-y-4 bg-white/80">
+              {/* Model section */}
+              <div className="space-y-2.5">
+                <div className="text-[11px] font-semibold text-zinc-600 flex items-center gap-1.5">
+                  <SlidersHorizontal className="w-3 h-3 text-indigo-500" />
+                  默认模型 (LLM)
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-600 flex items-center justify-between">
+                      <span>模型厂商</span>
+                      <span className="text-[10px] font-mono text-zinc-400">llm_provider</span>
+                    </label>
+                    <select
+                      value={aiConfig.llm_provider ?? ""}
+                      onChange={(e) => updateAiField("llm_provider", e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    >
+                      <option value="">-- 默认 (openai) --</option>
+                      <option value="openai">openai (兼容 OpenAI 协议)</option>
+                      <option value="anthropic">anthropic</option>
+                      <option value="deepseek">deepseek</option>
+                      <option value="openrouter">openrouter</option>
+                      <option value="ollama">ollama</option>
+                      <option value="mock">mock (离线测试)</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-600 flex items-center justify-between">
+                      <span>模型名称</span>
+                      <span className="text-[10px] font-mono text-zinc-400">llm_model</span>
+                    </label>
+                    <input
+                      value={aiConfig.llm_model ?? ""}
+                      onChange={(e) => updateAiField("llm_model", e.target.value)}
+                      placeholder="例如 gpt-4o-mini / claude-3-5-sonnet-20241022"
+                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-600 flex items-center justify-between">
+                      <span className="inline-flex items-center gap-1">
+                        <Lock className="w-3 h-3 text-amber-500" />
+                        API Key
+                      </span>
+                      <span className="text-[10px] font-mono text-zinc-400">llm_api_key</span>
+                    </label>
+                    <input
+                      type={!revealSecrets ? "password" : "text"}
+                      value={apiKeyMasked ? "" : (aiConfig.llm_api_key ?? "")}
+                      placeholder={
+                        apiKeyMasked ? "••••••••（已加密保留，输入新值可覆盖）" : "sk-...（留空则读取系统环境变量）"
+                      }
+                      onChange={(e) => updateAiField("llm_api_key", e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-600 flex items-center justify-between">
+                      <span>API Base URL</span>
+                      <span className="text-[10px] font-mono text-zinc-400">llm_base_url</span>
+                    </label>
+                    <input
+                      value={aiConfig.llm_base_url ?? ""}
+                      onChange={(e) => updateAiField("llm_base_url", e.target.value)}
+                      placeholder="https://api.openai.com/v1（可选）"
+                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-600 flex items-center justify-between">
+                      <span>采样温度</span>
+                      <span className="text-[10px] font-mono text-zinc-400">llm_temperature</span>
+                    </label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={aiConfig.llm_temperature ?? ""}
+                      onChange={(e) => updateAiField("llm_temperature", e.target.value)}
+                      placeholder="0.2"
+                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-600 flex items-center justify-between">
+                      <span>单次最大输出 Token</span>
+                      <span className="text-[10px] font-mono text-zinc-400">llm_max_tokens</span>
+                    </label>
+                    <input
+                      type="number"
+                      value={aiConfig.llm_max_tokens ?? ""}
+                      onChange={(e) => updateAiField("llm_max_tokens", e.target.value)}
+                      placeholder="4096"
+                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-600 flex items-center justify-between">
+                      <span>单轮超时 (秒)</span>
+                      <span className="text-[10px] font-mono text-zinc-400">llm_timeout_s</span>
+                    </label>
+                    <input
+                      type="number"
+                      value={aiConfig.llm_timeout_s ?? ""}
+                      onChange={(e) => updateAiField("llm_timeout_s", e.target.value)}
+                      placeholder="60"
+                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Context & Compaction section */}
+              <div className="pt-3 border-t border-zinc-100 space-y-2.5">
+                <div className="text-[11px] font-semibold text-zinc-600">默认上下文与自动压缩 (Context)</div>
+                <div className="space-y-1">
+                  <label className="text-[11px] text-zinc-600 flex items-center justify-between">
+                    <span>默认系统提示词 (System Prompt)</span>
+                    <span className="text-[10px] font-mono text-zinc-400">context_system_prompt</span>
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={aiConfig.context_system_prompt ?? ""}
+                    onChange={(e) => updateAiField("context_system_prompt", e.target.value)}
+                    placeholder="所有 Agent / Model 节点默认继承的系统角色与全局约束（节点内可覆盖，且仅对当前节点生效）"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500 resize-y"
+                  />
+                </div>
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-600 flex items-center justify-between">
+                      <span>自动压缩阈值 (tokens)</span>
+                      <span className="text-[10px] font-mono text-zinc-400">auto_compact</span>
+                    </label>
+                    <input
+                      type="number"
+                      value={aiConfig.context_auto_compact_tokens ?? ""}
+                      onChange={(e) => updateAiField("context_auto_compact_tokens", e.target.value)}
+                      placeholder="24000"
+                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-600 flex items-center justify-between">
+                      <span>保留最近消息条数</span>
+                      <span className="text-[10px] font-mono text-zinc-400">keep_recent</span>
+                    </label>
+                    <input
+                      type="number"
+                      value={aiConfig.context_keep_recent ?? ""}
+                      onChange={(e) => updateAiField("context_keep_recent", e.target.value)}
+                      placeholder="8"
+                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-600 flex items-center justify-between">
+                      <span>总 Token 预算上限</span>
+                      <span className="text-[10px] font-mono text-zinc-400">max_budget</span>
+                    </label>
+                    <input
+                      type="number"
+                      value={aiConfig.context_max_budget_tokens ?? ""}
+                      onChange={(e) => updateAiField("context_max_budget_tokens", e.target.value)}
+                      placeholder="120000"
+                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-600 flex items-center justify-between">
+                      <span>默认压缩策略</span>
+                      <span className="text-[10px] font-mono text-zinc-400">compact_strategy</span>
+                    </label>
+                    <select
+                      value={aiConfig.context_compact_strategy ?? ""}
+                      onChange={(e) => updateAiField("context_compact_strategy", e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    >
+                      <option value="">-- 默认 (hybrid) --</option>
+                      <option value="hybrid">hybrid (规则+模型摘要)</option>
+                      <option value="rule">rule (纯规则零成本)</option>
+                      <option value="llm">llm (纯模型摘要)</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-600 flex items-center justify-between">
+                      <span>独立压缩厂商</span>
+                      <span className="text-[10px] font-mono text-zinc-400">compact_provider</span>
+                    </label>
+                    <input
+                      value={aiConfig.context_compact_provider ?? ""}
+                      onChange={(e) => updateAiField("context_compact_provider", e.target.value)}
+                      placeholder="留空同主模型"
+                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-600 flex items-center justify-between">
+                      <span>独立压缩模型</span>
+                      <span className="text-[10px] font-mono text-zinc-400">compact_model</span>
+                    </label>
+                    <input
+                      value={aiConfig.context_compact_model ?? ""}
+                      onChange={(e) => updateAiField("context_compact_model", e.target.value)}
+                      placeholder="例如 gpt-4o-mini（低成本）"
+                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
           {/* Variables Table */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
               <div>
-                <div className="text-xs font-semibold text-zinc-700">环境变量 (vars)</div>
+                <div className="text-xs font-semibold text-zinc-700">其他环境变量 (vars)</div>
                 <div className="text-[11px] text-zinc-400 mt-0.5">
                   流程中可通过 <code className="font-mono text-zinc-600">{"{{变量名}}"}</code> 或{" "}
                   <code className="font-mono text-zinc-600">ctx.vars</code> 读取
@@ -281,7 +569,7 @@ export const EnvEditorPane: React.FC<EnvEditorPaneProps> = ({
               </div>
               {rows.length === 0 ? (
                 <div className="px-4 py-6 text-center text-xs text-zinc-400">
-                  暂无变量，点击右上角「添加变量」开始配置
+                  暂无自定义变量，点击右上角「添加变量」开始配置
                 </div>
               ) : (
                 rows.map((row) => {
