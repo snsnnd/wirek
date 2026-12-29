@@ -18,6 +18,8 @@ import {
   useEdgesState,
   useNodesState,
   useReactFlow,
+  useStore,
+  ViewportPortal,
 } from "@xyflow/react";
 import {
   ArrowUpRight,
@@ -228,6 +230,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   onSaved,
 }) => {
   const { screenToFlowPosition, fitView } = useReactFlow();
+  const nodeLookup = useStore((s: any) => s?.nodeLookup);
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const lastMouseRef = useRef<{ clientX: number; clientY: number } | null>(null);
 
@@ -306,9 +309,8 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     }
   }, [pinStorageKey]);
 
-  // 节点下方固定实时输出弹窗（固定屏幕位置，不随画布缩放/平移移动，可拖动调整）
+  // 节点下方固定实时输出弹窗（位于画布坐标系，随节点/缩放同步变化）
   const belowPinStorageKey = `wirek_below_outputs:${projectId}:${flowId}`;
-  const belowPinPosStorageKey = `wirek_below_output_positions:${projectId}:${flowId}`;
   const [pinnedBelowNodeIds, setPinnedBelowNodeIds] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem(`wirek_below_outputs:${projectId}:${flowId}`);
@@ -318,19 +320,6 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       return [];
     }
   });
-  const [pinnedBelowPositions, setPinnedBelowPositions] = useState<
-    Record<string, { left: number; top: number }>
-  >(() => {
-    try {
-      const raw = localStorage.getItem(`wirek_below_output_positions:${projectId}:${flowId}`);
-      const parsed = raw ? JSON.parse(raw) : {};
-      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-        ? parsed
-        : {};
-    } catch {
-      return {};
-    }
-  });
 
   useEffect(() => {
     try {
@@ -338,111 +327,26 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       const parsed = raw ? JSON.parse(raw) : [];
       const ids = Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : [];
       setPinnedBelowNodeIds(ids);
-      const rawPos = localStorage.getItem(belowPinPosStorageKey);
-      const parsedPos = rawPos ? JSON.parse(rawPos) : {};
-      setPinnedBelowPositions(
-        parsedPos && typeof parsedPos === "object" && !Array.isArray(parsedPos)
-          ? parsedPos
-          : {}
-      );
     } catch {
       setPinnedBelowNodeIds([]);
-      setPinnedBelowPositions({});
     }
-  }, [belowPinStorageKey, belowPinPosStorageKey]);
-
-  useEffect(() => {
-    try {
-      if (Object.keys(pinnedBelowPositions).length === 0) {
-        localStorage.removeItem(belowPinPosStorageKey);
-      } else {
-        localStorage.setItem(belowPinPosStorageKey, JSON.stringify(pinnedBelowPositions));
-      }
-    } catch {
-      // ignore storage quota errors
-    }
-  }, [pinnedBelowPositions, belowPinPosStorageKey]);
-
-  const initialPopupPosForNode = useCallback((nid: string) => {
-    const wrap = canvasWrapRef.current;
-    const el = wrap?.querySelector(
-      `.react-flow__node[data-id="${CSS.escape(nid)}"]`
-    ) as HTMLElement | null;
-    if (!wrap || !el) return { left: 24, top: 80 };
-    const wr = wrap.getBoundingClientRect();
-    const r = el.getBoundingClientRect();
-    const popupW = 360;
-    const left = Math.min(
-      Math.max(8, r.left - wr.left + r.width / 2 - popupW / 2),
-      Math.max(8, wr.width - popupW - 8)
-    );
-    const top = Math.max(8, Math.min(r.bottom - wr.top + 10, wr.height - 160));
-    return { left: Math.round(left), top: Math.round(top) };
-  }, []);
+  }, [belowPinStorageKey]);
 
   const toggleBelowPin = useCallback(
     (nid: string) => {
-      const exists = pinnedBelowNodeIds.includes(nid);
-      const next = exists
-        ? pinnedBelowNodeIds.filter((id) => id !== nid)
-        : [...pinnedBelowNodeIds, nid];
-      setPinnedBelowNodeIds(next);
-      try {
-        if (next.length === 0) localStorage.removeItem(belowPinStorageKey);
-        else localStorage.setItem(belowPinStorageKey, JSON.stringify(next));
-      } catch {
-        // ignore storage quota errors
-      }
-      if (!exists) {
-        const pos = initialPopupPosForNode(nid);
-        setPinnedBelowPositions((p) => (p[nid] ? p : { ...p, [nid]: pos }));
-      } else {
-        setPinnedBelowPositions((p) => {
-          if (!(nid in p)) return p;
-          const nextP = { ...p };
-          delete nextP[nid];
-          return nextP;
-        });
-      }
-    },
-    [belowPinStorageKey, initialPopupPosForNode, pinnedBelowNodeIds]
-  );
-
-  const startPinnedPopupDrag = useCallback(
-    (e: React.MouseEvent, nid: string) => {
-      if ((e.target as HTMLElement).closest("button")) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const pos = pinnedBelowPositions[nid];
-      if (!pos) return;
-      const startX = e.clientX;
-      const startY = e.clientY;
-      const wrap = canvasWrapRef.current;
-      const popEl = wrap?.querySelector(
-        `[data-below-output="${CSS.escape(nid)}"]`
-      ) as HTMLElement | null;
-      const popH = popEl?.getBoundingClientRect().height || 220;
-      const onMove = (ev: MouseEvent) => {
-        const wr = wrap?.getBoundingClientRect();
-        let left = pos.left + (ev.clientX - startX);
-        let top = pos.top + (ev.clientY - startY);
-        if (wr) {
-          left = Math.max(8, Math.min(wr.width - 360 - 8, left));
-          top = Math.max(8, Math.min(wr.height - popH - 8, top));
+      setPinnedBelowNodeIds((prev) => {
+        const exists = prev.includes(nid);
+        const next = exists ? prev.filter((id) => id !== nid) : [...prev, nid];
+        try {
+          if (next.length === 0) localStorage.removeItem(belowPinStorageKey);
+          else localStorage.setItem(belowPinStorageKey, JSON.stringify(next));
+        } catch {
+          // ignore storage quota errors
         }
-        setPinnedBelowPositions((prev) => ({
-          ...prev,
-          [nid]: { left: Math.round(left), top: Math.round(top) },
-        }));
-      };
-      const onUp = () => {
-        window.removeEventListener("mousemove", onMove);
-        window.removeEventListener("mouseup", onUp);
-      };
-      window.addEventListener("mousemove", onMove);
-      window.addEventListener("mouseup", onUp);
+        return next;
+      });
     },
-    [pinnedBelowPositions]
+    [belowPinStorageKey]
   );
 
   // Node right-click context menu
@@ -709,26 +613,6 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
   };
-
-  // Only initialize missing popup positions once (fixed screen coordinates afterwards)
-  useEffect(() => {
-    const missing = pinnedBelowNodeIds.filter((nid) => !pinnedBelowPositions[nid]);
-    if (missing.length === 0) return;
-    const raf = window.requestAnimationFrame(() => {
-      setPinnedBelowPositions((prev) => {
-        let changed = false;
-        const next = { ...prev };
-        for (const nid of missing) {
-          if (!next[nid]) {
-            next[nid] = initialPopupPosForNode(nid);
-            changed = true;
-          }
-        }
-        return changed ? next : prev;
-      });
-    });
-    return () => window.cancelAnimationFrame(raf);
-  }, [pinnedBelowNodeIds, pinnedBelowPositions, nodes, initialPopupPosForNode]);
 
   const pushHistory = useCallback(() => {
     setPast((p) => [
@@ -1345,12 +1229,6 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         } catch {
           // ignore
         }
-        return next;
-      });
-      setPinnedBelowPositions((prev) => {
-        if (!(targetId in prev)) return prev;
-        const next = { ...prev };
-        delete next[targetId];
         return next;
       });
       setNodeCtxMenu(null);
@@ -3867,100 +3745,106 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
           </div>
         )}
 
-        {/* Pinned live output popups anchored below nodes */}
-        {pinnedBelowNodeIds.map((nid) => {
-          const outNode = nodes.find((n) => n.id === nid);
-          const pos = pinnedBelowPositions[nid];
-          if (!outNode || !pos) return null;
-          const outStep = nodeOutputs[nid];
-          return (
-            <div
-              key={`below_output_${nid}`}
-              data-below-output={nid}
-              onClick={(e) => e.stopPropagation()}
-              style={{ left: `${pos.left}px`, top: `${pos.top}px`, width: "360px", maxHeight: "280px" }}
-              className="absolute z-20 bg-white/98 backdrop-blur-md border border-emerald-200/90 rounded-xl shadow-xl shadow-zinc-900/10 flex flex-col overflow-hidden"
-            >
+        {/* Pinned live output popups in canvas coordinates (scale with node/canvas) */}
+        <ViewportPortal>
+          {pinnedBelowNodeIds.map((nid) => {
+            const outNode = nodes.find((n) => n.id === nid);
+            if (!outNode) return null;
+            const internal = nodeLookup?.get?.(nid) as any;
+            const pos =
+              internal?.internals?.positionAbsolute ||
+              internal?.position ||
+              outNode.position;
+            const nodeW = Math.max(
+              220,
+              internal?.measured?.width || outNode.measured?.width || 240
+            );
+            const nodeH = Math.max(
+              52,
+              internal?.measured?.height || outNode.measured?.height || 72
+            );
+            const outStep = nodeOutputs[nid];
+            return (
               <div
-                onMouseDown={(e) => startPinnedPopupDrag(e, nid)}
-                title="固定输出窗（不随画布缩放移动，可按住拖动位置）"
-                className="px-3 py-2 bg-emerald-50/70 border-b border-emerald-100 flex items-center justify-between gap-2 shrink-0 cursor-move select-none"
+                key={`below_output_${nid}`}
+                data-below-output={nid}
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  position: "absolute",
+                  transform: `translate(${pos.x}px, ${pos.y + nodeH + 8}px)`,
+                  width: `${nodeW}px`,
+                  maxHeight: 240,
+                  pointerEvents: "all",
+                }}
+                className="nodrag nopan nowheel z-10 bg-white/98 border border-emerald-200/90 rounded-xl shadow-xl shadow-zinc-900/10 flex flex-col overflow-hidden"
               >
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <Terminal className="w-3 h-3 text-emerald-600 shrink-0" />
-                  <div className="min-w-0">
-                    <div className="text-[11px] font-semibold text-zinc-900 truncate">
-                      {outNode.data.label || outNode.data.action}
-                    </div>
-                    <div className="text-[9.5px] font-mono text-zinc-400 truncate">
-                      {outNode.data.action} · #{outNode.id}
+                <div className="px-2.5 py-1.5 bg-emerald-50/70 border-b border-emerald-100 flex items-center justify-between gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1 min-w-0">
+                    <Terminal className="w-3 h-3 text-emerald-600 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-semibold text-zinc-900 truncate">
+                        {outNode.data.label || outNode.data.action}
+                      </div>
+                      <div className="text-[9px] font-mono text-zinc-400 truncate">
+                        {outNode.data.action} · #{outNode.id}
+                      </div>
                     </div>
                   </div>
-                </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  {outStep && (
-                    <span
-                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                        (outStep.ok ?? true) ? "bg-emerald-100 text-emerald-700" : "bg-rose-100 text-rose-700"
-                      }`}
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      title="打开该节点属性栏"
+                      onClick={() => {
+                        setSelectedNodeId(outNode.id);
+                        setInspectedNodeId(outNode.id);
+                      }}
+                      className="px-1 py-0.5 rounded-md text-[10px] text-zinc-500 hover:text-zinc-900 hover:bg-white/80"
                     >
-                      {(outStep.ok ?? true) ? "完成" : "失败"}
-                      {typeof outStep.duration_ms === "number" ? ` · ${outStep.duration_ms.toFixed(1)}ms` : ""}
-                    </span>
+                      属性
+                    </button>
+                    <button
+                      type="button"
+                      title="取消节点下方固定"
+                      onClick={() => toggleBelowPin(nid)}
+                      className="p-1 rounded-md text-zinc-400 hover:text-zinc-700 hover:bg-white/80"
+                    >
+                      <PinOff className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+                <div className="flex-1 overflow-auto p-2 bg-zinc-50/50">
+                  {!outStep && outNode.data.status === "running" ? (
+                    <div className="py-2">
+                      <LiveWorkingBanner label="正在执行当前节点，结果将实时更新..." />
+                    </div>
+                  ) : !outStep ? (
+                    <div className="h-16 flex flex-col items-center justify-center text-center text-[10px] text-zinc-400 gap-1">
+                      <Terminal className="w-3.5 h-3.5 text-zinc-300" />
+                      <div>尚未运行此节点</div>
+                    </div>
+                  ) : (
+                    <StructuredOutputView
+                      value={outStep.meta?.body_json ?? outStep.actual ?? outStep.output ?? {}}
+                      saveAs={outNode.data.save_as}
+                      metrics={outStep.metrics}
+                      charts={outStep.meta?.charts}
+                      attachments={outStep.attachments}
+                      meta={outStep.meta}
+                      savedFileUrls={outStep.saved_file_urls}
+                      error={outStep.error}
+                      branch={outStep.branch}
+                      tokenPinned={pinnedTokenNodeIds.includes(outNode.id)}
+                      onTogglePinToken={() => togglePinTokenNode(outNode.id)}
+                      isRunning={outNode.data.status === "running"}
+                      nodeLabel={outNode.data.label || outNode.data.action}
+                      onCopied={(txt) => showToast(`已复制 ${txt.slice(0, 32)}`)}
+                    />
                   )}
-                  <button
-                    type="button"
-                    title="打开该节点属性栏"
-                    onClick={() => {
-                      setSelectedNodeId(outNode.id);
-                      setInspectedNodeId(outNode.id);
-                    }}
-                    className="px-1.5 py-0.5 rounded-md text-[10px] text-zinc-500 hover:text-zinc-900 hover:bg-white/80 whitespace-nowrap"
-                  >
-                    属性
-                  </button>
-                  <button
-                    type="button"
-                    title="取消节点下方固定"
-                    onClick={() => toggleBelowPin(nid)}
-                    className="p-1 rounded-md text-zinc-400 hover:text-zinc-700 hover:bg-white/80"
-                  >
-                    <PinOff className="w-3 h-3" />
-                  </button>
                 </div>
               </div>
-              <div className="flex-1 overflow-auto p-2.5 bg-zinc-50/50">
-                {!outStep && outNode.data.status === "running" ? (
-                  <div className="py-3">
-                    <LiveWorkingBanner label="正在执行当前节点，结果将实时更新..." />
-                  </div>
-                ) : !outStep ? (
-                  <div className="h-20 flex flex-col items-center justify-center text-center text-[10.5px] text-zinc-400 gap-1">
-                    <Terminal className="w-4 h-4 text-zinc-300" />
-                    <div>尚未运行此节点</div>
-                  </div>
-                ) : (
-                  <StructuredOutputView
-                    value={outStep.meta?.body_json ?? outStep.actual ?? outStep.output ?? {}}
-                    saveAs={outNode.data.save_as}
-                    metrics={outStep.metrics}
-                    charts={outStep.meta?.charts}
-                    attachments={outStep.attachments}
-                    meta={outStep.meta}
-                    savedFileUrls={outStep.saved_file_urls}
-                    error={outStep.error}
-                    branch={outStep.branch}
-                    tokenPinned={pinnedTokenNodeIds.includes(outNode.id)}
-                    onTogglePinToken={() => togglePinTokenNode(outNode.id)}
-                    isRunning={outNode.data.status === "running"}
-                    nodeLabel={outNode.data.label || outNode.data.action}
-                    onCopied={(txt) => showToast(`已复制 ${txt.slice(0, 32)}`)}
-                  />
-                )}
-              </div>
-            </div>
-          );
-        })}
+            );
+          })}
+        </ViewportPortal>
 
         {/* Independent Detached Node Output Window (split from Properties) */}
         {detachedOutputNodeId && (() => {

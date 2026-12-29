@@ -135,6 +135,6 @@ When a flow mutates real hardware, device parameters, or shared state:
 
 ### Live Pinned Output Below Node
 - Detached node output window supports free X/Y drag from its title bar and a「固定节点」button that pins live output as a popup initially placed directly below the node.
-- Pinned below-node output popups use fixed screen positions (do not move or scale with node dragging/canvas pan/zoom to avoid occlusion); their own title bar can be dragged to reposition, and positions persist per flow in localStorage.
+- Pinned below-node output popups render inside the React Flow viewport portal in canvas coordinates: width equals the node width, anchored directly below the node, follows node drag, and scales/translates together with canvas pan/zoom (not fixed to screen pixels).
 - Node right-click also offers「固定实时输出到节点下方 / 取消节点下方固定输出」.
 
