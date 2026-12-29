@@ -1251,6 +1251,37 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
 
   const onConnect = useCallback(
     (conn: Connection) => {
+      if (conn.source && conn.target) {
+        if (conn.source === conn.target) {
+          showToast("不能将节点连接到自身");
+          return;
+        }
+        // 流程/能力图必须是有向无环图（环路会导致运行预检失败）
+        const adj = new Map<string, string[]>();
+        for (const e of edges) {
+          if (!e.source || !e.target) continue;
+          const arr = adj.get(e.source) || [];
+          arr.push(e.target);
+          adj.set(e.source, arr);
+        }
+        const stack = [conn.target];
+        const seen = new Set<string>();
+        let wouldCycle = false;
+        while (stack.length > 0) {
+          const cur = stack.pop()!;
+          if (cur === conn.source) {
+            wouldCycle = true;
+            break;
+          }
+          if (seen.has(cur)) continue;
+          seen.add(cur);
+          for (const nxt of adj.get(cur) || []) stack.push(nxt);
+        }
+        if (wouldCycle) {
+          showToast("检测到环路：流程/能力图不能有向成环，循环请改用 control.loop / control.while");
+          return;
+        }
+      }
       pushHistory();
       const port = conn.sourceHandle || "out";
       const curPortLabels = portLabelsRef.current;
@@ -1275,7 +1306,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         )
       );
     },
-    [pushHistory, setEdges]
+    [edges, pushHistory, setEdges]
   );
 
   const onDragOver = useCallback((e: React.DragEvent) => {

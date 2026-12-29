@@ -123,4 +123,5 @@ When a flow mutates real hardware, device parameters, or shared state:
 - Switching away from a dirty flow tab now prompts before discarding unsaved changes (FlowCanvasPane reloads from disk when remounted).
 - Session history Flow group rows support right-click: open flow, new session, copy flow ID.
 - Tool-to-tool `out` connection inside a capability subtree means progressive unlock: downstream tool becomes callable only after upstream succeeds; parallel tools attached directly to Agent `cap`/same portal are available together.
+- Capability/flow graphs must stay acyclic (DAG). A cycle among tool nodes (e.g. A -> B -> A) is rejected by engine preflight and by canvas connection validation; use `control.loop` / `control.while` for loops.
 
