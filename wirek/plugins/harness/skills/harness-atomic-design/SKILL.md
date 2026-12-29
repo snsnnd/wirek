@@ -17,7 +17,7 @@ description: 使用 Agent Harness v2（图原生能力绑定：顶部 cap/hook �
 
 1. **并联 = 同时可用**：多条 `cap` 边直连到 Agent / Context / Kit，或同一父节点下的多条出边，会同时暴露给模型。
 2. **串联 = 渐进解锁**：
-   - `harness.kit` / `harness.skill` 作为上游时，初始只暴露索引，模型调用 `harness.open(id)` 后才解锁下游；
+   - `harness.kit` / `harness.skill` 作为上游时，初始只暴露索引，模型调用 `harness_open(id)` 后才解锁下游；
    - 普通工具节点（如 `fs.read`）执行成功后，才自动解锁其串联的下游工具（如 `fs.write` / `fs.edit`）。
 3. **Node-as-Tool 参数预填锁定**：画布节点直接在 `cap` 下游即成为 LLM 工具；已填写常量参数会被锁定并对模型隐藏，留空或写 `{{ai}}` / `{{ai:参数说明}}` 的字段才会暴露到模型的 Function Calling Schema。
 4. **子流程挂载（`control.call_flow`）**：若目标子流程入口是 `harness.kit` / `harness.skill` / `harness.mcp`，会自动展开为渐进式能力图；普通业务子链或子 Agent Flow 会封装为单个复合工具 / Sub-Agent 工具。
@@ -43,9 +43,42 @@ description: 使用 Agent Harness v2（图原生能力绑定：顶部 cap/hook �
 
 - `harness.context` 输出带 `session_id` 的 `harness.context.v2`；设置 `session_id` 后自动持久化到项目 `.harness/sessions/<session_id>.json`，可用于跨次运行续聊。
 - 启用 `harness` 插件后，Web 工作台左侧资源管理器会自动显示「会话记录」分区，并按关联 Flow 分组；打开 Flow 默认作为新会话（不会自动加载历史），每次运行会在项目 `.harness/sessions/` 创建并加载一个新的会话记录；点击具体会话会直接打开对应 Flow，并将该会话历史加载到 Agent/Model 节点输出；右键 Flow 选择「新开会话」可随时清空当前 Agent 对话输出、开启新会话。
-- 过长工具输出会自动转存为 Artifact，模型通过 `harness.read_artifact(artifact_id, start_line, end_line)` 分段读取。
+- 过长工具输出会自动转存为 Artifact，模型通过 `harness_read_artifact(artifact_id, start_line, end_line)` 分段读取。
 - Agent / Model 节点可配置 `max_turns`、`max_budget_tokens`、`auto_compact_tokens`、`output_schema`、`fallbacks`、`allowed_tools` / `blocked_tools` 与流式 SSE 进度。
 - 工作区由 `workspace.open` 声明（支持命名 `alias` 与 `git_worktree`），下游 `fs.*`、`harness.*`、`agent_control.*` 自动继承。
 - 最后：`harness.agent` / `harness.model` 拼出的任意 Flow 都可作为 `agent_control.run(harness="flow", flow_id="...")` 的后端调度。
 - 节点工具暴露给模型时会自动把 action 中的点号等字符替换为下划线（如 `fs.read` → `fs_read`），以满足 DeepSeek/OpenAI/Anthropic 的函数名规范；节点执行时仍使用原始 action。
 - 多 Flow 协作时，子流程内 `harness.context(persist: true)` 会为各自 Agent 创建独立会话，并将会话 `flow_id` 记录为当前子流程 ID（如 `multi/analyze_agent`），便于在左侧按 Flow 分类查看。
+## 6. 渐进式能力示例（kit + 串联解锁）
+
+```yaml
+nodes:
+  - id: ctx
+    action: harness.context
+    params: { persist: true }
+  - id: agent
+    action: harness.agent
+    params:
+      prompt: "先调用 harness_open(id='file_kit') 展开能力包，再用 fs_read 读取 draft.txt，然后调用解锁后的 fs_write 写入 uppercase.txt"
+  - id: kit
+    action: harness.kit
+    params: { name: file_kit, description: "文件读写工具包" }
+  - id: tool_read
+    action: fs.read
+    params: { path: "{{ai:要读取的文件路径}}" }
+  - id: tool_write
+    action: fs.write
+    params: { path: "{{ai:写入路径}}", content: "{{ai:写入内容}}" }
+edges:
+  - { from: ctx, to: agent, port: out }
+  - { from: agent, to: kit, port: cap }
+  - { from: kit, to: tool_read, port: cap }
+  - { from: tool_read, to: tool_write, port: out }
+```
+
+初始仅暴露能力包索引 `file_kit`；模型调用 `harness_open(id="file_kit")` 后才解锁 `fs_read`，`fs_read` 执行成功后再自动解锁串联的 `fs_write`。
+
+## 7. 节点 save_as 变量的用途
+
+`harness.agent` / `harness.model` 设置 `save_as: agent_out` 后，下游节点可通过 `{{agent_out.text}}`（最终回复）、`{{agent_out.data}}`（结构化输出）、`{{agent_out.session_id}}`、`{{agent_out.usage}}` 等引用结果，常用于 `control.branch`、`testing.assert`、`manual.decide` 或传递给下一个 Agent；没有下游引用时可留空，不影响运行。
+

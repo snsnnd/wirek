@@ -257,7 +257,7 @@ class HarnessV2PluginTests(unittest.TestCase):
         """测试：
         1. 顶部 cap 挂 control.call_flow 指向能力子流程（根为 harness.kit）-> 自动展开为渐进式能力图
         2. 顶部 cap 挂 control.call_flow 指向普通业务子流程 -> 自动封装为单个复合工具
-        3. 模型调用 harness.open("ops_kit") 后才解锁 kit 下游工具
+        3. 模型调用 harness_open("ops_kit") 后才解锁 kit 下游工具
         """
         reg = self._build_registry()
         cap_subflow = {
@@ -304,7 +304,7 @@ class HarnessV2PluginTests(unittest.TestCase):
                         "mock_script": [
                             {
                                 "tool_calls": [
-                                    {"id": "t1", "name": "harness.open", "arguments": {"id": "ops_kit"}},
+                                    {"id": "t1", "name": "harness_open", "arguments": {"id": "ops_kit"}},
                                     {"id": "t2", "name": "biz_tool", "arguments": {"prompt": "from-parent"}},
                                 ]
                             },
@@ -499,7 +499,7 @@ class HarnessV2PluginTests(unittest.TestCase):
             self.assertEqual(detail["session_id"], "sess_demo")
 
     def test_artifact_spilling_and_read_artifact(self) -> None:
-        """测试：超长工具输出自动转存 Artifact，模型可通过 harness.read_artifact 按行读取。"""
+        """测试：超长工具输出自动转存 Artifact，模型可通过 harness_read_artifact 按行读取。"""
         reg = self._build_registry()
         with tempfile.TemporaryDirectory() as td:
             plan = {
@@ -532,7 +532,7 @@ class HarnessV2PluginTests(unittest.TestCase):
             art_id = next(iter(arts.keys()))
             self.assertTrue(Path(arts[art_id]["path"]).is_file())
             tool_msg = next(m for m in hctx["messages"] if m.get("role") == "tool")
-            self.assertIn("harness.read_artifact", tool_msg["content"])
+            self.assertIn("harness_read_artifact", tool_msg["content"])
 
     def test_output_schema_repair_stuck_loop_and_cancel(self) -> None:
         """测试：output_schema 自动修复、连续失败死循环检测、CancelToken 取消。"""

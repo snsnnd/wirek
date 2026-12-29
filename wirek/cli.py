@@ -38,6 +38,10 @@ def _emit(payload: dict[str, Any], as_json: bool) -> None:
             print(f"  report_html: {payload['report_html']}")
         if payload.get("error"):
             print(f"  error:       {payload['error']}")
+        for item in payload.get("naming_guidelines") or []:
+            print(f"  guideline:   {item}")
+        for item in payload.get("warnings") or []:
+            print(f"  warning:     {item}")
 
 
 def _cmdline() -> str:
@@ -140,10 +144,19 @@ def main() -> None:
                 _emit({"command_name": "plugin packs", "exit_code": 0, "packs": reg.list_packs()}, as_json)
                 sys.exit(0)
             if args.plg_action == "new":
-                from .sdk.scaffold import create_plugin_scaffold
+                from .sdk.scaffold import PLUGIN_NAMING_GUIDELINES, create_plugin_scaffold
                 target_parent = Path(args.dir) if args.dir else (Path(__file__).resolve().parent / "plugins")
                 created = create_plugin_scaffold(args.pack_id, target_parent, title=args.title, lang=args.lang)
-                _emit({"command_name": "plugin new", "exit_code": 0, "pack_dir": str(created), "lang": args.lang}, as_json)
+                _emit(
+                    {
+                        "command_name": "plugin new",
+                        "exit_code": 0,
+                        "pack_dir": str(created),
+                        "lang": args.lang,
+                        "naming_guidelines": PLUGIN_NAMING_GUIDELINES,
+                    },
+                    as_json,
+                )
                 sys.exit(0)
             if args.plg_action == "check":
                 from .sdk.scaffold import check_plugin_pack

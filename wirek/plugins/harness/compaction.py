@@ -41,7 +41,7 @@ def spill_tool_output_if_needed(
     }
     return (
         f"[输出过长已自动转存 Artifact: `{art_id}`，共 {len(raw_output)} 字符 / {total_lines} 行。"
-        f"如需查看细节，请调用 `harness.read_artifact(artifact_id='{art_id}', start_line=1, end_line=120)`]\n"
+        f"如需查看细节，请调用 `harness_read_artifact(artifact_id='{art_id}', start_line=1, end_line=120)`]\n"
         f"--- 开头预览 ---\n{head}\n"
         f"--- 结尾预览 ---\n{tail}"
     )

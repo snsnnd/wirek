@@ -534,7 +534,7 @@ class HarnessKitStep(StepPlugin):
     top_ports = ["cap"]
     description = (
         "渐进式能力包入口卡：放在独立子 Flow 或直接挂在 Agent 顶部，用并联/串联组织大量工具、Skills 与 MCP；"
-        "启动时仅暴露一句话目录，模型调用 harness.open(id) 后动态解锁下游"
+        "启动时仅暴露一句话目录，模型调用 harness_open(id) 后动态解锁下游"
     )
 
     params_schema = {

@@ -4,7 +4,7 @@
 核心拓扑语义：
 1. 并联（同级直连顶部 `cap` 口或同一父节点的多条出边）= 同时暴露给模型；
 2. 串联（A -> B）= 渐进式披露 / 阶段解锁：
-   - A 是 `harness.kit` 或 `harness.skill`：初始只暴露索引，模型调用 `harness.open(id)` 后才解锁下游并联层；
+   - A 是 `harness.kit` 或 `harness.skill`：初始只暴露索引，模型调用 `harness_open(id)` 后才解锁下游并联层；
    - A 是普通工具节点（如 `fs.read`）：执行成功后自动解锁下游串联的工具节点（如 `fs.edit`）；
 3. 参数预填锁定（Partial Binding）：
    - 节点面板里已填的常量参数对 LLM 隐藏且锁定；
@@ -35,7 +35,7 @@ _AI_SLOT_RE = re.compile(r"^\{\{\s*ai(?:\s*:\s*(.*?))?\s*\}\}$", re.DOTALL)
 _CAP_ACTIONS = frozenset({"harness.kit", "harness.skill", "harness.mcp"})
 
 OPEN_TOOL_DEF: dict[str, Any] = {
-    "name": "harness.open",
+    "name": "harness_open",
     "description": "按 id 渐进式展开指定能力包（kit）或 Skill 规范文档，并解锁其下游关联的工具与子能力包。",
     "parameters": {
         "type": "object",
@@ -48,7 +48,7 @@ OPEN_TOOL_DEF: dict[str, Any] = {
 }
 
 READ_ARTIFACT_TOOL_DEF: dict[str, Any] = {
-    "name": "harness.read_artifact",
+    "name": "harness_read_artifact",
     "description": "按行号范围分段读取因输出过长而自动转存的 Artifact 文件内容。",
     "parameters": {
         "type": "object",
@@ -484,7 +484,7 @@ class CapabilityGraphRuntime:
         self.active_tool_defs.append(tdef)
 
     def open_progressive(self, open_id: str) -> tuple[bool, dict[str, Any]]:
-        """模型调用 `harness.open(id)`：展开 kit 或 skill 并解锁其串联下游层。"""
+        """模型调用 `harness_open(id)`：展开 kit 或 skill 并解锁其串联下游层。"""
         oid = str(open_id or "").strip()
         key = self.openable_map.get(oid)
         if not key:
@@ -549,7 +549,7 @@ class CapabilityGraphRuntime:
         """构建当前可渐进展开的精简索引目录（只占极少 Token）。"""
         if not self.openable_map:
             return ""
-        lines = ["## 可按需展开的能力包与 Skills（调用 `harness.open(id=...)` 展开）"]
+        lines = ["## 可按需展开的能力包与 Skills（调用 `harness_open(id=...)` 展开）"]
         for oid, key in self.openable_map.items():
             entry = self.entries[key]
             if entry["kind"] == "kit":
@@ -577,11 +577,11 @@ class CapabilityGraphRuntime:
         if (blocked and tname in blocked) or (allowed and tname not in allowed):
             return False, {"ok": False, "error": f"工具 `{tname}` 被安全策略拒绝执行"}, []
 
-        if tname == "harness.open":
+        if tname == "harness_open":
             ok, obj = self.open_progressive(str(targs.get("id") or targs.get("name") or ""))
             return ok, obj, obj.get("unlocked", []) if isinstance(obj, dict) else []
 
-        if tname == "harness.read_artifact":
+        if tname == "harness_read_artifact":
             return self._exec_read_artifact(targs)
 
         entry_key = self.active_tool_map.get(tname)

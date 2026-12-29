@@ -1,5 +1,5 @@
 ---
-name: wirek-plugin-authoring
+name: plugin-authoring
 description: >-
   Authoring standard for wirek built-in and standalone external plugins.
   Use whenever creating, refactoring, splitting, or reviewing StepPlugin, ResourcePlugin,
@@ -168,3 +168,25 @@ example = "wirek_plugin_example:register"
    )
    ```
    `WirekMCPServer` 的 `tools/list` 会自动合并基础工具与插件工具，并在 `tools/call` 时分发到 `handler(args, mcp_ctx)`。
+---
+
+## 7. LLM 暴露命名规范（MCP / Skills / Tools）
+
+编写供 Agent 使用的插件能力时，必须遵循以下命名约束，避免模型 Provider 拒绝调用：
+
+1. **MCP 工具名（`register_mcp_tool` 的 `name`）**
+   - 必须匹配 `^[A-Za-z0-9_-]{1,64}$`，只允许字母、数字、下划线、连字符
+   - 推荐 `<pack>_<verb>`，如 `fake_hw_ping`、`scope_read_params`
+   - 禁止点号、空格、中文（DeepSeek / OpenAI 等 Function Calling 会报错）
+2. **节点 action 名**
+   - 统一使用小写 `<pack>.<verb>` 形式，如 `my_pack.read_file`
+   - Node-as-Tool 暴露给模型时会自动规范化为下划线形式：`my_pack_read_file`
+   - 不要出现两个 action 规范化后重名（如 `a.b_c` 与 `a_b.c`）
+3. **Skills**
+   - 放在 `skills/<skill-name>/SKILL.md`
+   - frontmatter 必须包含 `name` 与 `description`
+   - `name` 建议小写字母/数字/连字符（如 `my-pack-usage`），并与目录名保持一致
+   - 插件 Skill 会随插件启用/卸载动态注册，可在画布「MCP / Skills」菜单中按插件分组选择
+4. **自检**
+   - 运行 `uv run wirek plugin check <pack_dir> --json`，检查 `warnings` 中是否有命名规范提醒
+   - 运行 `uv run wirek plugin new <pack_id> --json` 生成的模板 README 也会附带命名规范清单
