@@ -369,6 +369,12 @@ class HarnessContextStep(StepPlugin):
                 "title": "会话 ID (可选，填写后自动读写 .harness/sessions/ 独立 JSON)",
                 "default": "",
             },
+            "persist": {
+                "type": "boolean",
+                "title": "自动保存为会话记录（未填写 session_id 时每次运行创建新会话）",
+                "default": False,
+                "x_advanced": True,
+            },
             "compact": {
                 "type": "boolean",
                 "title": "立即执行安全压缩 (Turn 边界对齐)",

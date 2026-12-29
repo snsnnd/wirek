@@ -639,7 +639,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     } catch {
       restoredOutputs = {};
     }
-    setNodeOutputs(restoredOutputs);
+    setNodeOutputs({});
     api
       .getFlow(projectId, flowId)
       .then((doc) => {
@@ -650,6 +650,16 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         const curAtoms = atomMapRef.current;
         const curPortLabels = portLabelsRef.current;
         const curScriptMap = scriptActionMapRef.current;
+        const actionByNodeId = new Map<string, string>(
+          (doc.nodes || []).map((n: any) => [String(n.id), String(n.action || "")])
+        );
+        const filteredRestored: Record<string, any> = {};
+        for (const [nid, val] of Object.entries(restoredOutputs)) {
+          const act = actionByNodeId.get(nid) || "";
+          if (act === "harness.agent" || act === "harness.model") continue;
+          filteredRestored[nid] = val;
+        }
+        setNodeOutputs(filteredRestored);
         const rfNodes: Node<FlowNodeData>[] = (doc.nodes || []).map((n, idx) => {
           const meta = curAtoms.get(n.action);
           return {
@@ -668,8 +678,8 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               ports: meta?.ports || ["out"],
               top_ports: meta?.top_ports || [],
               portLabels: curPortLabels,
-              status: restoredOutputs[n.id]
-                ? (restoredOutputs[n.id]?.ok ?? true)
+              status: filteredRestored[n.id]
+                ? (filteredRestored[n.id]?.ok ?? true)
                   ? "ok"
                   : "error"
                 : "idle",
@@ -715,23 +725,12 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     };
   }, [projectId, flowId, reloadNonce]);
 
-  // 打开 Flow 或点击会话记录时：自动加载该 Flow 最新 / 指定 Harness 会话到 Agent/Model 节点输出
+  // 仅在点击会话记录时加载指定 Harness 会话；打开 Flow 默认作为新会话（不自动加载历史）
   useEffect(() => {
     if (!flowId || nodes.length === 0) return;
-    const explicit =
-      harnessLoadRequest && harnessLoadRequest.flowId === flowId ? harnessLoadRequest : null;
-    let sid = "";
-    let loadKey = "";
-    if (explicit) {
-      sid = explicit.sessionId;
-      loadKey = `${flowId}:${sid}:explicit:${explicit.seq}`;
-    } else {
-      const latest = (harnessSessions || []).find((s) => String(s.flow_id || "") === flowId);
-      if (latest) {
-        sid = latest.session_id || latest.id;
-        loadKey = `${flowId}:${sid}:auto:${latest.updated_at || latest.mtime || ""}`;
-      }
-    }
+    if (!harnessLoadRequest || harnessLoadRequest.flowId !== flowId) return;
+    const sid = harnessLoadRequest.sessionId;
+    const loadKey = `${flowId}:${sid}:explicit:${harnessLoadRequest.seq}`;
     if (!sid) return;
     if (lastLoadedHarnessSessionRef.current === loadKey) return;
     const targetNodes = nodes.filter(
@@ -808,7 +807,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       .catch(() => {
         lastLoadedHarnessSessionRef.current = "";
       });
-  }, [flowId, projectId, nodes, edges, harnessSessions, harnessLoadRequest]);
+  }, [flowId, projectId, nodes, edges, harnessLoadRequest]);
 
   // Live reload when external Agent/CLI/MCP edits this flow on disk
   useEffect(() => {
@@ -1347,18 +1346,33 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
           },
           nodes: (payload.nodes || [])
             .filter((n: any) => subIds.has(n.id))
-            .map((n: any) =>
-              n.id === targetId
-                ? {
-                    ...n,
-                    params: {
-                      ...(n.params || {}),
-                      prompt: overrideOpts.prompt,
-                      context: resumeContextVar,
-                    },
-                  }
-                : n
-            ),
+            .map((n: any) => {
+              if (n.id === targetId) {
+                return {
+                  ...n,
+                  params: {
+                    ...(n.params || {}),
+                    prompt: overrideOpts.prompt,
+                    context: resumeContextVar,
+                  },
+                };
+              }
+              if (contextParentIds.has(n.id)) {
+                const resumedSid =
+                  prevCtx && typeof prevCtx === "object"
+                    ? String((prevCtx as any).session_id || "")
+                    : "";
+                return {
+                  ...n,
+                  params: {
+                    ...(n.params || {}),
+                    ...(resumedSid ? { session_id: resumedSid } : {}),
+                    persist: true,
+                  },
+                };
+              }
+              return n;
+            }),
           edges: (payload.edges || []).filter(
             (ed: any) =>
               subIds.has(ed.from) &&
