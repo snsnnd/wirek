@@ -110,6 +110,8 @@ export interface FlowDoc {
     on_error?: string;
     x?: number;
     y?: number;
+    flip_x?: boolean;
+    flip_y?: boolean;
   }>;
   edges: Array<{
     from: string;

@@ -66,13 +66,13 @@ export const SHORTCUT_ITEMS: ShortcutMeta[] = [
   },
   {
     id: "flipHorizontal",
-    label: "画布水平镜像翻转",
-    description: "在从左到右与从右到左布局间切换，同时镜像节点输入/输出端口",
+    label: "水平翻转选中节点",
+    description: "仅翻转选中节点自身的输入/输出端口方向，节点位置保持不变",
   },
   {
     id: "flipVertical",
-    label: "画布垂直镜像翻转",
-    description: "上下镜像节点布局，并将能力/钩子端口镜像到底部",
+    label: "垂直翻转选中节点",
+    description: "仅翻转选中节点自身的能力/钩子端口上下位置，节点位置保持不变",
   },
 ];
 

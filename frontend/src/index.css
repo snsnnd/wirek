@@ -13,9 +13,14 @@
 
 .react-flow__node {
   cursor: grab;
+  will-change: transform;
 }
 .react-flow__node:active {
   cursor: grabbing;
+}
+/* 拖动期间禁用节点内部过渡，避免边框/阴影残影与拖影 */
+.react-flow__node.dragging * {
+  transition: none !important;
 }
 .react-flow__edge-path {
   stroke: #a1a1aa;

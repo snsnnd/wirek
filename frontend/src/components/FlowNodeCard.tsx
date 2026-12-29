@@ -69,7 +69,7 @@ export const FlowNodeCard: React.FC<NodeProps> = ({ id, data, selected, dragging
           ? `inset 0 0 0 1px ${accent}55, inset 0 0 22px -2px ${accent}33`
           : `inset 0 0 0 1px ${accent}2e, inset 0 0 18px -4px ${accent}26`,
       }}
-      className={`group relative min-w-[220px] max-w-[260px] rounded-xl border transition-all bg-white ${borderClass}`}
+      className={`group relative min-w-[220px] max-w-[260px] rounded-xl border bg-white ${borderClass}`}
     >
       {/* 顶部挂载端口（能力 cap / 钩子 hook），底部留空给人工审批弹窗 */}
       {topPorts.length > 0 &&
