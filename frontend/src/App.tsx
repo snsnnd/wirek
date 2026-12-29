@@ -14,6 +14,7 @@ import {
 import {
   api,
   FlowListItem,
+  HarnessSessionSummary,
   LiveRunOutput,
   PluginPack,
   ProjectSummary,
@@ -212,6 +213,11 @@ export function App() {
   const [explorerWidth, setExplorerWidth] = useState<number>(() => (typeof initialSaved.explorerWidth === "number" && initialSaved.explorerWidth >= 160 ? initialSaved.explorerWidth : 248));
   const [outputHeight, setOutputHeight] = useState<number>(() => (typeof initialSaved.outputHeight === "number" && initialSaved.outputHeight >= 100 ? initialSaved.outputHeight : 212));
   const [activeEnv, setActiveEnv] = useState<string>("");
+  const [harnessLoadRequest, setHarnessLoadRequest] = useState<{
+    flowId: string;
+    sessionId: string;
+    seq: number;
+  } | null>(null);
   const [fsTick, setFsTick] = useState<{ tick: number; changed: string[] }>({ tick: 0, changed: [] });
   const [renameModal, setRenameModal] = useState<{ kind: "flow" | "script" | "env"; oldId: string } | null>(null);
   const [renameInput, setRenameInput] = useState("");
@@ -461,6 +467,24 @@ export function App() {
     setActiveTabKey(key);
     setActivity("explorer");
   }, []);
+
+  const openHarnessSession = useCallback(
+    (session: HarnessSessionSummary) => {
+      const sid = session.session_id || session.id;
+      const fid = String(session.flow_id || "").trim();
+      if (fid) {
+        openFlowTab(fid);
+        setHarnessLoadRequest((prev) => ({
+          flowId: fid,
+          sessionId: sid,
+          seq: (prev?.seq || 0) + 1,
+        }));
+      } else {
+        openSessionTab(sid);
+      }
+    },
+    [openFlowTab, openSessionTab]
+  );
 
   const closeTab = (key: string, force = false) => {
     if (!force && dirtyTabs[key]) {
@@ -721,7 +745,7 @@ export function App() {
             activeRunEnv={activeEnv}
             harnessEnabled={harnessEnabled}
             activeSessionId={activeTab?.kind === "session" ? activeTab.id : null}
-            onOpenSession={openSessionTab}
+            onOpenSession={openHarnessSession}
             onInsertSubflow={(flow) =>
               setPendingInsertSubflow({ flow, seq: Date.now() })
             }
@@ -843,6 +867,8 @@ export function App() {
                   activeEnv={activeEnv}
                   onSelectEnv={setActiveEnv}
                   scriptActionMap={scriptActionMap}
+                  harnessSessions={tree?.harness_sessions || []}
+                  harnessLoadRequest={harnessLoadRequest}
                   pendingInsertSubflow={pendingInsertSubflow}
                   onOpenFlowTab={openFlowTab}
                   onOpenScriptTab={openScriptTab}

@@ -44,7 +44,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { api, DataFilePreview, DataFileSummary, FlowDoc, FlowListItem, InterfaceCollection, InterfaceEndpoint, LiveRunOutput, PluginMcpToolMeta, PluginPack, PluginSkillMeta, StepMeta } from "../api";
+import { api, DataFilePreview, DataFileSummary, FlowDoc, FlowListItem, HarnessSessionSummary, InterfaceCollection, InterfaceEndpoint, LiveRunOutput, PluginMcpToolMeta, PluginPack, PluginSkillMeta, StepMeta } from "../api";
 import { CascadingAddMenu } from "./CascadingAddMenu";
 import { formatShortcut, matchesShortcut, ShortcutConfig } from "../shortcuts";
 import { CodeEditor } from "./CodeEditor";
@@ -183,6 +183,8 @@ export interface FlowCanvasPaneProps {
   activeEnv: string;
   onSelectEnv: (env: string) => void;
   scriptActionMap: Record<string, string>;
+  harnessSessions?: HarnessSessionSummary[];
+  harnessLoadRequest?: { flowId: string; sessionId: string; seq: number } | null;
   pendingInsertSubflow: { flow: FlowListItem; seq: number } | null;
   shortcuts: ShortcutConfig;
   onOpenFlowTab: (flowId: string) => void;
@@ -209,6 +211,8 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   activeEnv,
   onSelectEnv,
   scriptActionMap,
+  harnessSessions = [],
+  harnessLoadRequest = null,
   pendingInsertSubflow,
   shortcuts,
   onOpenFlowTab,
@@ -403,6 +407,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   const lastInsertSeq = useRef<number>(0);
   const lastSelfSaveAtRef = useRef<number>(0);
   const lastHandledFsTickRef = useRef<number>(0);
+  const lastLoadedHarnessSessionRef = useRef<string>("");
 
   const atomMap = useMemo(() => {
     const m = new Map<string, StepMeta>();
@@ -621,6 +626,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     setSelectedEdgeId(null);
     setInspectedNodeId(null);
     setNodeCtxMenu(null);
+    lastLoadedHarnessSessionRef.current = "";
     let restoredOutputs: Record<string, any> = {};
     try {
       const raw = localStorage.getItem(`wirek_node_outputs:${projectId}:${flowId}`);
@@ -708,6 +714,101 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       alive = false;
     };
   }, [projectId, flowId, reloadNonce]);
+
+  // 打开 Flow 或点击会话记录时：自动加载该 Flow 最新 / 指定 Harness 会话到 Agent/Model 节点输出
+  useEffect(() => {
+    if (!flowId || nodes.length === 0) return;
+    const explicit =
+      harnessLoadRequest && harnessLoadRequest.flowId === flowId ? harnessLoadRequest : null;
+    let sid = "";
+    let loadKey = "";
+    if (explicit) {
+      sid = explicit.sessionId;
+      loadKey = `${flowId}:${sid}:explicit:${explicit.seq}`;
+    } else {
+      const latest = (harnessSessions || []).find((s) => String(s.flow_id || "") === flowId);
+      if (latest) {
+        sid = latest.session_id || latest.id;
+        loadKey = `${flowId}:${sid}:auto:${latest.updated_at || latest.mtime || ""}`;
+      }
+    }
+    if (!sid) return;
+    if (lastLoadedHarnessSessionRef.current === loadKey) return;
+    const targetNodes = nodes.filter(
+      (n) => n.data.action === "harness.agent" || n.data.action === "harness.model"
+    );
+    if (targetNodes.length === 0) return;
+    // 若 Flow 中存在匹配 session_id 的 harness.context 节点，优先加载到它下游的 Agent/Model
+    let target = targetNodes[0];
+    const ctxNode = nodes.find(
+      (n) =>
+        n.data.action === "harness.context" &&
+        String(n.data.params?.session_id || "") === sid
+    );
+    if (ctxNode) {
+      const outEdge = edges.find((e) => e.source === ctxNode.id && (e.sourceHandle || "out") === "out");
+      const mapped = outEdge ? targetNodes.find((n) => n.id === outEdge.target) : null;
+      if (mapped) target = mapped;
+    }
+    lastLoadedHarnessSessionRef.current = loadKey;
+    api
+      .getHarnessSession(projectId, sid)
+      .then((detail) => {
+        const msgs = Array.isArray(detail.messages) ? detail.messages : [];
+        const lastAssistant = [...msgs]
+          .reverse()
+          .find((m: any) => m?.role === "assistant" && m?.content !== undefined && m?.content !== null);
+        const assistantText =
+          lastAssistant && typeof lastAssistant.content === "string"
+            ? lastAssistant.content
+            : lastAssistant
+              ? JSON.stringify(lastAssistant.content, null, 2)
+              : "";
+        const context = detail.context || {
+          schema: "harness.context.v2",
+          session_id: detail.session_id,
+          system: detail.system || [],
+          messages: msgs,
+          artifacts: detail.artifacts || {},
+          capabilities: detail.capabilities || {},
+          meta: { turns: detail.turns || 0, usage: detail.usage || {} },
+        };
+        const loadedStep = {
+          node_id: target.id,
+          action: target.data.action,
+          label: target.data.label || target.data.action,
+          ok: true,
+          duration_ms: 0,
+          actual: {
+            harness: `harness.session/${detail.session_id}`,
+            session_id: detail.session_id,
+            provider: "",
+            model: "",
+            text: assistantText,
+            data: null,
+            thinking: [],
+            actions: [],
+            trace: [],
+            turns: detail.turns || 0,
+            stop_reason: "",
+            usage: detail.usage || {},
+            budget_state: {},
+            hooks_log: [],
+            context,
+            flow_id: detail.flow_id || flowId,
+          },
+        };
+        setNodeOutputs((prev) => ({ ...prev, [target.id]: loadedStep }));
+        setNodes((nds) =>
+          nds.map((n) =>
+            n.id === target.id ? { ...n, data: { ...n.data, status: "ok" } } : n
+          )
+        );
+      })
+      .catch(() => {
+        lastLoadedHarnessSessionRef.current = "";
+      });
+  }, [flowId, projectId, nodes, edges, harnessSessions, harnessLoadRequest]);
 
   // Live reload when external Agent/CLI/MCP edits this flow on disk
   useEffect(() => {

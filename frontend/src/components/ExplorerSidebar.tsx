@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  ArrowUpRight,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -131,7 +132,7 @@ export interface ExplorerSidebarProps {
   onOpenEnv: (envName: string) => void;
   harnessEnabled?: boolean;
   activeSessionId?: string | null;
-  onOpenSession?: (sessionId: string) => void;
+  onOpenSession?: (session: HarnessSessionSummary) => void;
   onInsertSubflow?: (flow: FlowListItem) => void;
   onCreateFlow: (folder?: string) => void;
   onCreateScript: (prefix?: string) => void;
@@ -441,6 +442,26 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
   const scriptsOpen = isExpanded("root:scripts", true);
   const envsOpen = isExpanded("root:envs", true);
   const harnessSessions: HarnessSessionSummary[] = tree?.harness_sessions || [];
+  const sessionFlowGroups = useMemo(() => {
+    const flowNameMap = new Map<string, string>();
+    for (const f of tree?.flows || []) flowNameMap.set(f.id, f.name);
+    const map = new Map<string, { flowId: string; flowName: string; sessions: HarnessSessionSummary[] }>();
+    for (const s of harnessSessions) {
+      const fid = String(s.flow_id || "").trim();
+      const key = fid || "__unlinked__";
+      let grp = map.get(key);
+      if (!grp) {
+        grp = { flowId: fid, flowName: fid ? flowNameMap.get(fid) || fid : "未关联流程", sessions: [] };
+        map.set(key, grp);
+      }
+      grp.sessions.push(s);
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (!a.flowId && b.flowId) return 1;
+      if (a.flowId && !b.flowId) return -1;
+      return a.flowId.localeCompare(b.flowId);
+    });
+  }, [harnessSessions, tree?.flows]);
 
   return (
     <aside
@@ -651,47 +672,78 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
             </div>
             {sessionsOpen && (
               <div className="mt-0.5 space-y-0.5">
-                {harnessSessions.map((s) => {
-                  const sid = s.session_id || s.id;
-                  const tabKey = `session:${sid}`;
-                  const isActive = activeTabKey === tabKey || activeSessionId === sid;
+                {sessionFlowGroups.map((grp) => {
+                  const gk = `session-flow:${grp.flowId || "unlinked"}`;
+                  const gopen = isExpanded(gk, true);
                   return (
-                    <div
-                      key={sid}
-                      onClick={() => onOpenSession?.(sid)}
-                      title={`${s.title || sid}\n${s.messages_count} 条消息${s.updated_at ? ` · ${s.updated_at}` : ""}`}
-                      style={{ paddingLeft: "36px" }}
-                      className={`group flex items-center gap-1.5 pr-2 py-1 text-[12px] cursor-pointer select-none rounded-sm transition-colors ${
-                        isActive
-                          ? "bg-zinc-200/75 text-zinc-900 font-medium"
-                          : "text-zinc-700 hover:bg-zinc-100"
-                      }`}
-                    >
-                      <MessageSquare
-                        className={`w-3.5 h-3.5 shrink-0 ${isActive ? "text-zinc-900" : "text-violet-500"}`}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate font-mono text-[11.5px]">{sid}</div>
-                        {s.title && s.title !== sid && (
-                          <div className="truncate text-[10px] text-zinc-400">{s.title}</div>
+                    <div key={gk}>
+                      <div
+                        onClick={() => toggle(gk, true)}
+                        title={grp.flowId ? `${grp.flowName} (${grp.flowId}.yaml)` : "未关联流程的会话"}
+                        style={{ paddingLeft: "22px" }}
+                        className="group flex items-center gap-1.5 pr-2 py-1 text-[12px] text-zinc-700 hover:bg-zinc-100 cursor-pointer select-none rounded-sm"
+                      >
+                        {gopen ? (
+                          <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                         )}
+                        <GitBranch className={`w-3.5 h-3.5 shrink-0 ${grp.flowId ? "text-indigo-500" : "text-zinc-400"}`} />
+                        <span className="truncate flex-1 font-mono text-[11.5px]">
+                          {grp.flowId || grp.flowName}
+                        </span>
+                        {grp.flowId && (
+                          <button
+                            type="button"
+                            title={`打开流程 ${grp.flowId}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenFlow(grp.flowId);
+                            }}
+                            className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-indigo-100 text-indigo-500 hover:text-indigo-700 shrink-0"
+                          >
+                            <ArrowUpRight className="w-3 h-3" />
+                          </button>
+                        )}
+                        <span className="text-[10px] font-normal text-zinc-400 shrink-0">
+                          {grp.sessions.length}
+                        </span>
                       </div>
-                      {s.flow_id && (
-                        <button
-                          type="button"
-                          title={`打开关联流程 ${s.flow_id}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onOpenFlow(s.flow_id!);
-                          }}
-                          className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-indigo-100 text-indigo-500 hover:text-indigo-700 shrink-0"
-                        >
-                          <GitBranch className="w-3 h-3" />
-                        </button>
+                      {gopen && (
+                        <div className="space-y-0.5">
+                          {grp.sessions.map((s) => {
+                            const sid = s.session_id || s.id;
+                            const tabKey = `session:${sid}`;
+                            const isActive = activeTabKey === tabKey || activeSessionId === sid;
+                            return (
+                              <div
+                                key={sid}
+                                onClick={() => onOpenSession?.(s)}
+                                title={`${s.title || sid}\n${s.messages_count} 条消息${s.updated_at ? ` · ${s.updated_at}` : ""}\n点击打开关联 Flow 并加载该会话记录`}
+                                style={{ paddingLeft: "36px" }}
+                                className={`group flex items-center gap-1.5 pr-2 py-1 text-[12px] cursor-pointer select-none rounded-sm transition-colors ${
+                                  isActive
+                                    ? "bg-zinc-200/75 text-zinc-900 font-medium"
+                                    : "text-zinc-700 hover:bg-zinc-100"
+                                }`}
+                              >
+                                <MessageSquare
+                                  className={`w-3.5 h-3.5 shrink-0 ${isActive ? "text-zinc-900" : "text-violet-500"}`}
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <div className="truncate font-mono text-[11.5px]">{sid}</div>
+                                  {s.title && s.title !== sid && (
+                                    <div className="truncate text-[10px] text-zinc-400">{s.title}</div>
+                                  )}
+                                </div>
+                                <span className="px-1.5 py-0 text-[10px] rounded-full bg-violet-50 text-violet-700 border border-violet-200/80 font-mono shrink-0">
+                                  {s.messages_count}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
                       )}
-                      <span className="px-1.5 py-0 text-[10px] rounded-full bg-violet-50 text-violet-700 border border-violet-200/80 font-mono shrink-0">
-                        {s.messages_count}
-                      </span>
                     </div>
                   );
                 })}
