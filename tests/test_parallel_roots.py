@@ -27,7 +27,7 @@ class _TimedStep(StepPlugin):
 
 
 class RootParallelTests(unittest.TestCase):
-    def _run_two_roots(self, *, parallel: bool):
+    def _run_two_roots(self, *, mark_start: bool):
         log = []
         lock = threading.Lock()
         reg = PluginRegistry()
@@ -36,12 +36,11 @@ class RootParallelTests(unittest.TestCase):
         plan = {
             "id": "root_parallel_test",
             "nodes": [
-                {"id": "a", "action": "parallel.timed", "params": {"tag": "a"}},
-                {"id": "b", "action": "parallel.timed", "params": {"tag": "b"}},
+                {"id": "a", "action": "parallel.timed", "params": {"tag": "a"}, "start_node": mark_start},
+                {"id": "b", "action": "parallel.timed", "params": {"tag": "b"}, "start_node": mark_start},
             ],
             "edges": [],
             "mode": "once",
-            "parallel": parallel,
             "max_workers": 2,
         }
         res = engine.run(plan)
@@ -49,16 +48,35 @@ class RootParallelTests(unittest.TestCase):
         return log
 
     def test_multiple_roots_default_sequential(self) -> None:
-        log = self._run_two_roots(parallel=False)
+        log = self._run_two_roots(mark_start=False)
         self.assertEqual([x[1] for x in log], ["a", "a", "b", "b"])
         self.assertLessEqual(log[1][2], log[2][2])
 
-    def test_multiple_roots_parallel_overlap(self) -> None:
-        log = self._run_two_roots(parallel=True)
+    def test_multiple_start_nodes_parallel_overlap(self) -> None:
+        log = self._run_two_roots(mark_start=True)
         starts = {tag: t for (kind, tag, t) in log if kind == "start"}
         ends = {tag: t for (kind, tag, t) in log if kind == "end"}
         self.assertEqual(set(starts), {"a", "b"})
         self.assertLess(max(starts.values()), min(ends.values()))
+
+    def test_marked_start_node_overrides_default_roots(self) -> None:
+        log = []
+        lock = threading.Lock()
+        reg = PluginRegistry()
+        reg.register_step(_TimedStep(log, lock))
+        engine = GenericEngine(reg)
+        plan = {
+            "id": "start_override_test",
+            "nodes": [
+                {"id": "a", "action": "parallel.timed", "params": {"tag": "a"}},
+                {"id": "b", "action": "parallel.timed", "params": {"tag": "b"}, "start_node": True},
+            ],
+            "edges": [],
+            "mode": "once",
+        }
+        res = engine.run(plan)
+        self.assertTrue(res["summary"]["ok"], res)
+        self.assertEqual([x[1] for x in log], ["b", "b"])
 
 
 if __name__ == "__main__":

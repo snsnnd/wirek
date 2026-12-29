@@ -1,6 +1,6 @@
 import React, { useEffect } from "react";
 import { Handle, Position, NodeProps, useStore, useUpdateNodeInternals } from "@xyflow/react";
-import { ArrowUpRight, CheckCircle2, Code2, GitBranch, Loader2, Terminal, XCircle } from "lucide-react";
+import { ArrowUpRight, CheckCircle2, Code2, GitBranch, Loader2, Play, Terminal, XCircle } from "lucide-react";
 
 export interface FlowNodeData extends Record<string, unknown> {
   label: string;
@@ -26,6 +26,7 @@ export interface FlowNodeData extends Record<string, unknown> {
   liveActivity?: string;
   flipX?: boolean;
   flipY?: boolean;
+  isStart?: boolean;
 }
 
 export const FlowNodeCard: React.FC<NodeProps> = ({ id, data, selected, dragging }) => {
@@ -138,6 +139,15 @@ export const FlowNodeCard: React.FC<NodeProps> = ({ id, data, selected, dragging
                   className="w-2 h-2 rounded-full shrink-0"
                   style={{ backgroundColor: accent }}
                 />
+              )}
+              {d.isStart && (
+                <span
+                  title="启动节点：流程从此节点开始执行"
+                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10px] font-semibold shrink-0"
+                >
+                  <Play className="w-2.5 h-2.5 fill-current" />
+                  启动
+                </span>
               )}
               <div className="text-[13px] font-semibold text-slate-900 truncate">
                 {d.label || d.action}

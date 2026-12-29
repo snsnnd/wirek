@@ -1071,7 +1071,9 @@ class GenericEngine:
                 in_deg[to] = in_deg.get(to, 0) + 1
 
         ctx.graph = {"nodes": node_map, "edges": edges, "out_edges": out_edges}
-        roots = [nid for nid, deg in in_deg.items() if deg == 0]
+        # 显式标记的启动节点优先；未标记时回退到所有无入边入口节点
+        marked_roots = [nid for nid, nd in node_map.items() if bool(nd.get("start_node"))]
+        roots = marked_roots or [nid for nid, deg in in_deg.items() if deg == 0]
         if not roots and node_map:
             roots = [next(iter(node_map.keys()))]
 
@@ -1937,11 +1939,13 @@ class GenericEngine:
             )
 
         try:
-            root_parallel = bool(plan.get("parallel", False))
-            root_workers = max(1, int(plan.get("max_workers") or DEFAULT_MAX_PARALLEL_WORKERS))
+            root_workers = max(1, int(plan.get("max_workers") or 4))
         except (TypeError, ValueError):
-            root_parallel = False
-            root_workers = DEFAULT_MAX_PARALLEL_WORKERS
+            root_workers = 4
+        if marked_roots:
+            root_parallel = len(marked_roots) > 1
+        else:
+            root_parallel = bool(plan.get("parallel", False))
         _run_targets(
             ctx,
             roots,

@@ -114,6 +114,7 @@ export interface FlowDoc {
     y?: number;
     flip_x?: boolean;
     flip_y?: boolean;
+    start_node?: boolean;
   }>;
   edges: Array<{
     from: string;

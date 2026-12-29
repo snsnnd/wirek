@@ -18,6 +18,7 @@ import {
   useEdgesState,
   useNodesState,
   useReactFlow,
+  useViewport,
 } from "@xyflow/react";
 import {
   ArrowUpRight,
@@ -228,6 +229,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   onSaved,
 }) => {
   const { screenToFlowPosition, fitView } = useReactFlow();
+  const viewport = useViewport();
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const lastMouseRef = useRef<{ clientX: number; clientY: number } | null>(null);
 
@@ -306,6 +308,49 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     }
   }, [pinStorageKey]);
 
+  // 节点下方固定实时输出弹窗
+  const belowPinStorageKey = `wirek_below_outputs:${projectId}:${flowId}`;
+  const [pinnedBelowNodeIds, setPinnedBelowNodeIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(`wirek_below_outputs:${projectId}:${flowId}`);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : [];
+    } catch {
+      return [];
+    }
+  });
+  const [pinnedBelowRects, setPinnedBelowRects] = useState<
+    Record<string, { left: number; top: number }>
+  >({});
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(belowPinStorageKey);
+      const parsed = raw ? JSON.parse(raw) : [];
+      const ids = Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : [];
+      setPinnedBelowNodeIds(ids);
+    } catch {
+      setPinnedBelowNodeIds([]);
+    }
+  }, [belowPinStorageKey]);
+
+  const toggleBelowPin = useCallback(
+    (nid: string) => {
+      setPinnedBelowNodeIds((prev) => {
+        const exists = prev.includes(nid);
+        const next = exists ? prev.filter((id) => id !== nid) : [...prev, nid];
+        try {
+          if (next.length === 0) localStorage.removeItem(belowPinStorageKey);
+          else localStorage.setItem(belowPinStorageKey, JSON.stringify(next));
+        } catch {
+          // ignore storage quota errors
+        }
+        return next;
+      });
+    },
+    [belowPinStorageKey]
+  );
+
   // Node right-click context menu
   const [nodeCtxMenu, setNodeCtxMenu] = useState<{
     nodeId: string;
@@ -360,6 +405,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   const [showAdvancedParams, setShowAdvancedParams] = useState(false);
   const [detachedOutputNodeId, setDetachedOutputNodeId] = useState<string | null>(null);
   const [detachedOutputPos, setDetachedOutputPos] = useState<{ x: number; y: number } | null>(null);
+  const detachedOutputRef = useRef<HTMLDivElement | null>(null);
   const [pinnedTokenNodeIds, setPinnedTokenNodeIds] = useState<string[]>([]);
   const [workbenchNodeId, setWorkbenchNodeId] = useState<string | null>(null);
   const togglePinTokenNode = useCallback((nid: string) => {
@@ -547,8 +593,10 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     e.preventDefault();
     const container = canvasWrapRef.current;
     const rect = container?.getBoundingClientRect();
-    const cardW = 440;
-    const cardH = Math.min(560, Math.max(240, (rect?.height ?? 700) - 76));
+    const cardW = detachedOutputRef.current?.getBoundingClientRect().width || 440;
+    const cardH =
+      detachedOutputRef.current?.getBoundingClientRect().height ||
+      Math.min(560, Math.max(240, (rect?.height ?? 700) - 76));
     const init = detachedOutputPos || {
       x: Math.max(12, (rect?.width ?? 1200) - cardW - 16),
       y: 56,
@@ -567,6 +615,68 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
   };
+
+  // Keep pinned-below-node output popups positioned under their nodes
+  useEffect(() => {
+    if (pinnedBelowNodeIds.length === 0) {
+      setPinnedBelowRects((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+      return;
+    }
+    let raf = 0;
+    const update = () => {
+      const wrap = canvasWrapRef.current;
+      if (!wrap) return;
+      const wr = wrap.getBoundingClientRect();
+      const next: Record<string, { left: number; top: number }> = {};
+      for (const nid of pinnedBelowNodeIds) {
+        const el = wrap.querySelector(
+          `.react-flow__node[data-id="${CSS.escape(nid)}"]`
+        ) as HTMLElement | null;
+        if (!el) continue;
+        const r = el.getBoundingClientRect();
+        const popupW = 360;
+        const left = Math.min(
+          Math.max(8, r.left - wr.left + r.width / 2 - popupW / 2),
+          Math.max(8, wr.width - popupW - 8)
+        );
+        const popupEl = wrap.querySelector(
+          `[data-below-output="${CSS.escape(nid)}"]`
+        ) as HTMLElement | null;
+        const popupH = popupEl?.getBoundingClientRect().height || 120;
+        const top = Math.min(
+          r.bottom - wr.top + 10,
+          Math.max(8, wr.height - popupH - 8)
+        );
+        next[nid] = { left: Math.round(left), top: Math.round(top) };
+      }
+      setPinnedBelowRects((prev) => {
+        const prevKeys = Object.keys(prev);
+        const nextKeys = Object.keys(next);
+        if (
+          prevKeys.length === nextKeys.length &&
+          nextKeys.every(
+            (k) =>
+              prev[k] &&
+              prev[k].left === next[k].left &&
+              prev[k].top === next[k].top
+          )
+        ) {
+          return prev;
+        }
+        return next;
+      });
+    };
+    update();
+    raf = window.requestAnimationFrame(update);
+    const ro = new ResizeObserver(update);
+    if (canvasWrapRef.current) ro.observe(canvasWrapRef.current);
+    window.addEventListener("resize", update);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      ro.disconnect();
+      window.removeEventListener("resize", update);
+    };
+  }, [pinnedBelowNodeIds, nodes, viewport.x, viewport.y, viewport.zoom]);
 
   const pushHistory = useCallback(() => {
     setPast((p) => [
@@ -663,6 +773,11 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     [nodes, selectedNodeId, pushHistory, setNodes]
   );
 
+  const startNodeCount = useMemo(
+    () => nodes.filter((n) => Boolean(n.data.isStart)).length,
+    [nodes]
+  );
+
   const canvasFlipX = useMemo(
     () => nodes.length > 0 && nodes.every((n) => Boolean(n.data.flipX)),
     [nodes]
@@ -722,6 +837,32 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       }, 30);
     },
     [nodes, canvasFlipX, canvasFlipY, pushHistory, setNodes, fitView]
+  );
+
+  const toggleStartNode = useCallback(
+    (nodeId: string) => {
+      const target = nodes.find((n) => n.id === nodeId);
+      if (!target) return;
+      const nextOn = !target.data.isStart;
+      if (nextOn) {
+        const count = nodes.filter((n) => Boolean(n.data.isStart)).length + 1;
+        const maxW = Math.max(1, Math.min(16, Number(flowDoc?.max_workers ?? 4) || 4));
+        if (count > maxW) {
+          window.alert(
+            `启动节点数量（${count}）超过最大并发数（${maxW}），超出的启动节点将按并发上限排队执行。可在「流程设置 → 启动节点并发上限」中调整。`
+          );
+        }
+      }
+      pushHistory();
+      setNodes((nds) =>
+        nds.map((n) =>
+          n.id === nodeId ? { ...n, data: { ...n.data, isStart: nextOn } } : n
+        )
+      );
+      setNodeCtxMenu(null);
+      showToast(nextOn ? "已设为启动节点" : "已取消启动节点");
+    },
+    [nodes, flowDoc?.max_workers, pushHistory, setNodes]
   );
 
   // Persist/restore last node outputs per flow so page refresh does not clear results
@@ -801,6 +942,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               top_ports: meta?.top_ports || [],
               flipX: Boolean((n as any).flip_x),
               flipY: Boolean((n as any).flip_y),
+              isStart: Boolean((n as any).start_node),
               portLabels: curPortLabels,
               status: filteredRestored[n.id]
                 ? (filteredRestored[n.id]?.ok ?? true)
@@ -1141,9 +1283,21 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       setEdges((eds) => eds.filter((e) => e.source !== targetId && e.target !== targetId));
       if (selectedNodeId === targetId) setSelectedNodeId(null);
       if (inspectedNodeId === targetId) setInspectedNodeId(null);
+      if (detachedOutputNodeId === targetId) setDetachedOutputNodeId(null);
+      setPinnedBelowNodeIds((prev) => {
+        if (!prev.includes(targetId)) return prev;
+        const next = prev.filter((id) => id !== targetId);
+        try {
+          if (next.length === 0) localStorage.removeItem(belowPinStorageKey);
+          else localStorage.setItem(belowPinStorageKey, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
       setNodeCtxMenu(null);
     },
-    [inspectedNodeId, pushHistory, selectedNodeId, setEdges, setNodes]
+    [inspectedNodeId, pushHistory, selectedNodeId, setEdges, setNodes, detachedOutputNodeId, belowPinStorageKey]
   );
 
   const deleteEdgeById = useCallback(
@@ -1342,16 +1496,11 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     base.mode = effMode;
     delete base.canvas_flip_x;
     delete base.canvas_flip_y;
-    if (flowDoc?.parallel) {
-      base.parallel = true;
-      base.max_workers = Math.max(
-        1,
-        Math.min(16, Number(flowDoc?.max_workers ?? 4) || 4)
-      );
-    } else {
-      delete base.parallel;
-      delete base.max_workers;
-    }
+    delete base.parallel;
+    base.max_workers = Math.max(
+      1,
+      Math.min(16, Number(flowDoc?.max_workers ?? 4) || 4)
+    );
     if (effMode === "dataset") {
       if (flowDoc?.dataset_file !== undefined) {
         const trimmed = String(flowDoc.dataset_file || "").trim();
@@ -1384,6 +1533,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         y: Math.round(n.position.y),
         flip_x: n.data.flipX || undefined,
         flip_y: n.data.flipY || undefined,
+        start_node: n.data.isStart || undefined,
       })),
       edges: edges.map((e) => ({
         from: e.source,
@@ -2472,50 +2622,24 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               </button>
             </div>
             <div className="space-y-1.5">
-              <label className="text-[11px] text-zinc-500">入口并行</label>
+              <label className="text-[11px] text-zinc-500">启动节点并发上限 (max_workers)</label>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
+                <input
+                  type="number"
+                  min={1}
+                  max={16}
+                  value={flowDoc?.max_workers ?? 4}
+                  onChange={(e) => {
+                    const mw = Math.max(1, Math.min(16, parseInt(e.target.value || "4", 10) || 4));
                     setDirty(true);
-                    setFlowDoc((d) => {
-                      if (!d) return d;
-                      const nextOn = !d.parallel;
-                      return {
-                        ...d,
-                        parallel: nextOn,
-                        ...(nextOn ? { max_workers: d.max_workers || 4 } : {}),
-                      };
-                    });
+                    setFlowDoc((d) => (d ? { ...d, max_workers: mw } : d));
                   }}
-                  className={`flex-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
-                    flowDoc?.parallel
-                      ? "bg-indigo-50 border-indigo-300 text-indigo-700"
-                      : "bg-zinc-50 border-zinc-200 text-zinc-600 hover:bg-zinc-100"
-                  }`}
-                >
-                  {flowDoc?.parallel ? "并行执行入口节点" : "顺序执行入口节点"}
-                </button>
-                {flowDoc?.parallel && (
-                  <div className="flex items-center gap-1 shrink-0">
-                    <span className="text-[10px] text-zinc-400">并发</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={16}
-                      value={flowDoc?.max_workers ?? 4}
-                      onChange={(e) => {
-                        const mw = Math.max(1, Math.min(16, parseInt(e.target.value || "4", 10) || 4));
-                        setDirty(true);
-                        setFlowDoc((d) => (d ? { ...d, max_workers: mw } : d));
-                      }}
-                      className="w-16 px-2 py-1.5 text-xs font-mono border border-indigo-200 bg-indigo-50/30 rounded-lg focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                    />
-                  </div>
-                )}
+                  className="w-20 px-2.5 py-1.5 text-xs font-mono border border-zinc-200 bg-white rounded-lg focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                />
+                <span className="text-[10px] text-zinc-400">范围 1~16 · 已标记启动节点 {startNodeCount} 个</span>
               </div>
               <div className="text-[10px] text-zinc-400 leading-relaxed">
-                多个无上游连线的入口节点：{flowDoc?.parallel ? "同时启动并行执行" : "按节点顺序依次执行"}；并行时可限制并发数（上限 16）。
+                右键节点选择「设为启动节点」，节点上会显示启动标记；未标记时默认从无上游连线的入口节点顺序执行。多个启动节点会自动并行，超出并发上限会弹窗提示并排队执行。
               </div>
             </div>
             <div className="space-y-1.5">
@@ -2830,6 +2954,16 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               <SlidersHorizontal className="w-3.5 h-3.5 text-zinc-500" />
               打开属性与输出
             </button>
+            <button
+              type="button"
+              onClick={() => toggleStartNode(ctxMenuNode.id)}
+              className={`w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2 ${
+                ctxMenuNode.data.isStart ? "text-emerald-700" : "text-zinc-700"
+              }`}
+            >
+              <Play className={`w-3.5 h-3.5 ${ctxMenuNode.data.isStart ? "text-emerald-600 fill-current" : "text-emerald-600"}`} />
+              {ctxMenuNode.data.isStart ? "取消启动节点" : "设为启动节点"}
+            </button>
             {ctxMenuNode.data.action === "control.call_flow" && ctxMenuNode.data.params?.flow_id && (
               <button
                 type="button"
@@ -2875,6 +3009,19 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                   固定输出到看板
                 </>
               )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                toggleBelowPin(ctxMenuNode.id);
+                setNodeCtxMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left text-zinc-700 hover:bg-zinc-100 flex items-center gap-2"
+            >
+              <Terminal className="w-3.5 h-3.5 text-emerald-600" />
+              {pinnedBelowNodeIds.includes(ctxMenuNode.id)
+                ? "取消节点下方固定输出"
+                : "固定实时输出到节点下方"}
             </button>
             <button
               type="button"
@@ -3662,6 +3809,97 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
           </div>
         )}
 
+        {/* Pinned live output popups anchored below nodes */}
+        {pinnedBelowNodeIds.map((nid) => {
+          const outNode = nodes.find((n) => n.id === nid);
+          const pos = pinnedBelowRects[nid];
+          if (!outNode || !pos) return null;
+          const outStep = nodeOutputs[nid];
+          return (
+            <div
+              key={`below_output_${nid}`}
+              data-below-output={nid}
+              onClick={(e) => e.stopPropagation()}
+              style={{ left: `${pos.left}px`, top: `${pos.top}px`, width: "360px", maxHeight: "280px" }}
+              className="absolute z-20 bg-white/98 backdrop-blur-md border border-emerald-200/90 rounded-xl shadow-xl shadow-zinc-900/10 flex flex-col overflow-hidden"
+            >
+              <div className="px-3 py-2 bg-emerald-50/70 border-b border-emerald-100 flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Terminal className="w-3 h-3 text-emerald-600 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-semibold text-zinc-900 truncate">
+                      {outNode.data.label || outNode.data.action}
+                    </div>
+                    <div className="text-[9.5px] font-mono text-zinc-400 truncate">
+                      {outNode.data.action} · #{outNode.id}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {outStep && (
+                    <span
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                        (outStep.ok ?? true) ? "bg-emerald-100 text-emerald-700" : "bg-rose-100 text-rose-700"
+                      }`}
+                    >
+                      {(outStep.ok ?? true) ? "完成" : "失败"}
+                      {typeof outStep.duration_ms === "number" ? ` · ${outStep.duration_ms.toFixed(1)}ms` : ""}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    title="打开该节点属性栏"
+                    onClick={() => {
+                      setSelectedNodeId(outNode.id);
+                      setInspectedNodeId(outNode.id);
+                    }}
+                    className="px-1.5 py-0.5 rounded-md text-[10px] text-zinc-500 hover:text-zinc-900 hover:bg-white/80 whitespace-nowrap"
+                  >
+                    属性
+                  </button>
+                  <button
+                    type="button"
+                    title="取消节点下方固定"
+                    onClick={() => toggleBelowPin(nid)}
+                    className="p-1 rounded-md text-zinc-400 hover:text-zinc-700 hover:bg-white/80"
+                  >
+                    <PinOff className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+              <div className="flex-1 overflow-auto p-2.5 bg-zinc-50/50">
+                {!outStep && outNode.data.status === "running" ? (
+                  <div className="py-3">
+                    <LiveWorkingBanner label="正在执行当前节点，结果将实时更新..." />
+                  </div>
+                ) : !outStep ? (
+                  <div className="h-20 flex flex-col items-center justify-center text-center text-[10.5px] text-zinc-400 gap-1">
+                    <Terminal className="w-4 h-4 text-zinc-300" />
+                    <div>尚未运行此节点</div>
+                  </div>
+                ) : (
+                  <StructuredOutputView
+                    value={outStep.meta?.body_json ?? outStep.actual ?? outStep.output ?? {}}
+                    saveAs={outNode.data.save_as}
+                    metrics={outStep.metrics}
+                    charts={outStep.meta?.charts}
+                    attachments={outStep.attachments}
+                    meta={outStep.meta}
+                    savedFileUrls={outStep.saved_file_urls}
+                    error={outStep.error}
+                    branch={outStep.branch}
+                    tokenPinned={pinnedTokenNodeIds.includes(outNode.id)}
+                    onTogglePinToken={() => togglePinTokenNode(outNode.id)}
+                    isRunning={outNode.data.status === "running"}
+                    nodeLabel={outNode.data.label || outNode.data.action}
+                    onCopied={(txt) => showToast(`已复制 ${txt.slice(0, 32)}`)}
+                  />
+                )}
+              </div>
+            </div>
+          );
+        })}
+
         {/* Independent Detached Node Output Window (split from Properties) */}
         {detachedOutputNodeId && (() => {
           const outNode = nodes.find((n) => n.id === detachedOutputNodeId);
@@ -3669,6 +3907,8 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
           const outStep = nodeOutputs[detachedOutputNodeId];
           return (
             <div
+              ref={detachedOutputRef}
+              data-detached-output="true"
               onClick={(e) => e.stopPropagation()}
               style={{
                 width: "440px",
@@ -3681,7 +3921,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
             >
               <div
                 onMouseDown={startDetachedDrag}
-                title="按住标题栏拖动窗口"
+                title="按住标题栏拖动窗口（可上下左右移动）"
                 className="px-3.5 py-2.5 bg-zinc-50/90 border-b border-zinc-200/80 flex items-center justify-between gap-2 shrink-0 cursor-move select-none"
               >
                 <div className="flex items-center gap-2 min-w-0">
@@ -3706,6 +3946,30 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                       {typeof outStep.duration_ms === "number" ? ` · ${outStep.duration_ms.toFixed(1)}ms` : ""}
                     </span>
                   )}
+                  <button
+                    type="button"
+                    title={
+                      pinnedBelowNodeIds.includes(outNode.id)
+                        ? "取消节点下方固定"
+                        : "固定到节点下方实时查看"
+                    }
+                    onClick={() => {
+                      if (!pinnedBelowNodeIds.includes(outNode.id)) {
+                        toggleBelowPin(outNode.id);
+                        setDetachedOutputNodeId(null);
+                      } else {
+                        toggleBelowPin(outNode.id);
+                      }
+                    }}
+                    className={`inline-flex items-center gap-0.5 px-1.5 py-1 rounded-md text-[10.5px] whitespace-nowrap transition-colors ${
+                      pinnedBelowNodeIds.includes(outNode.id)
+                        ? "text-emerald-700 bg-emerald-50 hover:bg-emerald-100"
+                        : "text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60"
+                    }`}
+                  >
+                    {pinnedBelowNodeIds.includes(outNode.id) ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
+                    {pinnedBelowNodeIds.includes(outNode.id) ? "取消固定" : "固定节点"}
+                  </button>
                   <button
                     type="button"
                     title="打开该节点属性栏"

@@ -127,8 +127,13 @@ When a flow mutates real hardware, device parameters, or shared state:
 - Tool-to-tool `out` connection inside a capability subtree means progressive unlock: downstream tool becomes callable only after upstream succeeds; parallel tools attached directly to Agent `cap`/same portal are available together.
 - Capability/flow graphs must stay acyclic (DAG). A cycle among tool nodes (e.g. A -> B -> A) is rejected by engine preflight and by canvas connection validation; use `control.loop` / `control.while` for loops.
 
-### Flow Entry Nodes & Root Parallelism
-- Entry nodes are all nodes with `in_deg == 0` (no incoming edges, including `cap`/`hook` edges). By default multiple entries execute sequentially in node order.
-- Enable flow-level `parallel: true` (optional `max_workers`, default 4 in UI, cap 16) to run multiple entry nodes concurrently; in Flow Settings use the「入口并行」toggle. Node-level `parallel: true` fans out outgoing branches of that node.
-- Parallel branches merge vars with conflict logging; join nodes (`join` or in_deg > 1) support `join_mode: any | all`.
+### Flow Entry Nodes & Start Nodes
+- Without explicit start markers, entry nodes are all nodes with `in_deg == 0` (no incoming edges, including `cap`/`hook` edges), executed sequentially in node order.
+- Mark nodes as start nodes via node right-click「设为启动节点」; they persist as `start_node: true` on the node and show a green「启动」badge. When any nodes are marked, they override automatic roots.
+- Multiple marked start nodes run in parallel automatically with `max_workers` concurrency limit (Flow Settings「启动节点并发上限」, 1~16, default 4); marking more than the limit pops a warning and excess nodes queue.
+- Node-level `parallel: true` fans out outgoing branches of that node. Parallel branches merge vars with conflict logging; join nodes (`join` or in_deg > 1) support `join_mode: any | all`.
+
+### Live Pinned Output Below Node
+- Detached node output window supports free X/Y drag from its title bar and a「固定节点」button that pins live output as a popup directly below the node; it follows node dragging/panning/zoom and stays inside the canvas.
+- Node right-click also offers「固定实时输出到节点下方 / 取消节点下方固定输出」.
 
