@@ -293,14 +293,14 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
               onDragStart={(e) => {
                 e.dataTransfer.setData(
                   "application/x-wirek-flow",
-                  JSON.stringify({ id: flow.id, name: flow.name })
+                  JSON.stringify({ id: flow.id, name: flow.id })
                 );
                 e.dataTransfer.effectAllowed = "copy";
               }}
               onClick={() => onOpenFlow(flow.id)}
               onContextMenu={(e) => openMenu(e, { type: "flow", flow })}
               style={{ paddingLeft: `${depth * 14 + 22}px` }}
-              title={`${flow.name} (${flow.id}.yaml)\n右键更多操作 · 拖拽到画布可作为子流程调用`}
+              title={`flows/${flow.id}.yaml\n右键更多操作 · 拖拽到画布可作为子流程调用`}
               className={`group flex items-center gap-1.5 pr-2 py-1 text-[12px] cursor-pointer select-none rounded-sm transition-colors ${
                 isActive
                   ? "bg-zinc-200/75 text-zinc-900 font-medium"
@@ -451,7 +451,7 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
   const harnessSessions: HarnessSessionSummary[] = tree?.harness_sessions || [];
   const sessionFlowGroups = useMemo(() => {
     const flowNameMap = new Map<string, string>();
-    for (const f of tree?.flows || []) flowNameMap.set(f.id, f.name);
+    for (const f of tree?.flows || []) flowNameMap.set(f.id, f.id);
     const map = new Map<string, { flowId: string; flowName: string; sessions: HarnessSessionSummary[] }>();
     for (const s of harnessSessions) {
       const fid = String(s.flow_id || "").trim();

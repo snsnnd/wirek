@@ -105,7 +105,7 @@ const FlowFolderCascade: React.FC<{
           >
             <GitBranch className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
             <div className="min-w-0 flex-1">
-              <div className="text-xs font-medium text-zinc-800 truncate">{f.name}</div>
+              <div className="text-xs font-medium text-zinc-800 truncate">{f.id}</div>
               <div className="text-[10px] font-mono text-indigo-500 truncate">{base}.yaml</div>
             </div>
           </button>
@@ -276,7 +276,7 @@ export const CascadingAddMenu: React.FC<CascadingAddMenuProps> = ({
   const searchResults = useMemo(() => {
     if (!trimmed) return [];
     const flowHits = callableFlows
-      .filter((f) => `${f.id} ${f.name}`.toLowerCase().includes(trimmed))
+      .filter((f) => f.id.toLowerCase().includes(trimmed))
       .map((f) => ({ kind: "flow" as const, key: `f:${f.id}`, flow: f }));
     const ifaceHits: Array<{
       kind: "interface";
@@ -394,7 +394,7 @@ export const CascadingAddMenu: React.FC<CascadingAddMenuProps> = ({
                   >
                     <GitBranch className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
                     <div className="min-w-0 flex-1">
-                      <div className="text-xs font-medium text-zinc-800 truncate">{hit.flow.name}</div>
+                      <div className="text-xs font-medium text-zinc-800 truncate">{hit.flow.id}</div>
                       <div className="text-[10px] font-mono text-indigo-500 truncate">
                         {hit.flow.id}.yaml
                       </div>

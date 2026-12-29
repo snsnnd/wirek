@@ -320,10 +320,11 @@ def list_flows(q: str = "", project_id: str = "hub", root_dir: Path | None = Non
         folder = p.relative_to(fd).parent.as_posix()
         if folder == ".":
             folder = ""
-        name = str(d.get("name") or fid)
+        raw_name = str(d.get("name") or fid)
+        name = fid
         desc = str(d.get("description") or "")
         tags = [str(t) for t in (d.get("tags") or []) if t]
-        category = infer_category(d, fid, name, tags, rules=cat_rules)
+        category = infer_category(d, fid, raw_name, tags, rules=cat_rules)
         if ql and ql not in f"{fid} {name} {desc} {category} {' '.join(tags)}".lower():
             continue
         nodes = d.get("nodes") or []
@@ -365,7 +366,8 @@ def load_flow(fid: str, project_id: str = "hub", root_dir: Path | None = None) -
     d = yaml.safe_load(p.read_text(encoding="utf-8-sig")) or {}
     d.setdefault("id", fid)
     d["project_id"] = project_id
-    d.setdefault("name", fid)
+    # 流程名称统一等同于文件名 / 流程 ID（避免显示名称与文件名不一致）
+    d["name"] = fid
     d.setdefault("description", "")
     d.setdefault("mode", "once")
     d.setdefault("resources", {})
@@ -403,12 +405,10 @@ def save_flow(data: dict[str, Any], project_id: str = "hub", root_dir: Path | No
     fpath = _flow_path(fid, project_id, root_dir=root_dir)
     existed = fpath.is_file()
     old_order: int | None = None
-    old_name: str | None = None
     if existed:
         try:
             old_data = yaml.safe_load(fpath.read_text(encoding="utf-8-sig")) or {}
             old_order = _parse_order(old_data.get("order"))
-            old_name = str(old_data.get("name") or fid)
         except Exception:
             old_order = None
 
@@ -416,7 +416,7 @@ def save_flow(data: dict[str, Any], project_id: str = "hub", root_dir: Path | No
     payload.pop("_linear", None)
     payload["id"] = fid
     payload["project_id"] = project_id
-    payload.setdefault("name", fid)
+    payload["name"] = fid
     payload.setdefault("mode", "once")
     payload.setdefault("resources", {})
     payload.setdefault("nodes", [])
@@ -440,12 +440,6 @@ def save_flow(data: dict[str, Any], project_id: str = "hub", root_dir: Path | No
         yaml.safe_dump(payload, allow_unicode=True, sort_keys=False),
         encoding="utf-8",
     )
-    new_name = str(payload.get("name") or fid)
-    if old_name is not None and old_name != new_name:
-        try:
-            propagate_flow_references(project_id, fid, fid, old_name, new_name, root_dir=root_dir)
-        except Exception:
-            pass
     return payload
 
 

@@ -42,52 +42,50 @@ class ExplorerOpsTests(unittest.TestCase):
             self.assertTrue(res2["ok"])
             self.assertFalse((sdir / "notes" / "sub").exists())
 
-    def test_saving_display_name_updates_call_flow_node_label(self) -> None:
+    def test_flow_name_equals_file_id_and_rename_updates_references_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             save_project(root, {"id": "demo", "name": "Demo"})
-            flow_store.save_flow(
-                {"id": "child", "name": "Child Old", "nodes": [], "edges": []},
+            child = flow_store.save_flow(
+                {"id": "child", "name": "Child Display", "nodes": [], "edges": []},
                 project_id="demo", root_dir=root,
             )
+            # 流程显示名称统一等于文件名 / 流程 ID
+            self.assertEqual(child["name"], "child")
+            self.assertEqual(flow_store.load_flow("child", project_id="demo", root_dir=root)["name"], "child")
+
             flow_store.save_flow(
                 {
                     "id": "parent",
                     "name": "Parent",
                     "nodes": [
                         {
-                            "id": "call1",
+                            "id": "call_default",
                             "action": "control.call_flow",
-                            "label": "Child Old",
+                            "label": "child",
                             "params": {"flow_id": "child"},
-                        }
+                        },
+                        {
+                            "id": "call_custom",
+                            "action": "control.call_flow",
+                            "label": "本地自定义标题",
+                            "params": {"flow_id": "child"},
+                        },
                     ],
                     "edges": [],
                 },
                 project_id="demo", root_dir=root,
             )
-            # 修改子流程显示名称 -> 父流程中自动生成的 label 同步刷新
-            flow_store.save_flow(
-                {
-                    "id": "child",
-                    "name": "Child New",
-                    "nodes": [],
-                    "edges": [],
-                },
-                project_id="demo", root_dir=root,
-            )
             parent_path = root / "projects" / "demo" / "flows" / "parent.yaml"
-            parent = yaml.safe_load(parent_path.read_text(encoding="utf-8"))
-            call_node = parent["nodes"][0]
-            self.assertEqual(call_node["params"]["flow_id"], "child")
-            self.assertEqual(call_node["label"], "Child New")
-
-            # 流程 ID 重命名时同步更新引用
             flow_store.propagate_flow_references(
-                "demo", "child", "child_v2", "Child New", "Child New", root_dir=root
+                "demo", "child", "child_v2", "child", "child_v2", root_dir=root
             )
             parent2 = yaml.safe_load(parent_path.read_text(encoding="utf-8"))
+            # 引用 flow_id 同步更新；默认标题更新；用户自定义本地标题保留
             self.assertEqual(parent2["nodes"][0]["params"]["flow_id"], "child_v2")
+            self.assertEqual(parent2["nodes"][0]["label"], "child_v2")
+            self.assertEqual(parent2["nodes"][1]["params"]["flow_id"], "child_v2")
+            self.assertEqual(parent2["nodes"][1]["label"], "本地自定义标题")
 
 
 if __name__ == "__main__":

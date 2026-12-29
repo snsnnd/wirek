@@ -685,10 +685,25 @@ export function App() {
         await api.createFlowFolder(projectId, fp);
         await loadWorkspace(projectId, false);
       } else if (createModal.kind === "flow") {
-        const fid = createModal.prefix ? `${createModal.prefix}/${val}` : val;
+        const rawFid = (createModal.prefix ? `${createModal.prefix}/${val}` : val).replace(/\.(yaml|yml)$/i, "");
+        const dupFlow = (tree?.flows || []).some(
+          (f) => f.id.toLowerCase() === rawFid.toLowerCase()
+        );
+        if (dupFlow) {
+          setCreateError(`流程已存在：${rawFid}（请换一个名称，避免覆盖已有流程）`);
+          return;
+        }
+        const dupFolder = (tree?.flow_folders || []).some(
+          (p) => p.toLowerCase() === rawFid.toLowerCase()
+        );
+        if (dupFolder) {
+          setCreateError(`同名文件夹已存在：${rawFid}`);
+          return;
+        }
+        const fid = rawFid;
         await api.saveFlow(projectId, {
           id: fid,
-          name: val.split("/").pop() || val,
+          name: fid,
           nodes: [],
           edges: [],
         });
@@ -714,13 +729,38 @@ export function App() {
         }
         const fullStem = createModal.prefix ? `${createModal.prefix}/${stemRaw}` : stemRaw;
         const targetName = ext === ".py" ? fullStem : `${fullStem}${ext}`;
+        const targetRelPath = ext === ".py" ? `${fullStem}.py` : `${fullStem}${ext}`;
+        const dupScript = (tree?.scripts || []).some((s) => {
+          const rel = (s.rel_path || s.filename || "").toLowerCase();
+          const canon = String(s.name || "").toLowerCase();
+          return rel === targetRelPath.toLowerCase() || canon === targetName.toLowerCase();
+        });
+        if (dupScript) {
+          setCreateError(`文件已存在：scripts/${targetRelPath}（不会覆盖已有文件）`);
+          return;
+        }
+        const dupScriptFolder = (tree?.script_folders || []).some(
+          (p) => p.toLowerCase() === fullStem.toLowerCase()
+        );
+        if (dupScriptFolder) {
+          setCreateError(`同名文件夹已存在：scripts/${fullStem}`);
+          return;
+        }
         const base = fullStem.includes("/") ? fullStem.slice(fullStem.lastIndexOf("/") + 1) : fullStem;
         const template = buildScriptTemplate(ext, base);
         const saved = await api.saveScript(projectId, targetName, template, true);
         await loadWorkspace(projectId, false);
         openScriptTab(saved.name || targetName);
       } else if (createModal.kind === "env") {
-        const clean = val.replace(/\.(yaml|yml)$/i, "");
+        const clean = val.replace(/\.(yaml|yml)$/i, "").trim();
+        if (!clean) {
+          setCreateError("环境名称不能为空");
+          return;
+        }
+        if ((tree?.environments || []).some((e) => e.name.toLowerCase() === clean.toLowerCase())) {
+          setCreateError(`环境已存在：${clean}（不会覆盖已有环境配置）`);
+          return;
+        }
         await api.saveEnv(projectId, clean, { description: "", vars: {}, resources: {} });
         await loadWorkspace(projectId, false);
         openEnvTab(clean);

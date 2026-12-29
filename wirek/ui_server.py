@@ -1097,7 +1097,6 @@ def api_project_rename_item(project_id: str, req: RenameItemReq):
                 raise HTTPException(404, f"流程不存在: {req.old_id}")
             old_data = flow_store.load_flow(req.old_id, project_id=project_id)
             old_canonical = str(old_data.get("id") or req.old_id)
-            old_name = str(old_data.get("name") or old_canonical)
             new_id = flow_store._safe_id(req.new_id)
             new_p = flow_store._flow_path(new_id, project_id)
             if new_p.exists() and new_p != old_p:
@@ -1105,13 +1104,13 @@ def api_project_rename_item(project_id: str, req: RenameItemReq):
             new_p.parent.mkdir(parents=True, exist_ok=True)
             data = dict(old_data)
             data["id"] = new_id
-            saved = flow_store.save_flow(data, project_id=project_id)
+            data["name"] = new_id
+            flow_store.save_flow(data, project_id=project_id)
             if old_p != new_p and old_p.is_file():
                 old_p.unlink()
-            new_name = str(saved.get("name") or old_name)
-            if old_canonical != new_id or old_name != new_name:
+            if old_canonical != new_id:
                 flow_store.propagate_flow_references(
-                    project_id, old_canonical, new_id, old_name, new_name, root_dir=_root()
+                    project_id, old_canonical, new_id, old_canonical, new_id, root_dir=_root()
                 )
             return {"ok": True, "kind": "flow", "old_id": old_canonical, "new_id": new_id}
         if kind == "script":

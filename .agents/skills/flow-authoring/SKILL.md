@@ -119,7 +119,9 @@ When a flow mutates real hardware, device parameters, or shared state:
 
 ### Resource Explorer & Subflow Reference Sync
 - Flow/script folders can be deleted recursively from the context menu (with confirmation); open tabs inside the deleted folder are closed.
-- Saving a flow display name auto-updates `control.call_flow` node labels in other flows when the label was the old name; renaming a flow ID auto-updates `flow_id` references in other flows and open parents refresh via file-watch.
+- Flow name is unified with the file name / flow ID (`name == id`); the Flow Settings panel no longer edits a separate display name. Renaming a flow ID updates `flow_id` references in other flows, updates default node labels that matched the old ID, preserves custom local node labels, and open parents refresh via file-watch.
+- A `control.call_flow` node title in a parent flow is a local alias only; editing it never modifies the child flow file.
+- Creating a flow/script/env that already exists is rejected with an error instead of silently overwriting the existing file.
 - Switching away from a dirty flow tab now prompts before discarding unsaved changes (FlowCanvasPane reloads from disk when remounted).
 - Session history Flow group rows support right-click: open flow, new session, copy flow ID.
 - Tool-to-tool `out` connection inside a capability subtree means progressive unlock: downstream tool becomes callable only after upstream succeeds; parallel tools attached directly to Agent `cap`/same portal are available together.

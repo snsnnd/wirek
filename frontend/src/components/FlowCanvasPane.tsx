@@ -997,7 +997,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         type: "flowNode",
         position,
         data: {
-          label: target.name || target.id,
+          label: target.id,
           action: "control.call_flow",
           color: "#4f46e5",
           save_as: "",
@@ -1357,7 +1357,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     return {
       ...base,
       id: flowId,
-      name: flowDoc?.name || flowId,
+      name: flowId,
       description: flowDoc?.description || "",
       category: flowDoc?.category || "",
       default_env: flowDoc?.default_env || "",
@@ -1919,7 +1919,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       showToast(`运行异常: ${err.message || String(err)}`);
       onRunOutput({
         flow_id: flowId,
-        flow_name: flowDoc?.name || flowId,
+        flow_name: flowId,
         ok: false,
         finished_at: new Date().toLocaleTimeString(),
         error: err.message || String(err),
@@ -2154,7 +2154,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   const filteredCallableFlows = useMemo(() => {
     const q = paletteQuery.trim().toLowerCase();
     if (!q) return callableFlows;
-    return callableFlows.filter((f) => `${f.id} ${f.name}`.toLowerCase().includes(q));
+    return callableFlows.filter((f) => f.id.toLowerCase().includes(q));
   }, [callableFlows, paletteQuery]);
 
   const paletteEntries: PaletteEntry[] = useMemo(
@@ -2462,15 +2462,16 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               </button>
             </div>
             <div className="space-y-1">
-              <label className="text-[11px] text-zinc-500">显示名称</label>
-              <input
-                value={flowDoc?.name || ""}
-                onChange={(e) => {
-                  setDirty(true);
-                  setFlowDoc((d) => (d ? { ...d, name: e.target.value } : d));
-                }}
-                className="w-full px-2.5 py-1.5 text-xs border border-zinc-200 rounded-md focus:outline-none focus:ring-1 focus:ring-indigo-500"
-              />
+              <label className="text-[11px] text-zinc-500">流程文件（名称与文件名一致）</label>
+              <div
+                title={`flows/${flowId}.yaml`}
+                className="w-full px-2.5 py-1.5 text-xs font-mono text-zinc-600 bg-zinc-50 border border-zinc-200 rounded-md truncate"
+              >
+                flows/{flowId}.yaml
+              </div>
+              <div className="text-[10px] text-zinc-400 leading-relaxed">
+                重命名请在左侧资源管理器右键流程；子流程节点在画布上的标题可单独修改，仅影响当前流程显示。
+              </div>
             </div>
             <div className="space-y-1.5">
               <label className="text-[11px] text-zinc-500">运行模式 (mode)</label>
@@ -3040,14 +3041,14 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                         onChange={(fid) => {
                           const found = allFlows.find((f) => f.id === fid);
                           updateInspectedParam("flow_id", fid);
-                          if (found) updateInspectedNode({ label: found.name });
+                          if (found) updateInspectedNode({ label: found.id });
                         }}
                         ariaLabel="选择项目子流程"
                         options={[
                           { value: "", label: "-- 选择项目子流程 --" },
                           ...callableFlows.map((f) => ({
                             value: f.id,
-                            label: `${f.id}.yaml (${f.name})`,
+                            label: `${f.id}.yaml`,
                           })),
                         ]}
                         className="w-full px-2.5 py-1.5 text-xs font-mono text-zinc-700 border border-indigo-200 bg-indigo-50/30 rounded-lg transition-colors hover:border-indigo-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400"
@@ -3189,7 +3190,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                                   { value: "", label: "-- 选择项目子流程 --" },
                                   ...allFlows.map((f) => ({
                                     value: f.id,
-                                    label: `${f.id}.yaml (${f.name})`,
+                                    label: `${f.id}.yaml`,
                                   })),
                                 ]}
                                 className="w-full px-2 py-1.5 text-xs font-mono text-zinc-700 border border-zinc-200 rounded-lg bg-white transition-colors hover:border-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400"
