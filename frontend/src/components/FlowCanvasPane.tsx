@@ -31,6 +31,7 @@ import {
   FlipVertical2,
   GitBranch,
   LayoutGrid,
+  Loader2,
   Maximize2,
   Minimize2,
   Pin,
@@ -55,6 +56,7 @@ import { CodeEditor } from "./CodeEditor";
 import { FlowNodeCard, FlowNodeData } from "./FlowNodeCard";
 import { StructuredOutputView } from "./StructuredOutputView";
 import { Select } from "./Select";
+import { NodeBottomStack, NODE_BOTTOM_ORDER, getNodeBottomStackRect } from "./NodeBottomStack";
 import { AgentWorkbenchModal, LiveWorkingBanner, isAgentOutput } from "./AgentOutputPanel";
 
 function portBadgeClasses(
@@ -1666,14 +1668,12 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       const popH = 340;
       const rawLeft = nRect.left - cRect.left + nRect.width / 2 - popW / 2;
       const left = Math.max(12, Math.min(rawLeft, cRect.width - popW - 12));
-      const hasBottomSlot = Boolean(nodeEl.querySelector('[data-node-bottom-slot="true"]'));
-      const pinnedEl = pendingDecision.node_id
-        ? (container.querySelector(`[data-below-output="${CSS.escape(pendingDecision.node_id)}"]`) as HTMLElement | null)
+      const stackRect = pendingDecision.node_id
+        ? getNodeBottomStackRect(container, pendingDecision.node_id)
         : null;
-      const pinnedRect = pinnedEl?.getBoundingClientRect();
-      const belowTop = pinnedRect
-        ? pinnedRect.bottom - cRect.top + 12
-        : nRect.bottom - cRect.top + (hasBottomSlot ? 38 : 12);
+      const belowTop = stackRect
+        ? stackRect.bottom - cRect.top + 12
+        : nRect.bottom - cRect.top + 12;
       const aboveTop = nRect.top - cRect.top - popH - 12;
       if (belowTop + 220 <= cRect.height) {
         setDecisionAnchor({ left, top: Math.max(12, belowTop), placement: "bottom" });
@@ -3877,128 +3877,169 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
           </div>
         )}
 
-        {/* Pinned live output popups in canvas coordinates (scale with node/canvas) */}
+        {/* 通用节点底部堆叠层：状态/Token 徽章 → 固定输出弹窗 → 未来扩展层 */}
         <ViewportPortal>
-          {pinnedBelowNodeIds.map((nid) => {
-            const outNode = nodes.find((n) => n.id === nid);
-            if (!outNode) return null;
+          {nodes.map((n) => {
+            const nid = n.id;
             const internal = nodeLookup?.get?.(nid) as any;
             const pos =
               internal?.internals?.positionAbsolute ||
               internal?.position ||
-              outNode.position;
+              n.position;
             const nodeW = Math.max(
               220,
-              internal?.measured?.width || outNode.measured?.width || 240
+              internal?.measured?.width || n.measured?.width || 240
             );
             const nodeH = Math.max(
               52,
-              internal?.measured?.height || outNode.measured?.height || 72
+              internal?.measured?.height || n.measured?.height || 72
             );
-            const outStep = nodeOutputs[nid];
-            const rawOutForSlot =
-              outStep?.meta?.body_json ?? outStep?.actual ?? outStep?.output;
-            const outUsageForSlot =
-              rawOutForSlot &&
-              typeof rawOutForSlot === "object" &&
-              rawOutForSlot.usage &&
-              typeof rawOutForSlot.usage === "object"
-                ? rawOutForSlot.usage
+            const stackItems: Array<{ key: string; order: number; content: React.ReactNode }> = [];
+            const st = nodeOutputs[nid];
+            const act = st?.meta?.body_json ?? st?.actual ?? st?.output;
+            const usage = act && typeof act === "object" && act.usage && typeof act.usage === "object" ? act.usage : null;
+            const inTok = usage ? Number(usage.input_tokens ?? usage.prompt_tokens ?? 0) : 0;
+            const outTok = usage ? Number(usage.output_tokens ?? usage.completion_tokens ?? 0) : 0;
+            const totTok = usage ? Number(usage.total_tokens ?? (inTok + outTok)) : 0;
+            const pinnedTokenSummary =
+              pinnedTokenNodeIds.includes(nid) && usage && (inTok > 0 || outTok > 0 || totTok > 0)
+                ? {
+                    input: inTok,
+                    output: outTok,
+                    total: totTok,
+                    turns: typeof act.turns === "number" ? act.turns : undefined,
+                  }
                 : null;
-            const outIn = outUsageForSlot
-              ? Number(outUsageForSlot.input_tokens ?? outUsageForSlot.prompt_tokens ?? 0)
-              : 0;
-            const outOut = outUsageForSlot
-              ? Number(outUsageForSlot.output_tokens ?? outUsageForSlot.completion_tokens ?? 0)
-              : 0;
-            const outTotal = outUsageForSlot
-              ? Number(outUsageForSlot.total_tokens ?? outIn + outOut)
-              : 0;
-            const hasTokenBadge =
-              pinnedTokenNodeIds.includes(nid) && outTotal > 0;
-            const hasBottomSlot =
-              outNode.data.status === "running" || hasTokenBadge;
-            // 节点下方槽位（运行提示 / Token 徽章）占用约 26~30 画布像素，输出弹窗依次排在其下方
-            const bottomSlotExtra = hasBottomSlot ? 30 : 0;
-            const outputTop = pos.y + nodeH + 8 + bottomSlotExtra;
-            return (
-              <div
-                key={`below_output_${nid}`}
-                data-below-output={nid}
-                onClick={(e) => e.stopPropagation()}
-                style={{
-                  position: "absolute",
-                  transform: `translate(${pos.x}px, ${outputTop}px)`,
-                  width: `${nodeW}px`,
-                  maxHeight: 240,
-                  pointerEvents: "all",
-                }}
-                className="nodrag nopan nowheel z-10 bg-white/98 border border-emerald-200/90 rounded-xl shadow-xl shadow-zinc-900/10 flex flex-col overflow-hidden"
-              >
-                <div className="px-2.5 py-1.5 bg-emerald-50/70 border-b border-emerald-100 flex items-center justify-between gap-1.5 shrink-0">
-                  <div className="flex items-center gap-1 min-w-0">
-                    <Terminal className="w-3 h-3 text-emerald-600 shrink-0" />
-                    <div className="min-w-0">
-                      <div className="text-[11px] font-semibold text-zinc-900 truncate">
-                        {outNode.data.label || outNode.data.action}
-                      </div>
-                      <div className="text-[9px] font-mono text-zinc-400 truncate">
-                        {outNode.data.action} · #{outNode.id}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
+            if (n.data.status === "running" || pinnedTokenSummary) {
+              stackItems.push({
+                key: "status-token",
+                order: NODE_BOTTOM_ORDER.STATUS,
+                content:
+                  n.data.status === "running" ? (
+                    <span
+                      data-node-bottom-slot="true"
+                      title={nodeLiveActivity[nid] || "正在工作..."}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-blue-50/95 border border-blue-200 text-blue-700 shadow-xs text-[10px] font-medium max-w-[240px]"
+                    >
+                      <Loader2 className="w-2.5 h-2.5 shrink-0 animate-spin" />
+                      <span className="truncate">{nodeLiveActivity[nid] || "正在工作..."}</span>
+                    </span>
+                  ) : pinnedTokenSummary ? (
                     <button
                       type="button"
-                      title="打开该节点属性栏"
-                      onClick={() => {
-                        setSelectedNodeId(outNode.id);
-                        setInspectedNodeId(outNode.id);
+                      data-node-bottom-slot="true"
+                      title="点击查看节点输出"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDetachedOutputNodeId(nid);
+                        if (inspectedNodeId === nid) setShowOutputCol(false);
                       }}
-                      className="px-1 py-0.5 rounded-md text-[10px] text-zinc-500 hover:text-zinc-900 hover:bg-white/80"
+                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-violet-50/95 border border-violet-200/90 text-violet-800 shadow-xs text-[10px] font-mono hover:bg-violet-100 transition-colors"
                     >
-                      属性
+                      <span>↑{pinnedTokenSummary.input ?? 0}</span>
+                      <span>↓{pinnedTokenSummary.output ?? 0}</span>
+                      <span className="text-violet-300">·</span>
+                      <strong className="text-violet-950">{pinnedTokenSummary.total ?? 0} tok</strong>
+                      {typeof pinnedTokenSummary.turns === "number" && pinnedTokenSummary.turns > 0 && (
+                        <>
+                          <span className="text-violet-300">·</span>
+                          <span>{pinnedTokenSummary.turns}轮</span>
+                        </>
+                      )}
                     </button>
-                    <button
-                      type="button"
-                      title="取消节点下方固定"
-                      onClick={() => toggleBelowPin(nid)}
-                      className="p-1 rounded-md text-zinc-400 hover:text-zinc-700 hover:bg-white/80"
-                    >
-                      <PinOff className="w-3 h-3" />
-                    </button>
+                  ) : null,
+              });
+            }
+            if (pinnedBelowNodeIds.includes(nid)) {
+              const outStep = nodeOutputs[nid];
+              stackItems.push({
+                key: "pinned-output",
+                order: NODE_BOTTOM_ORDER.PINNED_OUTPUT,
+                content: (
+                  <div
+                    data-below-output={nid}
+                    onClick={(e) => e.stopPropagation()}
+                    style={{ width: "100%", maxHeight: 240 }}
+                    className="nodrag nopan nowheel bg-white/98 border border-emerald-200/90 rounded-xl shadow-xl shadow-zinc-900/10 flex flex-col overflow-hidden"
+                  >
+                    <div className="px-2.5 py-1.5 bg-emerald-50/70 border-b border-emerald-100 flex items-center justify-between gap-1.5 shrink-0">
+                      <div className="flex items-center gap-1 min-w-0">
+                        <Terminal className="w-3 h-3 text-emerald-600 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-semibold text-zinc-900 truncate">
+                            {n.data.label || n.data.action}
+                          </div>
+                          <div className="text-[9px] font-mono text-zinc-400 truncate">
+                            {n.data.action} · #{nid}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          title="打开该节点属性栏"
+                          onClick={() => {
+                            setSelectedNodeId(nid);
+                            setInspectedNodeId(nid);
+                          }}
+                          className="px-1 py-0.5 rounded-md text-[10px] text-zinc-500 hover:text-zinc-900 hover:bg-white/80"
+                        >
+                          属性
+                        </button>
+                        <button
+                          type="button"
+                          title="取消节点下方固定"
+                          onClick={() => toggleBelowPin(nid)}
+                          className="p-1 rounded-md text-zinc-400 hover:text-zinc-700 hover:bg-white/80"
+                        >
+                          <PinOff className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex-1 overflow-auto p-2 bg-zinc-50/50">
+                      {!outStep && n.data.status === "running" ? (
+                        <div className="py-2">
+                          <LiveWorkingBanner label="正在执行当前节点，结果将实时更新..." />
+                        </div>
+                      ) : !outStep ? (
+                        <div className="h-16 flex flex-col items-center justify-center text-center text-[10px] text-zinc-400 gap-1">
+                          <Terminal className="w-3.5 h-3.5 text-zinc-300" />
+                          <div>尚未运行此节点</div>
+                        </div>
+                      ) : (
+                        <StructuredOutputView
+                          value={outStep.meta?.body_json ?? outStep.actual ?? outStep.output ?? {}}
+                          saveAs={n.data.save_as}
+                          metrics={outStep.metrics}
+                          charts={outStep.meta?.charts}
+                          attachments={outStep.attachments}
+                          meta={outStep.meta}
+                          savedFileUrls={outStep.saved_file_urls}
+                          error={outStep.error}
+                          branch={outStep.branch}
+                          tokenPinned={pinnedTokenNodeIds.includes(nid)}
+                          onTogglePinToken={() => togglePinTokenNode(nid)}
+                          isRunning={n.data.status === "running"}
+                          nodeLabel={n.data.label || n.data.action}
+                          onCopied={(txt) => showToast(`已复制 ${txt.slice(0, 32)}`)}
+                        />
+                      )}
+                    </div>
                   </div>
-                </div>
-                <div className="flex-1 overflow-auto p-2 bg-zinc-50/50">
-                  {!outStep && outNode.data.status === "running" ? (
-                    <div className="py-2">
-                      <LiveWorkingBanner label="正在执行当前节点，结果将实时更新..." />
-                    </div>
-                  ) : !outStep ? (
-                    <div className="h-16 flex flex-col items-center justify-center text-center text-[10px] text-zinc-400 gap-1">
-                      <Terminal className="w-3.5 h-3.5 text-zinc-300" />
-                      <div>尚未运行此节点</div>
-                    </div>
-                  ) : (
-                    <StructuredOutputView
-                      value={outStep.meta?.body_json ?? outStep.actual ?? outStep.output ?? {}}
-                      saveAs={outNode.data.save_as}
-                      metrics={outStep.metrics}
-                      charts={outStep.meta?.charts}
-                      attachments={outStep.attachments}
-                      meta={outStep.meta}
-                      savedFileUrls={outStep.saved_file_urls}
-                      error={outStep.error}
-                      branch={outStep.branch}
-                      tokenPinned={pinnedTokenNodeIds.includes(outNode.id)}
-                      onTogglePinToken={() => togglePinTokenNode(outNode.id)}
-                      isRunning={outNode.data.status === "running"}
-                      nodeLabel={outNode.data.label || outNode.data.action}
-                      onCopied={(txt) => showToast(`已复制 ${txt.slice(0, 32)}`)}
-                    />
-                  )}
-                </div>
-              </div>
+                ),
+              });
+            }
+            // 后续新增节点底部浮层只需按 order push 到 stackItems，无需再手算纵向偏移
+            return (
+              <NodeBottomStack
+                key={`node_bottom_stack_${nid}`}
+                nodeId={nid}
+                x={pos.x}
+                y={pos.y}
+                width={nodeW}
+                height={nodeH}
+                items={stackItems}
+              />
             );
           })}
         </ViewportPortal>
@@ -4310,27 +4351,12 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         <ReactFlow
           nodes={nodes.map((n) => {
             const st = nodeOutputs[n.id];
-            const act = st?.meta?.body_json ?? st?.actual ?? st?.output;
-            const usage = act && typeof act === "object" && act.usage && typeof act.usage === "object" ? act.usage : null;
-            const inTok = usage ? Number(usage.input_tokens ?? usage.prompt_tokens ?? 0) : 0;
-            const outTok = usage ? Number(usage.output_tokens ?? usage.completion_tokens ?? 0) : 0;
-            const totTok = usage ? Number(usage.total_tokens ?? (inTok + outTok)) : 0;
-            const pinnedTokenSummary =
-              pinnedTokenNodeIds.includes(n.id) && usage && (inTok > 0 || outTok > 0 || totTok > 0)
-                ? {
-                    input: inTok,
-                    output: outTok,
-                    total: totTok,
-                    turns: typeof act.turns === "number" ? act.turns : undefined,
-                  }
-                : null;
             return {
               ...n,
               data: {
                 ...n.data,
                 hasOutput: Boolean(st),
                 liveActivity: nodeLiveActivity[n.id] || "",
-                pinnedTokenSummary,
                 onOpenOutputOnly: () => {
                   setDetachedOutputNodeId(n.id);
                   if (inspectedNodeId === n.id) setShowOutputCol(false);

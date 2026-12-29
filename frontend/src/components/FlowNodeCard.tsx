@@ -15,12 +15,6 @@ export interface FlowNodeData extends Record<string, unknown> {
   scriptName?: string;
   onJumpSubflow?: (flowId: string) => void;
   onJumpScript?: (scriptName: string) => void;
-  pinnedTokenSummary?: {
-    input?: number;
-    output?: number;
-    total?: number;
-    turns?: number;
-  } | null;
   hasOutput?: boolean;
   onOpenOutputOnly?: () => void;
   liveActivity?: string;
@@ -290,46 +284,6 @@ export const FlowNodeCard: React.FC<NodeProps> = ({ id, data, selected, dragging
         })
       )}
 
-      {/* 节点底部统一挂载槽（运行中动态提示 / 固定 Token 徽章；审批弹窗复用同一底部锚点并自动避让） */}
-      {(d.status === "running" || d.pinnedTokenSummary) && (
-        <div
-          data-node-bottom-slot="true"
-          className={`absolute left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 whitespace-nowrap ${flipY ? "bottom-full mb-1.5" : "top-full mt-1.5"}`}
-        >
-          {d.status === "running" ? (
-            <span
-              title={d.liveActivity || "正在工作..."}
-              className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-blue-50/95 border border-blue-200 text-blue-700 shadow-xs text-[10px] font-medium max-w-[240px]"
-            >
-              <Loader2 className="w-2.5 h-2.5 shrink-0 animate-spin" />
-              <span className="truncate">{d.liveActivity || "正在工作..."}</span>
-            </span>
-          ) : (
-            d.pinnedTokenSummary && (
-              <button
-                type="button"
-                title="点击查看节点输出"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  d.onOpenOutputOnly?.();
-                }}
-                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-violet-50/95 border border-violet-200/90 text-violet-800 shadow-xs text-[10px] font-mono hover:bg-violet-100 transition-colors"
-              >
-                <span>↑{d.pinnedTokenSummary.input ?? 0}</span>
-                <span>↓{d.pinnedTokenSummary.output ?? 0}</span>
-                <span className="text-violet-300">·</span>
-                <strong className="text-violet-950">{d.pinnedTokenSummary.total ?? 0} tok</strong>
-                {typeof d.pinnedTokenSummary.turns === "number" && d.pinnedTokenSummary.turns > 0 && (
-                  <>
-                    <span className="text-violet-300">·</span>
-                    <span>{d.pinnedTokenSummary.turns}轮</span>
-                  </>
-                )}
-              </button>
-            )
-          )}
-        </div>
-      )}
     </div>
   );
 };
