@@ -587,11 +587,17 @@ export const HarnessContextOutputView: React.FC<{
         </div>
 
         <div className="grid grid-cols-3 gap-2">
-          <div className="rounded-md bg-white border border-zinc-200/80 px-2.5 py-1.5">
+          <div
+            className="rounded-md bg-white border border-zinc-200/80 px-2.5 py-1.5"
+            title="上下文 messages 数组的条数：包含用户消息、助手回复（可能含 tool_calls）与工具返回消息，不等同于对话轮数；system 提示词不计入此数字"
+          >
             <div className="text-[10px] text-zinc-400">消息条数</div>
             <div className="text-sm font-mono font-semibold text-zinc-800">{data.messages_count ?? 0}</div>
           </div>
-          <div className="rounded-md bg-white border border-zinc-200/80 px-2.5 py-1.5">
+          <div
+            className="rounded-md bg-white border border-zinc-200/80 px-2.5 py-1.5"
+            title="本地按字符粗略估算的当前上下文 Token（ASCII 约 4 字符/token，非 ASCII 约 1.5 token/字符），用于自动压缩阈值，不等于模型 API 实际计费 Token"
+          >
             <div className="text-[10px] text-zinc-400">估算 Token</div>
             <div className="text-sm font-mono font-semibold text-violet-700">{data.estimated_tokens ?? 0}</div>
           </div>
@@ -605,10 +611,13 @@ export const HarnessContextOutputView: React.FC<{
         </div>
 
         {(turns > 0 || usageTotal > 0) && (
-          <div className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-white/90 border border-violet-200/70 text-[10.5px] text-zinc-600">
-            <span>轮次 {turns}</span>
+          <div
+            className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-white/90 border border-violet-200/70 text-[10.5px] text-zinc-600"
+            title="实际 Token 来自模型 API 每次响应的 usage 累加（含多轮请求重复发送的上下文）；轮次为模型调用轮数"
+          >
+            <span>模型轮次 {turns}</span>
             <span className="font-mono">
-              实际 Token：↑{usageIn} ↓{usageOut} · 总 {usageTotal}
+              实际 Token（API 累计）：↑{usageIn} ↓{usageOut} · 总 {usageTotal}
             </span>
           </div>
         )}
