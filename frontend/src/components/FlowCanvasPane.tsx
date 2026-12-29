@@ -18,7 +18,6 @@ import {
   useEdgesState,
   useNodesState,
   useReactFlow,
-  useViewport,
 } from "@xyflow/react";
 import {
   ArrowUpRight,
@@ -229,7 +228,6 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   onSaved,
 }) => {
   const { screenToFlowPosition, fitView } = useReactFlow();
-  const viewport = useViewport();
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const lastMouseRef = useRef<{ clientX: number; clientY: number } | null>(null);
 
@@ -308,8 +306,9 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     }
   }, [pinStorageKey]);
 
-  // 节点下方固定实时输出弹窗
+  // 节点下方固定实时输出弹窗（固定屏幕位置，不随画布缩放/平移移动，可拖动调整）
   const belowPinStorageKey = `wirek_below_outputs:${projectId}:${flowId}`;
+  const belowPinPosStorageKey = `wirek_below_output_positions:${projectId}:${flowId}`;
   const [pinnedBelowNodeIds, setPinnedBelowNodeIds] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem(`wirek_below_outputs:${projectId}:${flowId}`);
@@ -319,9 +318,19 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       return [];
     }
   });
-  const [pinnedBelowRects, setPinnedBelowRects] = useState<
+  const [pinnedBelowPositions, setPinnedBelowPositions] = useState<
     Record<string, { left: number; top: number }>
-  >({});
+  >(() => {
+    try {
+      const raw = localStorage.getItem(`wirek_below_output_positions:${projectId}:${flowId}`);
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? parsed
+        : {};
+    } catch {
+      return {};
+    }
+  });
 
   useEffect(() => {
     try {
@@ -329,26 +338,111 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       const parsed = raw ? JSON.parse(raw) : [];
       const ids = Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : [];
       setPinnedBelowNodeIds(ids);
+      const rawPos = localStorage.getItem(belowPinPosStorageKey);
+      const parsedPos = rawPos ? JSON.parse(rawPos) : {};
+      setPinnedBelowPositions(
+        parsedPos && typeof parsedPos === "object" && !Array.isArray(parsedPos)
+          ? parsedPos
+          : {}
+      );
     } catch {
       setPinnedBelowNodeIds([]);
+      setPinnedBelowPositions({});
     }
-  }, [belowPinStorageKey]);
+  }, [belowPinStorageKey, belowPinPosStorageKey]);
+
+  useEffect(() => {
+    try {
+      if (Object.keys(pinnedBelowPositions).length === 0) {
+        localStorage.removeItem(belowPinPosStorageKey);
+      } else {
+        localStorage.setItem(belowPinPosStorageKey, JSON.stringify(pinnedBelowPositions));
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [pinnedBelowPositions, belowPinPosStorageKey]);
+
+  const initialPopupPosForNode = useCallback((nid: string) => {
+    const wrap = canvasWrapRef.current;
+    const el = wrap?.querySelector(
+      `.react-flow__node[data-id="${CSS.escape(nid)}"]`
+    ) as HTMLElement | null;
+    if (!wrap || !el) return { left: 24, top: 80 };
+    const wr = wrap.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    const popupW = 360;
+    const left = Math.min(
+      Math.max(8, r.left - wr.left + r.width / 2 - popupW / 2),
+      Math.max(8, wr.width - popupW - 8)
+    );
+    const top = Math.max(8, Math.min(r.bottom - wr.top + 10, wr.height - 160));
+    return { left: Math.round(left), top: Math.round(top) };
+  }, []);
 
   const toggleBelowPin = useCallback(
     (nid: string) => {
-      setPinnedBelowNodeIds((prev) => {
-        const exists = prev.includes(nid);
-        const next = exists ? prev.filter((id) => id !== nid) : [...prev, nid];
-        try {
-          if (next.length === 0) localStorage.removeItem(belowPinStorageKey);
-          else localStorage.setItem(belowPinStorageKey, JSON.stringify(next));
-        } catch {
-          // ignore storage quota errors
-        }
-        return next;
-      });
+      const exists = pinnedBelowNodeIds.includes(nid);
+      const next = exists
+        ? pinnedBelowNodeIds.filter((id) => id !== nid)
+        : [...pinnedBelowNodeIds, nid];
+      setPinnedBelowNodeIds(next);
+      try {
+        if (next.length === 0) localStorage.removeItem(belowPinStorageKey);
+        else localStorage.setItem(belowPinStorageKey, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      if (!exists) {
+        const pos = initialPopupPosForNode(nid);
+        setPinnedBelowPositions((p) => (p[nid] ? p : { ...p, [nid]: pos }));
+      } else {
+        setPinnedBelowPositions((p) => {
+          if (!(nid in p)) return p;
+          const nextP = { ...p };
+          delete nextP[nid];
+          return nextP;
+        });
+      }
     },
-    [belowPinStorageKey]
+    [belowPinStorageKey, initialPopupPosForNode, pinnedBelowNodeIds]
+  );
+
+  const startPinnedPopupDrag = useCallback(
+    (e: React.MouseEvent, nid: string) => {
+      if ((e.target as HTMLElement).closest("button")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const pos = pinnedBelowPositions[nid];
+      if (!pos) return;
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const wrap = canvasWrapRef.current;
+      const popEl = wrap?.querySelector(
+        `[data-below-output="${CSS.escape(nid)}"]`
+      ) as HTMLElement | null;
+      const popH = popEl?.getBoundingClientRect().height || 220;
+      const onMove = (ev: MouseEvent) => {
+        const wr = wrap?.getBoundingClientRect();
+        let left = pos.left + (ev.clientX - startX);
+        let top = pos.top + (ev.clientY - startY);
+        if (wr) {
+          left = Math.max(8, Math.min(wr.width - 360 - 8, left));
+          top = Math.max(8, Math.min(wr.height - popH - 8, top));
+        }
+        setPinnedBelowPositions((prev) => ({
+          ...prev,
+          [nid]: { left: Math.round(left), top: Math.round(top) },
+        }));
+      };
+      const onUp = () => {
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    },
+    [pinnedBelowPositions]
   );
 
   // Node right-click context menu
@@ -616,67 +710,25 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     window.addEventListener("mouseup", onUp);
   };
 
-  // Keep pinned-below-node output popups positioned under their nodes
+  // Only initialize missing popup positions once (fixed screen coordinates afterwards)
   useEffect(() => {
-    if (pinnedBelowNodeIds.length === 0) {
-      setPinnedBelowRects((prev) => (Object.keys(prev).length === 0 ? prev : {}));
-      return;
-    }
-    let raf = 0;
-    const update = () => {
-      const wrap = canvasWrapRef.current;
-      if (!wrap) return;
-      const wr = wrap.getBoundingClientRect();
-      const next: Record<string, { left: number; top: number }> = {};
-      for (const nid of pinnedBelowNodeIds) {
-        const el = wrap.querySelector(
-          `.react-flow__node[data-id="${CSS.escape(nid)}"]`
-        ) as HTMLElement | null;
-        if (!el) continue;
-        const r = el.getBoundingClientRect();
-        const popupW = 360;
-        const left = Math.min(
-          Math.max(8, r.left - wr.left + r.width / 2 - popupW / 2),
-          Math.max(8, wr.width - popupW - 8)
-        );
-        const popupEl = wrap.querySelector(
-          `[data-below-output="${CSS.escape(nid)}"]`
-        ) as HTMLElement | null;
-        const popupH = popupEl?.getBoundingClientRect().height || 120;
-        const top = Math.min(
-          r.bottom - wr.top + 10,
-          Math.max(8, wr.height - popupH - 8)
-        );
-        next[nid] = { left: Math.round(left), top: Math.round(top) };
-      }
-      setPinnedBelowRects((prev) => {
-        const prevKeys = Object.keys(prev);
-        const nextKeys = Object.keys(next);
-        if (
-          prevKeys.length === nextKeys.length &&
-          nextKeys.every(
-            (k) =>
-              prev[k] &&
-              prev[k].left === next[k].left &&
-              prev[k].top === next[k].top
-          )
-        ) {
-          return prev;
+    const missing = pinnedBelowNodeIds.filter((nid) => !pinnedBelowPositions[nid]);
+    if (missing.length === 0) return;
+    const raf = window.requestAnimationFrame(() => {
+      setPinnedBelowPositions((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const nid of missing) {
+          if (!next[nid]) {
+            next[nid] = initialPopupPosForNode(nid);
+            changed = true;
+          }
         }
-        return next;
+        return changed ? next : prev;
       });
-    };
-    update();
-    raf = window.requestAnimationFrame(update);
-    const ro = new ResizeObserver(update);
-    if (canvasWrapRef.current) ro.observe(canvasWrapRef.current);
-    window.addEventListener("resize", update);
-    return () => {
-      window.cancelAnimationFrame(raf);
-      ro.disconnect();
-      window.removeEventListener("resize", update);
-    };
-  }, [pinnedBelowNodeIds, nodes, viewport.x, viewport.y, viewport.zoom]);
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [pinnedBelowNodeIds, pinnedBelowPositions, nodes, initialPopupPosForNode]);
 
   const pushHistory = useCallback(() => {
     setPast((p) => [
@@ -1293,6 +1345,12 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         } catch {
           // ignore
         }
+        return next;
+      });
+      setPinnedBelowPositions((prev) => {
+        if (!(targetId in prev)) return prev;
+        const next = { ...prev };
+        delete next[targetId];
         return next;
       });
       setNodeCtxMenu(null);
@@ -3812,7 +3870,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         {/* Pinned live output popups anchored below nodes */}
         {pinnedBelowNodeIds.map((nid) => {
           const outNode = nodes.find((n) => n.id === nid);
-          const pos = pinnedBelowRects[nid];
+          const pos = pinnedBelowPositions[nid];
           if (!outNode || !pos) return null;
           const outStep = nodeOutputs[nid];
           return (
@@ -3823,7 +3881,11 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               style={{ left: `${pos.left}px`, top: `${pos.top}px`, width: "360px", maxHeight: "280px" }}
               className="absolute z-20 bg-white/98 backdrop-blur-md border border-emerald-200/90 rounded-xl shadow-xl shadow-zinc-900/10 flex flex-col overflow-hidden"
             >
-              <div className="px-3 py-2 bg-emerald-50/70 border-b border-emerald-100 flex items-center justify-between gap-2 shrink-0">
+              <div
+                onMouseDown={(e) => startPinnedPopupDrag(e, nid)}
+                title="固定输出窗（不随画布缩放移动，可按住拖动位置）"
+                className="px-3 py-2 bg-emerald-50/70 border-b border-emerald-100 flex items-center justify-between gap-2 shrink-0 cursor-move select-none"
+              >
                 <div className="flex items-center gap-1.5 min-w-0">
                   <Terminal className="w-3 h-3 text-emerald-600 shrink-0" />
                   <div className="min-w-0">
