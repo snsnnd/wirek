@@ -64,7 +64,7 @@ export const ScriptEditorPane: React.FC<ScriptEditorPaneProps> = ({
       setDetail(updated);
       setDirty(false);
       onSaved();
-      showToast("脚本已保存并重新加载积木");
+      showToast(isPlainTextFile ? "文件已保存" : "脚本已保存并重新加载积木");
     } catch (err: any) {
       showToast(`保存失败: ${err.message}`);
     } finally {
@@ -72,9 +72,10 @@ export const ScriptEditorPane: React.FC<ScriptEditorPaneProps> = ({
     }
   };
 
+  const hasExplicitExt = /\.[0-9A-Za-z][0-9A-Za-z0-9_-]{0,15}$/.test(scriptName);
   const relPath =
-    detail?.rel_path ||
-    (/\.(sh|ps1|js|bat|cmd)$/i.test(scriptName) ? scriptName : `${scriptName}.py`);
+    detail?.rel_path || (hasExplicitExt ? scriptName : `${scriptName}.py`);
+  const isPlainTextFile = Boolean(detail && detail.language === "text" && !/^\.(py|sh|ps1|js|bat|cmd)$/i.test(detail.ext || ""));
   const scriptLang = detail?.language || (relPath.endsWith(".py") ? "python" : "text");
   const isPython = scriptLang === "python";
 

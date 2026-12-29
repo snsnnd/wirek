@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Bot, Eye, EyeOff, Lock, Plus, Save, SlidersHorizontal, Trash2 } from "lucide-react";
 import { api, EnvDetail } from "../api";
+import { Select } from "./Select";
 
 export interface EnvEditorPaneProps {
   projectId: string;
@@ -337,19 +338,21 @@ export const EnvEditorPane: React.FC<EnvEditorPaneProps> = ({
                       <span>模型厂商</span>
                       <span className="text-[10px] font-mono text-zinc-400">llm_provider</span>
                     </label>
-                    <select
+                    <Select
                       value={aiConfig.llm_provider ?? ""}
-                      onChange={(e) => updateAiField("llm_provider", e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                    >
-                      <option value="">-- 默认 (openai) --</option>
-                      <option value="openai">openai (兼容 OpenAI 协议)</option>
-                      <option value="anthropic">anthropic</option>
-                      <option value="deepseek">deepseek</option>
-                      <option value="openrouter">openrouter</option>
-                      <option value="ollama">ollama</option>
-                      <option value="mock">mock (离线测试)</option>
-                    </select>
+                      onChange={(v) => updateAiField("llm_provider", v)}
+                      ariaLabel="模型厂商"
+                      options={[
+                        { value: "", label: "-- 默认 (openai) --" },
+                        { value: "openai", label: "openai (兼容 OpenAI 协议)" },
+                        { value: "anthropic", label: "anthropic" },
+                        { value: "deepseek", label: "deepseek" },
+                        { value: "openrouter", label: "openrouter" },
+                        { value: "ollama", label: "ollama" },
+                        { value: "mock", label: "mock (离线测试)" },
+                      ]}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono text-zinc-700 border border-zinc-200 rounded-lg bg-white transition-colors hover:border-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400"
+                    />
                   </div>
                   <div className="space-y-1">
                     <label className="text-[11px] text-zinc-600 flex items-center justify-between">
@@ -501,16 +504,18 @@ export const EnvEditorPane: React.FC<EnvEditorPaneProps> = ({
                       <span>默认压缩策略</span>
                       <span className="text-[10px] font-mono text-zinc-400">compact_strategy</span>
                     </label>
-                    <select
+                    <Select
                       value={aiConfig.context_compact_strategy ?? ""}
-                      onChange={(e) => updateAiField("context_compact_strategy", e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                    >
-                      <option value="">-- 默认 (hybrid) --</option>
-                      <option value="hybrid">hybrid (规则+模型摘要)</option>
-                      <option value="rule">rule (纯规则零成本)</option>
-                      <option value="llm">llm (纯模型摘要)</option>
-                    </select>
+                      onChange={(v) => updateAiField("context_compact_strategy", v)}
+                      ariaLabel="默认压缩策略"
+                      options={[
+                        { value: "", label: "-- 默认 (hybrid) --" },
+                        { value: "hybrid", label: "hybrid (规则+模型摘要)" },
+                        { value: "rule", label: "rule (纯规则零成本)" },
+                        { value: "llm", label: "llm (纯模型摘要)" },
+                      ]}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono text-zinc-700 border border-zinc-200 rounded-lg bg-white transition-colors hover:border-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400"
+                    />
                   </div>
                   <div className="space-y-1">
                     <label className="text-[11px] text-zinc-600 flex items-center justify-between">

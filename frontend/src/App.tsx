@@ -87,15 +87,15 @@ function saveWorkspaceState(state: SavedWorkspaceState): void {
   }
 }
 
-const POLYGLOT_EXT_RE = /\.(sh|ps1|js|bat|cmd)$/i;
+const ANY_FILE_EXT_RE = /\.[0-9A-Za-z][0-9A-Za-z0-9_-]{0,15}$/;
 
 function scriptRelPath(scriptId: string): string {
-  return POLYGLOT_EXT_RE.test(scriptId) ? scriptId : `${scriptId}.py`;
+  return ANY_FILE_EXT_RE.test(scriptId) ? scriptId : `${scriptId}.py`;
 }
 
 function scriptTabLabel(scriptId: string): string {
   const base = scriptId.includes("/") ? scriptId.slice(scriptId.lastIndexOf("/") + 1) : scriptId;
-  return POLYGLOT_EXT_RE.test(base) ? base : `${base}.py`;
+  return ANY_FILE_EXT_RE.test(base) ? base : `${base}.py`;
 }
 
 function buildScriptTemplate(ext: string, actionSlug: string): string {
@@ -141,12 +141,16 @@ if "%WIREK_PARAM_VALUE%"=="" set WIREK_PARAM_VALUE=hello
 echo {"ok": true, "actual": {"echo": "%WIREK_PARAM_VALUE%"}}
 `;
   }
-  return `from wirek.plugins.logic import action
+  if (ext === ".py") {
+    return `from wirek.plugins.logic import action
 
 @action("custom.${slug}", label="${slug}")
 def run(ctx, value: str = "hello"):
     return {"echo": value}
 `;
+  }
+  // 自定义后缀文件（.txt/.md/.json/.log 等）创建为空文件
+  return "";
 }
 
 export function App() {
@@ -237,7 +241,7 @@ export function App() {
   // Create modal
   const [createModal, setCreateModal] = useState<CreateModalState | null>(null);
   const [createInput, setCreateInput] = useState("");
-  const [createScriptExt, setCreateScriptExt] = useState<".py" | ".sh" | ".js" | ".ps1" | ".bat">(".py");
+  const [createScriptExt, setCreateScriptExt] = useState<string>(".py");
   const [createError, setCreateError] = useState("");
 
   // Whether optional "reporters" plugin is enabled for the active project
@@ -650,9 +654,19 @@ export function App() {
         await api.createScriptFolder(projectId, sp);
         await loadWorkspace(projectId, false);
       } else if (createModal.kind === "script") {
-        const explicitExtMatch = val.match(/\.(py|sh|ps1|js|bat|cmd)$/i);
-        const ext = explicitExtMatch ? `.${explicitExtMatch[1].toLowerCase()}` : createScriptExt;
-        const stemRaw = explicitExtMatch ? val.slice(0, -explicitExtMatch[0].length) : val;
+        const lastSeg = val.split("/").pop() || "";
+        const explicitExtMatch = lastSeg.match(/(\.[0-9A-Za-z][0-9A-Za-z0-9_-]{0,15})$/);
+        const rawExt = (explicitExtMatch ? explicitExtMatch[1] : createScriptExt).trim().toLowerCase();
+        const ext = rawExt.startsWith(".") ? rawExt : `.${rawExt}`;
+        if (!/^\.[0-9A-Za-z][0-9A-Za-z0-9_-]{0,15}$/.test(ext)) {
+          setCreateError("文件后缀格式不正确：仅支持字母、数字、下划线、横线，例如 .txt / .log");
+          return;
+        }
+        const stemRaw = explicitExtMatch ? val.slice(0, -explicitExtMatch[1].length) : val;
+        if (!stemRaw.trim()) {
+          setCreateError("文件名不能为空");
+          return;
+        }
         const fullStem = createModal.prefix ? `${createModal.prefix}/${stemRaw}` : stemRaw;
         const targetName = ext === ".py" ? fullStem : `${fullStem}${ext}`;
         const base = fullStem.includes("/") ? fullStem.slice(fullStem.lastIndexOf("/") + 1) : fullStem;
@@ -803,6 +817,7 @@ export function App() {
             onCreateScript={(prefix) => {
               setCreateModal({ kind: "script", prefix: prefix || "" });
               setCreateInput("");
+              setCreateScriptExt(".py");
               setCreateError("");
             }}
             onCreateFolder={(prefix) => {
@@ -1072,7 +1087,7 @@ export function App() {
               {createModal.kind === "flow"
                 ? `新建流程${createModal.prefix ? ` (${createModal.prefix}/)` : ""}`
                 : createModal.kind === "script"
-                ? `新建脚本${createModal.prefix ? ` (${createModal.prefix}/)` : ""}`
+                ? `新建文件${createModal.prefix ? ` (scripts/${createModal.prefix}/)` : " (scripts/)"}`
                 : createModal.kind === "script_folder"
                 ? `新建脚本文件夹${createModal.prefix ? ` (scripts/${createModal.prefix}/)` : " (scripts/)"}`
                 : createModal.kind === "env"
@@ -1080,21 +1095,39 @@ export function App() {
                 : `新建流程文件夹${createModal.prefix ? ` (${createModal.prefix}/)` : ""}`}
             </div>
             {createModal.kind === "script" && (
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {([".py", ".sh", ".js", ".ps1", ".bat"] as const).map((extOpt) => (
-                  <button
-                    key={extOpt}
-                    type="button"
-                    onClick={() => setCreateScriptExt(extOpt)}
-                    className={`px-2 py-0.5 rounded-md text-[11px] font-mono border transition-colors ${
-                      createScriptExt === extOpt
-                        ? "bg-zinc-900 text-white border-zinc-900"
-                        : "bg-zinc-50 text-zinc-600 border-zinc-200 hover:bg-zinc-100"
-                    }`}
-                  >
-                    {extOpt}
-                  </button>
-                ))}
+              <div className="space-y-1.5">
+                <div className="text-[11px] text-zinc-500">
+                  文件后缀：脚本后缀（.py/.sh/.js/.ps1/.bat/.cmd）会加载为积木；其他后缀按普通文本文件处理
+                </div>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {([".py", ".sh", ".js", ".ps1", ".bat", ".cmd", ".txt", ".md", ".json", ".log"] as const).map((extOpt) => {
+                    const selectedExt = (createScriptExt.trim().toLowerCase().startsWith(".")
+                      ? createScriptExt.trim().toLowerCase()
+                      : `.${createScriptExt.trim().toLowerCase()}`);
+                    return (
+                      <button
+                        key={extOpt}
+                        type="button"
+                        onClick={() => setCreateScriptExt(extOpt)}
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-mono border transition-colors ${
+                          selectedExt === extOpt
+                            ? "bg-zinc-900 text-white border-zinc-900"
+                            : "bg-zinc-50 text-zinc-600 border-zinc-200 hover:bg-zinc-100"
+                        }`}
+                      >
+                        {extOpt}
+                      </button>
+                    );
+                  })}
+                  <input
+                    value={createScriptExt}
+                    onChange={(e) => setCreateScriptExt(e.target.value)}
+                    onFocus={(e) => e.currentTarget.select()}
+                    placeholder="自定义如 .yaml"
+                    aria-label="自定义文件后缀"
+                    className="w-28 px-2 py-0.5 rounded-md text-[11px] font-mono border border-zinc-200 bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                  />
+                </div>
               </div>
             )}
             <input
@@ -1105,7 +1138,7 @@ export function App() {
                 createModal.kind === "flow"
                   ? "例如 common/auth 或 main_pipeline"
                   : createModal.kind === "script"
-                  ? "例如 utils/pid_ops 或 check.sh / parse.js"
+                  ? "例如 utils/pid_ops、notes/readme.md 或 data.json"
                   : createModal.kind === "script_folder"
                   ? "例如 utils 或 vision/helpers"
                   : createModal.kind === "env"

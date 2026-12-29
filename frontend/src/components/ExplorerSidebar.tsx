@@ -20,6 +20,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { FlowListItem, HarnessSessionSummary, ProjectSummary, ProjectTree, ScriptSummary } from "../api";
+import { Select } from "./Select";
 
 interface FolderNode {
   name: string;
@@ -497,7 +498,7 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
             <button
               type="button"
               onClick={() => onCreateScript("")}
-              title="新建脚本 (.py / .sh / .js / .ps1 / .bat)"
+              title="新建文件（脚本 / 文本 / 自定义后缀）"
               className="p-1 rounded hover:bg-zinc-200/80 text-zinc-500 hover:text-zinc-800"
             >
               <FileCode2 className="w-3.5 h-3.5" />
@@ -513,17 +514,13 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
           </div>
         </div>
 
-        <select
+        <Select
           value={projectId}
-          onChange={(e) => onSelectProject(e.target.value)}
-          className="w-full text-xs font-medium text-zinc-800 bg-white border border-zinc-200 rounded-md px-2 py-1.5 focus:outline-none focus:ring-1 focus:ring-zinc-400"
-        >
-          {projects.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name || p.id}
-            </option>
-          ))}
-        </select>
+          onChange={onSelectProject}
+          options={projects.map((p) => ({ value: p.id, label: p.name || p.id }))}
+          ariaLabel="选择项目"
+          className="w-full text-xs font-medium text-zinc-800 bg-white border border-zinc-200 rounded-lg px-2.5 py-1.5 transition-colors hover:border-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400"
+        />
       </div>
 
       {/* Tree Content */}
@@ -990,8 +987,8 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
                 }}
                 className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
               >
-                <FileCode2 className="w-3.5 h-3.5 text-amber-600" />
-                新建脚本 (.py)
+                <FilePlus2 className="w-3.5 h-3.5 text-amber-600" />
+                新建文件
               </button>
               <button
                 type="button"
@@ -1018,8 +1015,8 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
                 }}
                 className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
               >
-                <FileCode2 className="w-3.5 h-3.5 text-amber-600" />
-                在此新建脚本 (.py)
+                <FilePlus2 className="w-3.5 h-3.5 text-amber-600" />
+                在此新建文件
               </button>
               <button
                 type="button"
@@ -1059,7 +1056,7 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
                   className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
                 >
                   <FileCode2 className="w-3.5 h-3.5 text-amber-600" />
-                  打开脚本
+                  打开文件
                 </button>
                 <button
                   type="button"
@@ -1090,7 +1087,7 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
                   className="w-full px-3 py-1.5 text-left hover:bg-rose-50 text-rose-600 flex items-center gap-2"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  删除脚本
+                  删除文件
                 </button>
               </>
             );

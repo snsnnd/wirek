@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Keyboard, Plus, RotateCcw, Save, Trash2 } from "lucide-react";
 import { api, ProjectSummary } from "../api";
+import { Select } from "./Select";
 import {
   DEFAULT_SHORTCUTS,
   eventToShortcut,
@@ -273,18 +274,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                     <div className="space-y-1.5">
                       <label className="text-[11px] font-medium text-zinc-600">默认运行环境</label>
-                      <select
+                      <Select
                         value={defaultEnv}
-                        onChange={(e) => setDefaultEnv(e.target.value)}
-                        className="w-full px-3 py-2 text-xs font-mono bg-white border border-zinc-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-zinc-400"
-                      >
-                        <option value="">不指定（使用默认空环境）</option>
-                        {environments.map((ev) => (
-                          <option key={ev.name} value={ev.name}>
-                            {ev.name}.yaml {ev.description ? `(${ev.description})` : ""}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={setDefaultEnv}
+                        ariaLabel="默认运行环境"
+                        options={[
+                          { value: "", label: "不指定（使用默认空环境）" },
+                          ...environments.map((ev) => ({
+                            value: ev.name,
+                            label: `${ev.name}.yaml ${ev.description ? `(${ev.description})` : ""}`,
+                          })),
+                        ]}
+                        className="w-full px-3 py-2 text-xs font-mono bg-white border border-zinc-200 rounded-lg transition-colors hover:border-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400"
+                      />
                     </div>
 
                     <div className="pt-2 flex items-center justify-between border-t border-zinc-200/70">

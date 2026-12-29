@@ -719,13 +719,14 @@ def _safe_rel_path(base: Path, rel: str) -> Path:
 
 
 def _resolve_script_path_info(name: str) -> tuple[str, str, str]:
-    """解析脚本名称为 (canonical_name, rel_path, ext)。
+    """解析脚本/文件名称为 (canonical_name, rel_path, ext)。
 
-    兼容规则：
+    规则：
       - .py（或无后缀）保持向后兼容：canonical_name 不带 .py（如 'utils/calc'），rel_path='utils/calc.py'
-      - 多语言脚本（.sh/.ps1/.js/.bat/.cmd）保留后缀：canonical_name='utils/check.sh'，rel_path='utils/check.sh'
+      - 其他后缀保留：canonical_name='utils/check.sh' / 'notes/readme.md'，rel_path 与 canonical 相同
+      - 支持自定义后缀（如 .txt/.md/.json/.log 等任意 1~16 位字母数字下划线横线后缀）
     """
-    from ..plugins.logic.polyglot import POLYGLOT_SCRIPT_EXTS, SUPPORTED_SCRIPT_EXTS
+    from ..plugins.logic.polyglot import SUPPORTED_SCRIPT_EXTS
 
     raw = str(name or "").strip().replace("\\", "/").strip("/")
     if not raw or "\x00" in raw:
@@ -734,26 +735,43 @@ def _resolve_script_path_info(name: str) -> tuple[str, str, str]:
     ext = ".py"
     stem_raw = raw
     lower = raw.lower()
+    matched = False
     for cand in SUPPORTED_SCRIPT_EXTS:
         if lower.endswith(cand):
             ext = cand
             stem_raw = raw[: -len(cand)]
+            matched = True
             break
+
+    if not matched:
+        last_seg = raw.rsplit("/", 1)[-1]
+        dot_idx = last_seg.rfind(".")
+        if dot_idx > 0:
+            raw_ext = last_seg[dot_idx:]
+            ext_lower = raw_ext.lower()
+            if not re.fullmatch(r"\.[0-9A-Za-z][0-9A-Za-z0-9_-]{0,15}", ext_lower):
+                raise ValueError(
+                    f"非法文件后缀: {raw_ext!r}（仅支持字母、数字、下划线、横线，长度 1~16，如 .txt / .log）"
+                )
+            ext = ext_lower
+            stem_raw = raw[: len(raw) - len(raw_ext)]
+        elif dot_idx == 0:
+            raise ValueError(f"非法文件名: {raw!r}（文件名不能以点开头）")
 
     parts = [seg for seg in stem_raw.split("/") if seg != ""]
     if not parts:
         raise ValueError(f"非法脚本名: {name!r}")
-    for seg in parts:
-        if seg in (".", "..", "__pycache__") or not re.fullmatch(r"[0-9A-Za-z_][0-9A-Za-z0-9_\-]*", seg):
-            supported_str = "/".join(SUPPORTED_SCRIPT_EXTS)
+    for idx, seg in enumerate(parts):
+        is_last = idx == len(parts) - 1
+        pattern = r"[0-9A-Za-z_][0-9A-Za-z0-9_.\-]*" if is_last else r"[0-9A-Za-z_][0-9A-Za-z0-9_\-]*"
+        if seg in (".", "..", "__pycache__") or ".." in seg or not re.fullmatch(pattern, seg):
             raise ValueError(
-                f"脚本路径仅支持字母、数字、下划线与横线，且扩展名仅支持 {supported_str}: {name!r}"
+                f"路径仅支持字母、数字、下划线、横线（文件名可含点号），且不能包含 .. 或非法字符: {name!r}"
             )
     stem_path = "/".join(parts)
     rel_path = f"{stem_path}{ext}"
-    canonical = f"{stem_path}{ext}" if ext in POLYGLOT_SCRIPT_EXTS else stem_path
+    canonical = stem_path if ext == ".py" else rel_path
     return canonical, rel_path, ext
-
 
 def _normalize_script_name(name: str) -> str:
     canonical, _, _ = _resolve_script_path_info(name)
@@ -834,11 +852,13 @@ def _inspect_script_ast(source: str, filename: str) -> tuple[list[str], str]:
 
 
 def _inspect_script(source: str, filename: str, ext: str) -> tuple[list[str], str]:
-    """按脚本语言静态提取 @action 名称并检查声明语法。"""
+    """按脚本语言静态提取 @action 名称并检查声明语法；自定义后缀按普通文本处理。"""
     if ext == ".py":
         return _inspect_script_ast(source, filename)
-    from ..plugins.logic.polyglot import parse_polyglot_header
+    from ..plugins.logic.polyglot import SUPPORTED_SCRIPT_EXTS, parse_polyglot_header
 
+    if ext not in SUPPORTED_SCRIPT_EXTS:
+        return [], ""
     meta, err = parse_polyglot_header(source, filename)
     if err:
         return [], err
@@ -858,7 +878,7 @@ def list_project_scripts(root_dir: Path, project_id: str) -> list[dict[str, Any]
         if not p.is_file():
             continue
         ext = p.suffix.lower()
-        if ext not in SUPPORTED_SCRIPT_EXTS:
+        if not ext:
             continue
         rel_parts = p.relative_to(sdir).parts
         if any(part.startswith(".") or part == "__pycache__" for part in rel_parts):
@@ -867,11 +887,12 @@ def list_project_scripts(root_dir: Path, project_id: str) -> list[dict[str, Any]
         canonical_name = p.relative_to(sdir).with_suffix("").as_posix() if ext == ".py" else rel_posix
         folder = "/".join(rel_parts[:-1]) if len(rel_parts) > 1 else ""
         try:
-            content = p.read_text(encoding="utf-8-sig")
+            content = p.read_text(encoding="utf-8-sig", errors="replace")
         except Exception:
             content = ""
         actions, syntax_err = _inspect_script(content, p.name, ext)
         st = p.stat()
+        is_script = ext in SUPPORTED_SCRIPT_EXTS
         items.append({
             "name": canonical_name,
             "rel_path": rel_posix,
@@ -879,7 +900,7 @@ def list_project_scripts(root_dir: Path, project_id: str) -> list[dict[str, Any]
             "ext": ext,
             "language": SCRIPT_LANGUAGE_MAP.get(ext, "text"),
             "folder": folder,
-            "autoload": not any(part.startswith("_") for part in rel_parts),
+            "autoload": is_script and not any(part.startswith("_") for part in rel_parts),
             "actions": actions,
             "syntax_error": syntax_err,
             "size": st.st_size,
@@ -889,7 +910,7 @@ def list_project_scripts(root_dir: Path, project_id: str) -> list[dict[str, Any]
 
 
 def load_project_script(root_dir: Path, project_id: str, name: str) -> dict[str, Any]:
-    from ..plugins.logic.polyglot import SCRIPT_LANGUAGE_MAP
+    from ..plugins.logic.polyglot import SCRIPT_LANGUAGE_MAP, SUPPORTED_SCRIPT_EXTS
 
     canonical, rel_path, ext = _resolve_script_path_info(name)
     sdir = project_subdir(root_dir, project_id, "scripts")
@@ -906,7 +927,7 @@ def load_project_script(root_dir: Path, project_id: str, name: str) -> dict[str,
         "filename": p.name,
         "ext": ext,
         "language": SCRIPT_LANGUAGE_MAP.get(ext, "text"),
-        "autoload": not any(part.startswith("_") for part in rel_parts),
+        "autoload": ext in SUPPORTED_SCRIPT_EXTS and not any(part.startswith("_") for part in rel_parts),
         "content": content,
         "actions": actions,
         "syntax_error": syntax_err,

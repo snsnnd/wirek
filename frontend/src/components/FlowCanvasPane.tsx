@@ -52,6 +52,7 @@ import { formatShortcut, matchesShortcut, ShortcutConfig } from "../shortcuts";
 import { CodeEditor } from "./CodeEditor";
 import { FlowNodeCard, FlowNodeData } from "./FlowNodeCard";
 import { StructuredOutputView } from "./StructuredOutputView";
+import { Select } from "./Select";
 import { AgentWorkbenchModal, LiveWorkingBanner, isAgentOutput } from "./AgentOutputPanel";
 
 function portBadgeClasses(
@@ -2321,21 +2322,25 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
             </span>
           )}
           {environments.length > 0 && (
-            <select
+            <Select
               value={activeEnv}
-              onChange={(e) => onSelectEnv(e.target.value)}
+              onChange={onSelectEnv}
               title="选择本次运行环境（优先于流程默认环境）"
-              className="px-2.5 py-1.5 rounded-lg bg-white border border-zinc-200 shadow-sm text-xs font-mono text-zinc-700 focus:outline-none focus:ring-1 focus:ring-zinc-400"
-            >
-              <option value="">
-                {flowDoc?.default_env ? `跟随流程 (${flowDoc.default_env})` : "默认环境"}
-              </option>
-              {environments.map((ev) => (
-                <option key={ev.name} value={ev.name}>
-                  env: {ev.name}
-                </option>
-              ))}
-            </select>
+              ariaLabel="运行环境"
+              options={[
+                {
+                  value: "",
+                  label: flowDoc?.default_env
+                    ? `跟随流程 (${flowDoc.default_env})`
+                    : "默认环境",
+                },
+                ...environments.map((ev) => ({
+                  value: ev.name,
+                  label: `env: ${ev.name}`,
+                })),
+              ]}
+              className="px-2.5 py-1.5 rounded-lg bg-white border border-zinc-200 shadow-sm text-xs font-mono text-zinc-700 transition-colors hover:border-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400"
+            />
           )}
           {pinnedNodeIds.length > 0 && (
             <button
@@ -2480,22 +2485,20 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                     数据表路径 (dataset_file)
                   </label>
                   {dataFiles.length > 0 && (
-                    <select
+                    <Select
                       value={dataFiles.some((f) => f.dataset_file === (flowDoc?.dataset_file || "")) ? flowDoc?.dataset_file || "" : ""}
-                      onChange={(e) => {
-                        if (!e.target.value) return;
+                      onChange={(v) => {
+                        if (!v) return;
                         setDirty(true);
-                        setFlowDoc((d) => (d ? { ...d, dataset_file: e.target.value } : d));
+                        setFlowDoc((d) => (d ? { ...d, dataset_file: v } : d));
                       }}
-                      className="w-full px-2 py-1.5 text-[11px] font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-sky-500"
-                    >
-                      <option value="">选择项目 data/ 目录下的文件...</option>
-                      {dataFiles.map((f) => (
-                        <option key={f.dataset_file} value={f.dataset_file}>
-                          {f.name}
-                        </option>
-                      ))}
-                    </select>
+                      ariaLabel="选择数据表文件"
+                      options={[
+                        { value: "", label: "选择项目 data/ 目录下的文件..." },
+                        ...dataFiles.map((f) => ({ value: f.dataset_file, label: f.name })),
+                      ]}
+                      className="w-full px-2 py-1.5 text-[11px] font-mono text-zinc-700 border border-zinc-200 rounded-lg bg-white transition-colors hover:border-zinc-300 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-400"
+                    />
                   )}
                   <input
                     value={flowDoc?.dataset_file || ""}
@@ -2589,21 +2592,22 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
             </div>
             <div className="space-y-1">
               <label className="text-[11px] text-zinc-500">流程默认环境 (default_env)</label>
-              <select
+              <Select
                 value={flowDoc?.default_env || ""}
-                onChange={(e) => {
+                onChange={(v) => {
                   setDirty(true);
-                  setFlowDoc((d) => (d ? { ...d, default_env: e.target.value } : d));
+                  setFlowDoc((d) => (d ? { ...d, default_env: v } : d));
                 }}
-                className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-              >
-                <option value="">不绑定（跟随右上角 / 父流程环境）</option>
-                {environments.map((ev) => (
-                  <option key={ev.name} value={ev.name}>
-                    {ev.name}.yaml {ev.description ? `(${ev.description})` : ""}
-                  </option>
-                ))}
-              </select>
+                ariaLabel="流程默认环境"
+                options={[
+                  { value: "", label: "不绑定（跟随右上角 / 父流程环境）" },
+                  ...environments.map((ev) => ({
+                    value: ev.name,
+                    label: `${ev.name}.yaml ${ev.description ? `(${ev.description})` : ""}`,
+                  })),
+                ]}
+                className="w-full px-2.5 py-1.5 text-xs font-mono text-zinc-700 border border-zinc-200 rounded-lg bg-white transition-colors hover:border-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400"
+              />
             </div>
             <div className="space-y-1">
               <label className="text-[11px] text-zinc-500">流程说明</label>
@@ -3000,41 +3004,42 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
 
                     <div className="space-y-1">
                       <label className="text-[11px] font-medium text-indigo-700">目标子流程</label>
-                      <select
+                      <Select
                         value={String(inspectedNode.data.params?.flow_id || "")}
-                        onChange={(e) => {
-                          const fid = e.target.value;
+                        onChange={(fid) => {
                           const found = allFlows.find((f) => f.id === fid);
                           updateInspectedParam("flow_id", fid);
                           if (found) updateInspectedNode({ label: found.name });
                         }}
-                        className="w-full px-2.5 py-1.5 text-xs font-mono border border-indigo-200 bg-indigo-50/30 rounded-md focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                      >
-                        <option value="">-- 选择项目子流程 --</option>
-                        {callableFlows.map((f) => (
-                          <option key={f.id} value={f.id}>
-                            {f.id}.yaml ({f.name})
-                          </option>
-                        ))}
-                      </select>
+                        ariaLabel="选择项目子流程"
+                        options={[
+                          { value: "", label: "-- 选择项目子流程 --" },
+                          ...callableFlows.map((f) => ({
+                            value: f.id,
+                            label: `${f.id}.yaml (${f.name})`,
+                          })),
+                        ]}
+                        className="w-full px-2.5 py-1.5 text-xs font-mono text-zinc-700 border border-indigo-200 bg-indigo-50/30 rounded-lg transition-colors hover:border-indigo-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400"
+                      />
                     </div>
 
                     <div className="space-y-1">
                       <label className="text-[11px] font-medium text-zinc-600">
                         子流程运行环境 (env)
                       </label>
-                      <select
+                      <Select
                         value={String(inspectedNode.data.params?.env || "")}
-                        onChange={(e) => updateInspectedParam("env", e.target.value)}
-                        className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 bg-white rounded-md focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                      >
-                        <option value="">继承父流程环境</option>
-                        {environments.map((ev) => (
-                          <option key={ev.name} value={ev.name}>
-                            {ev.name}.yaml {ev.description ? `(${ev.description})` : ""}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(v) => updateInspectedParam("env", v)}
+                        ariaLabel="子流程运行环境"
+                        options={[
+                          { value: "", label: "继承父流程环境" },
+                          ...environments.map((ev) => ({
+                            value: ev.name,
+                            label: `${ev.name}.yaml ${ev.description ? `(${ev.description})` : ""}`,
+                          })),
+                        ]}
+                        className="w-full px-2.5 py-1.5 text-xs font-mono text-zinc-700 border border-zinc-200 bg-white rounded-lg transition-colors hover:border-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400"
+                      />
                     </div>
 
                     <label className="flex items-center gap-2 text-xs text-zinc-700 cursor-pointer pt-0.5">
@@ -3131,58 +3136,62 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                               </span>
                             </label>
                             {hasEnum ? (
-                              <select
-                                value={val ?? ""}
-                                onChange={(e) => updateInspectedParam(k, e.target.value)}
-                                className="w-full px-2 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                              >
-                                <option value="">-- 请选择 --</option>
-                                {schema.enum.map((opt: any) => (
-                                  <option key={String(opt)} value={String(opt)}>
-                                    {String(opt)}
-                                  </option>
-                                ))}
-                              </select>
+                              <Select
+                                value={String(val ?? "")}
+                                onChange={(v) => updateInspectedParam(k, v)}
+                                ariaLabel={k}
+                                options={[
+                                  { value: "", label: "-- 请选择 --" },
+                                  ...schema.enum.map((opt: any) => ({
+                                    value: String(opt),
+                                    label: String(opt),
+                                  })),
+                                ]}
+                                className="w-full px-2 py-1.5 text-xs font-mono text-zinc-700 border border-zinc-200 rounded-lg bg-white transition-colors hover:border-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400"
+                              />
                             ) : isFlowSelect ? (
-                              <select
+                              <Select
                                 value={String(val || "")}
-                                onChange={(e) => updateInspectedParam(k, e.target.value)}
-                                className="w-full px-2 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                              >
-                                <option value="">-- 选择项目子流程 --</option>
-                                {allFlows.map((f) => (
-                                  <option key={f.id} value={f.id}>
-                                    {f.id}.yaml ({f.name})
-                                  </option>
-                                ))}
-                              </select>
+                                onChange={(v) => updateInspectedParam(k, v)}
+                                ariaLabel={k}
+                                options={[
+                                  { value: "", label: "-- 选择项目子流程 --" },
+                                  ...allFlows.map((f) => ({
+                                    value: f.id,
+                                    label: `${f.id}.yaml (${f.name})`,
+                                  })),
+                                ]}
+                                className="w-full px-2 py-1.5 text-xs font-mono text-zinc-700 border border-zinc-200 rounded-lg bg-white transition-colors hover:border-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400"
+                              />
                             ) : isSkillSelect ? (
-                              <select
+                              <Select
                                 value={String(val || "")}
-                                onChange={(e) => updateInspectedParam(k, e.target.value)}
-                                className="w-full px-2 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                              >
-                                <option value="">-- 选择 Skill --</option>
-                                {availableSkills.map((s) => (
-                                  <option key={s.name} value={s.name}>
-                                    {s.name} ({s.pack_id || "core"})
-                                  </option>
-                                ))}
-                              </select>
+                                onChange={(v) => updateInspectedParam(k, v)}
+                                ariaLabel={k}
+                                options={[
+                                  { value: "", label: "-- 选择 Skill --" },
+                                  ...availableSkills.map((s) => ({
+                                    value: s.name,
+                                    label: `${s.name} (${s.pack_id || "core"})`,
+                                  })),
+                                ]}
+                                className="w-full px-2 py-1.5 text-xs font-mono text-zinc-700 border border-zinc-200 rounded-lg bg-white transition-colors hover:border-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400"
+                              />
                             ) : isMcpSelect ? (
                               availableMcpTools.length > 0 ? (
-                                <select
+                                <Select
                                   value={String(val || "")}
-                                  onChange={(e) => updateInspectedParam(k, e.target.value)}
-                                  className="w-full px-2 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                                >
-                                  <option value="">-- 选择 MCP 工具 --</option>
-                                  {availableMcpTools.map((t) => (
-                                    <option key={t.name} value={t.name}>
-                                      {t.name} ({t.pack_id || "plugin"})
-                                    </option>
-                                  ))}
-                                </select>
+                                  onChange={(v) => updateInspectedParam(k, v)}
+                                  ariaLabel={k}
+                                  options={[
+                                    { value: "", label: "-- 选择 MCP 工具 --" },
+                                    ...availableMcpTools.map((t) => ({
+                                      value: t.name,
+                                      label: `${t.name} (${t.pack_id || "plugin"})`,
+                                    })),
+                                  ]}
+                                  className="w-full px-2 py-1.5 text-xs font-mono text-zinc-700 border border-zinc-200 rounded-lg bg-white transition-colors hover:border-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400"
+                                />
                               ) : (
                                 <input
                                   value={String(val ?? "")}

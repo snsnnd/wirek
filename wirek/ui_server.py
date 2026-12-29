@@ -1086,13 +1086,13 @@ def api_project_rename_item(project_id: str, req: RenameItemReq):
                 old_p.unlink()
             return {"ok": True, "kind": "flow", "old_id": req.old_id, "new_id": new_id}
         if kind == "script":
-            from .plugins.logic.polyglot import SUPPORTED_SCRIPT_EXTS
+            import re as _re
 
             detail = load_project_script(_root(), project_id, req.old_id.strip())
             old_canonical = detail["name"]
             old_ext = detail.get("ext") or ".py"
             raw_new = req.new_id.strip()
-            has_ext = any(raw_new.lower().endswith(e) for e in SUPPORTED_SCRIPT_EXTS)
+            has_ext = bool(_re.search(r"\.[0-9A-Za-z][0-9A-Za-z0-9_-]{0,15}$", raw_new))
             target_input = raw_new if has_ext or old_ext == ".py" else f"{raw_new}{old_ext}"
             saved = save_project_script(_root(), project_id, target_input, detail["content"], validate_syntax=False)
             new_canonical = saved["name"]
@@ -1135,18 +1135,22 @@ def _project_fs_snapshot(root_dir: Path, project_id: str) -> dict[str, tuple[int
     if meta.is_file():
         st = meta.stat()
         snap["project.yaml"] = (st.st_mtime_ns, st.st_size)
-    from .plugins.logic.polyglot import SUPPORTED_SCRIPT_EXTS
-    for sub, exts in (("flows", (".yaml", ".yml")), ("scripts", SUPPORTED_SCRIPT_EXTS), ("environments", (".yaml", ".yml", ".json"))):
+    for sub, exts in (("flows", (".yaml", ".yml")), ("scripts", None), ("environments", (".yaml", ".yml", ".json"))):
         sdir = pdir / sub
         if not sdir.is_dir():
             continue
         for f in sdir.rglob("*"):
-            if f.is_file() and f.suffix.lower() in exts and not f.name.startswith("."):
-                try:
-                    st = f.stat()
-                    snap[f.relative_to(pdir).as_posix()] = (st.st_mtime_ns, st.st_size)
-                except OSError:
-                    continue
+            if not f.is_file() or f.name.startswith("."):
+                continue
+            if exts is not None and f.suffix.lower() not in exts:
+                continue
+            if any(part.startswith(".") or part == "__pycache__" for part in f.relative_to(sdir).parts):
+                continue
+            try:
+                st = f.stat()
+                snap[f.relative_to(pdir).as_posix()] = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                continue
     # Harness 持久化会话文件也触发实时刷新
     hdir = pdir / ".harness" / "sessions"
     if hdir.is_dir():

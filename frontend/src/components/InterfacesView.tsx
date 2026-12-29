@@ -15,6 +15,7 @@ import {
   type InterfaceItem,
   type InterfaceSummary,
 } from "../api";
+import { Select } from "./Select";
 
 interface InterfacesViewProps {
   projectId: string;
@@ -407,7 +408,7 @@ export const InterfacesView: React.FC<InterfacesViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          <select
+          <Select
             value={
               visibleInterfaces.some((it) => interfaceKey(it) === selectedKey)
                 ? selectedKey
@@ -415,72 +416,69 @@ export const InterfacesView: React.FC<InterfacesViewProps> = ({
                 ? interfaceKey(visibleInterfaces[0])
                 : ""
             }
-            onChange={(e) => handleSelect(e.target.value)}
+            onChange={handleSelect}
             title="选择接口定义"
-            className="min-w-[260px] max-w-[420px] px-2.5 py-1.5 text-xs bg-white border border-zinc-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-zinc-400"
-          >
-            {visibleInterfaces.length === 0 && <option value="">暂无接口定义</option>}
-            {visibleInterfaces.map((it) => (
-              <option key={interfaceKey(it)} value={interfaceKey(it)}>
-                [{interfaceKindLabel(it)}
-                {it.env ? ` · ${it.env}` : " · 未绑定"}] {it.title || it.name} ({it.count})
-              </option>
-            ))}
-          </select>
+            ariaLabel="选择接口定义"
+            options={
+              visibleInterfaces.length === 0
+                ? [{ value: "", label: "暂无接口定义" }]
+                : visibleInterfaces.map((it) => ({
+                    value: interfaceKey(it),
+                    label: `[${interfaceKindLabel(it)}${it.env ? ` · ${it.env}` : " · 未绑定"}] ${it.title || it.name} (${it.count})`,
+                  }))
+            }
+            menuMinWidth={280}
+            className="min-w-[260px] max-w-[420px] px-2.5 py-1.5 text-xs text-zinc-700 bg-white border border-zinc-200 rounded-lg transition-colors hover:border-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400"
+          />
 
-          <select
+          <Select
             value={envFilter}
-            onChange={(e) => setEnvFilter(e.target.value)}
+            onChange={setEnvFilter}
             title="按所属环境筛选"
-            className="px-2.5 py-1.5 text-xs bg-white border border-zinc-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-zinc-400"
-          >
-            <option value="all">全部环境</option>
-            <option value="__none__">未绑定环境</option>
-            {envOptions.map((name) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
-          </select>
+            ariaLabel="按所属环境筛选"
+            options={[
+              { value: "all", label: "全部环境" },
+              { value: "__none__", label: "未绑定环境" },
+              ...envOptions.map((name) => ({ value: name, label: name })),
+            ]}
+            className="px-2.5 py-1.5 text-xs text-zinc-700 bg-white border border-zinc-200 rounded-lg transition-colors hover:border-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400"
+          />
 
           {detail && (
-            <select
+            <Select
               value={detail.env || ""}
-              onChange={(e) => handleChangeEnv(e.target.value)}
+              onChange={handleChangeEnv}
               title="修改当前接口集所属环境"
-              className="px-2.5 py-1.5 text-xs bg-white border border-zinc-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-zinc-400"
-            >
-              <option value="">所属环境: 未绑定</option>
-              {Array.from(new Set([...envOptions, ...(detail.env ? [detail.env] : [])]))
-                .sort()
-                .map((name) => (
-                  <option key={name} value={name}>
-                    所属环境: {name}
-                  </option>
-                ))}
-            </select>
+              ariaLabel="修改当前接口集所属环境"
+              options={[
+                { value: "", label: "所属环境: 未绑定" },
+                ...Array.from(new Set([...envOptions, ...(detail.env ? [detail.env] : [])]))
+                  .sort()
+                  .map((name) => ({ value: name, label: `所属环境: ${name}` })),
+              ]}
+              className="px-2.5 py-1.5 text-xs text-zinc-700 bg-white border border-zinc-200 rounded-lg transition-colors hover:border-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400"
+            />
           )}
 
           {detail && categoryOptions.length > 0 && (
-            <select
+            <Select
               value={
                 category !== "all" && !categoryOptions.includes(category) ? "all" : category
               }
-              onChange={(e) => setCategory(e.target.value)}
+              onChange={setCategory}
               title={isOpenApi ? "按标签筛选" : "按分类筛选"}
-              className="px-2.5 py-1.5 text-xs bg-white border border-zinc-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-zinc-400"
-            >
-              <option value="all">
-                {isOpenApi
-                  ? `全部标签 (${endpoints.length})`
-                  : `全部分类 (${allItems.length})`}
-              </option>
-              {categoryOptions.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
+              ariaLabel={isOpenApi ? "按标签筛选" : "按分类筛选"}
+              options={[
+                {
+                  value: "all",
+                  label: isOpenApi
+                    ? `全部标签 (${endpoints.length})`
+                    : `全部分类 (${allItems.length})`,
+                },
+                ...categoryOptions.map((c) => ({ value: c, label: c })),
+              ]}
+              className="px-2.5 py-1.5 text-xs text-zinc-700 bg-white border border-zinc-200 rounded-lg transition-colors hover:border-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400"
+            />
           )}
 
           <div className="relative">

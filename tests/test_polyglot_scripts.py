@@ -172,6 +172,54 @@ class TestPolyglotScripts(unittest.TestCase):
             self.assertTrue(delete_project_script(root, "demo", "utils/greet.sh"))
             self.assertFalse(delete_project_script(root, "demo", "utils/greet.sh"))
 
+    def test_custom_extension_text_files_crud(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            save_project(root, {"id": "demo", "name": "Demo"})
+
+            saved_md = save_project_script(
+                root, "demo", "notes/readme.md", "# 标题\n普通说明\n", validate_syntax=True
+            )
+            self.assertEqual(saved_md["name"], "notes/readme.md")
+            self.assertEqual(saved_md["rel_path"], "notes/readme.md")
+            self.assertEqual(saved_md["ext"], ".md")
+            self.assertEqual(saved_md["language"], "text")
+            self.assertEqual(saved_md["actions"], [])
+            self.assertEqual(saved_md["syntax_error"], "")
+            self.assertFalse(saved_md["autoload"])
+
+            saved_custom = save_project_script(
+                root, "demo", "data/sample.foo", "raw custom content", validate_syntax=True
+            )
+            self.assertEqual(saved_custom["name"], "data/sample.foo")
+            self.assertEqual(saved_custom["ext"], ".foo")
+
+            # 自定义后缀文件也出现在脚本/文件列表中
+            listed = list_project_scripts(root, "demo")
+            names = [s["name"] for s in listed]
+            self.assertIn("notes/readme.md", names)
+            self.assertIn("data/sample.foo", names)
+            md_item = next(s for s in listed if s["name"] == "notes/readme.md")
+            self.assertEqual(md_item["ext"], ".md")
+            self.assertEqual(md_item["language"], "text")
+
+            loaded = load_project_script(root, "demo", "notes/readme.md")
+            self.assertEqual(loaded["content"], "# 标题\n普通说明\n")
+
+            # 普通文本文件不会注册成脚本积木
+            reg = build_project_registry(root, "demo")
+            self.assertFalse(reg._load_errors)
+
+            # 更新并删除自定义文件
+            save_project_script(root, "demo", "notes/readme.md", "# 更新\n", validate_syntax=True)
+            self.assertEqual(load_project_script(root, "demo", "notes/readme.md")["content"], "# 更新\n")
+            self.assertTrue(delete_project_script(root, "demo", "notes/readme.md"))
+            self.assertFalse(delete_project_script(root, "demo", "notes/readme.md"))
+
+            # 非法后缀拒绝
+            with self.assertRaises(ValueError):
+                save_project_script(root, "demo", "bad.a b", "x", validate_syntax=True)
+
 
 if __name__ == "__main__":
     unittest.main()
