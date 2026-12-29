@@ -218,6 +218,10 @@ export function App() {
     sessionId: string;
     seq: number;
   } | null>(null);
+  const [harnessNewSessionRequest, setHarnessNewSessionRequest] = useState<{
+    flowId: string;
+    seq: number;
+  } | null>(null);
   const [fsTick, setFsTick] = useState<{ tick: number; changed: string[] }>({ tick: 0, changed: [] });
   const [renameModal, setRenameModal] = useState<{ kind: "flow" | "script" | "env"; oldId: string } | null>(null);
   const [renameInput, setRenameInput] = useState("");
@@ -467,6 +471,19 @@ export function App() {
     setActiveTabKey(key);
     setActivity("explorer");
   }, []);
+
+  const openNewFlowSession = useCallback(
+    (flowId: string) => {
+      openFlowTab(flowId);
+      setHarnessLoadRequest(null);
+      setHarnessNewSessionRequest((prev) => ({
+        flowId,
+        seq: (prev?.seq || 0) + 1,
+      }));
+      setLiveOutput(null);
+    },
+    [openFlowTab]
+  );
 
   const openHarnessSession = useCallback(
     (session: HarnessSessionSummary) => {
@@ -740,6 +757,7 @@ export function App() {
             activeTabKey={activeTabKey}
             activeFlowId={activeTab?.kind === "flow" ? activeTab.id : null}
             onOpenFlow={openFlowTab}
+            onNewFlowSession={openNewFlowSession}
             onOpenScript={openScriptTab}
             onOpenEnv={openEnvTab}
             activeRunEnv={activeEnv}
@@ -869,6 +887,7 @@ export function App() {
                   scriptActionMap={scriptActionMap}
                   harnessSessions={tree?.harness_sessions || []}
                   harnessLoadRequest={harnessLoadRequest}
+                  harnessNewSessionRequest={harnessNewSessionRequest}
                   pendingInsertSubflow={pendingInsertSubflow}
                   onOpenFlowTab={openFlowTab}
                   onOpenScriptTab={openScriptTab}

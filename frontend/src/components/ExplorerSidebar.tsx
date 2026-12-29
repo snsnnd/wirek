@@ -128,6 +128,7 @@ export interface ExplorerSidebarProps {
   activeFlowId: string | null;
   activeRunEnv: string;
   onOpenFlow: (flowId: string) => void;
+  onNewFlowSession?: (flowId: string) => void;
   onOpenScript: (scriptName: string) => void;
   onOpenEnv: (envName: string) => void;
   harnessEnabled?: boolean;
@@ -154,6 +155,7 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
   activeFlowId,
   activeRunEnv,
   onOpenFlow,
+  onNewFlowSession,
   onOpenScript,
   onOpenEnv,
   harnessEnabled = false,
@@ -851,6 +853,19 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
                   <GitBranch className="w-3.5 h-3.5 text-blue-500" />
                   打开流程
                 </button>
+                {onNewFlowSession && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenu(null);
+                      onNewFlowSession(fl.id);
+                    }}
+                    className="w-full px-3 py-1.5 text-left hover:bg-violet-50 text-violet-700 flex items-center gap-2"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    新开会话
+                  </button>
+                )}
                 {canCall && (
                   <button
                     type="button"

@@ -185,6 +185,7 @@ export interface FlowCanvasPaneProps {
   scriptActionMap: Record<string, string>;
   harnessSessions?: HarnessSessionSummary[];
   harnessLoadRequest?: { flowId: string; sessionId: string; seq: number } | null;
+  harnessNewSessionRequest?: { flowId: string; seq: number } | null;
   pendingInsertSubflow: { flow: FlowListItem; seq: number } | null;
   shortcuts: ShortcutConfig;
   onOpenFlowTab: (flowId: string) => void;
@@ -213,6 +214,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   scriptActionMap,
   harnessSessions = [],
   harnessLoadRequest = null,
+  harnessNewSessionRequest = null,
   pendingInsertSubflow,
   shortcuts,
   onOpenFlowTab,
@@ -408,6 +410,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   const lastSelfSaveAtRef = useRef<number>(0);
   const lastHandledFsTickRef = useRef<number>(0);
   const lastLoadedHarnessSessionRef = useRef<string>("");
+  const lastHandledNewSessionSeqRef = useRef<number>(0);
 
   const atomMap = useMemo(() => {
     const m = new Map<string, StepMeta>();
@@ -808,6 +811,36 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         lastLoadedHarnessSessionRef.current = "";
       });
   }, [flowId, projectId, nodes, edges, harnessLoadRequest]);
+
+  // 右键资源管理器 Flow →「新开会话」：清除 Harness Agent/Model 当前对话输出，等待下一次运行创建新会话
+  useEffect(() => {
+    if (!harnessNewSessionRequest || harnessNewSessionRequest.flowId !== flowId) return;
+    if (lastHandledNewSessionSeqRef.current === harnessNewSessionRequest.seq) return;
+    lastHandledNewSessionSeqRef.current = harnessNewSessionRequest.seq;
+    lastLoadedHarnessSessionRef.current = "";
+    setWorkbenchNodeId(null);
+    setDetachedOutputNodeId(null);
+    setInspectedNodeId(null);
+    const harnessNodeIds = new Set(
+      nodes
+        .filter((n) => n.data.action === "harness.agent" || n.data.action === "harness.model")
+        .map((n) => n.id)
+    );
+    if (harnessNodeIds.size > 0) {
+      setNodeOutputs((prev) => {
+        const next = { ...prev };
+        for (const nid of harnessNodeIds) delete next[nid];
+        return next;
+      });
+      setNodes((nds) =>
+        nds.map((n) =>
+          harnessNodeIds.has(n.id)
+            ? { ...n, data: { ...n.data, status: "idle" } }
+            : n
+        )
+      );
+    }
+  }, [harnessNewSessionRequest, flowId, nodes]);
 
   // Live reload when external Agent/CLI/MCP edits this flow on disk
   useEffect(() => {
