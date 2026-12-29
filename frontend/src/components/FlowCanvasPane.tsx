@@ -1941,9 +1941,15 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
             skills={availableSkills}
             mcpTools={availableMcpTools}
             onSelectSkill={(sk) => {
-              const targetAtom =
-                atoms.find((a) => a.enabled && a.action === "harness.context") ||
-                atoms.find((a) => a.enabled && a.action === "agent_control.context");
+              const harnessSkillAtom = atoms.find((a) => a.enabled && a.action === "harness.skill");
+              if (harnessSkillAtom) {
+                addActionNode(harnessSkillAtom, paletteInsertFlowPos || undefined, {
+                  label: `Skill: ${sk.name}`,
+                  params: { name: sk.name, progressive: true },
+                });
+                return;
+              }
+              const targetAtom = atoms.find((a) => a.enabled && a.action === "agent_control.context");
               if (!targetAtom) {
                 showToast("请先启用 harness 或 agent_control 插件");
                 return;
@@ -1954,9 +1960,15 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               });
             }}
             onSelectMcpTool={(tool) => {
-              const targetAtom =
-                atoms.find((a) => a.enabled && a.action === "harness.context") ||
-                atoms.find((a) => a.enabled && a.action === "agent_control.context");
+              const harnessMcpAtom = atoms.find((a) => a.enabled && a.action === "harness.mcp");
+              if (harnessMcpAtom) {
+                addActionNode(harnessMcpAtom, paletteInsertFlowPos || undefined, {
+                  label: `MCP: ${tool.name}`,
+                  params: { tool: tool.name },
+                });
+                return;
+              }
+              const targetAtom = atoms.find((a) => a.enabled && a.action === "agent_control.context");
               if (!targetAtom) {
                 showToast("请先启用 harness 或 agent_control 插件");
                 return;
@@ -2279,6 +2291,10 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                         const isMultiSelectWidget =
                           xWidget === "skills_multiselect" || xWidget === "mcp_tools_multiselect";
                         const isJson = type === "object" || type === "array";
+                        const isFlowSelect = xWidget === "flow_select";
+                        const isSkillSelect = xWidget === "skill_select";
+                        const isMcpSelect = xWidget === "mcp_tool_select";
+                        const isActionSelect = xWidget === "action_select";
                         return (
                           <div key={k} className="space-y-1">
                             <label className="text-[11px] text-zinc-600 flex items-center justify-between gap-2">
@@ -2303,6 +2319,91 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                                   </option>
                                 ))}
                               </select>
+                            ) : isFlowSelect ? (
+                              <select
+                                value={String(val || "")}
+                                onChange={(e) => updateInspectedParam(k, e.target.value)}
+                                className="w-full px-2 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                              >
+                                <option value="">-- 选择项目子流程 --</option>
+                                {allFlows.map((f) => (
+                                  <option key={f.id} value={f.id}>
+                                    {f.id}.yaml ({f.name})
+                                  </option>
+                                ))}
+                              </select>
+                            ) : isSkillSelect ? (
+                              <select
+                                value={String(val || "")}
+                                onChange={(e) => updateInspectedParam(k, e.target.value)}
+                                className="w-full px-2 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                              >
+                                <option value="">-- 选择 Skill --</option>
+                                {availableSkills.map((s) => (
+                                  <option key={s.name} value={s.name}>
+                                    {s.name} ({s.pack_id || "core"})
+                                  </option>
+                                ))}
+                              </select>
+                            ) : isMcpSelect ? (
+                              availableMcpTools.length > 0 ? (
+                                <select
+                                  value={String(val || "")}
+                                  onChange={(e) => updateInspectedParam(k, e.target.value)}
+                                  className="w-full px-2 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                                >
+                                  <option value="">-- 选择 MCP 工具 --</option>
+                                  {availableMcpTools.map((t) => (
+                                    <option key={t.name} value={t.name}>
+                                      {t.name} ({t.pack_id || "plugin"})
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <input
+                                  value={String(val ?? "")}
+                                  onChange={(e) => updateInspectedParam(k, e.target.value)}
+                                  placeholder="当前无已注册 MCP 工具，可手动输入名称"
+                                  className="w-full px-2 py-1.5 text-xs font-mono border border-zinc-200 rounded-md focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                                />
+                              )
+                            ) : isActionSelect ? (
+                              <div className="space-y-1">
+                                <input
+                                  value={
+                                    typeof val === "object" && val !== null
+                                      ? JSON.stringify(val)
+                                      : val ?? ""
+                                  }
+                                  onChange={(e) => updateInspectedParam(k, e.target.value)}
+                                  placeholder="例如 fs.read,fs.edit 或 http.request"
+                                  className="w-full px-2 py-1.5 text-xs font-mono border border-zinc-200 rounded-md focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                                />
+                                <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
+                                  {atoms
+                                    .filter((a) => a.enabled)
+                                    .slice(0, 40)
+                                    .map((a) => (
+                                      <button
+                                        key={a.action}
+                                        type="button"
+                                        title={`${a.label} · ${a.action}`}
+                                        onClick={() => {
+                                          const cur = String(val || "")
+                                            .split(",")
+                                            .map((x) => x.trim())
+                                            .filter(Boolean);
+                                          if (!cur.includes(a.action)) {
+                                            updateInspectedParam(k, [...cur, a.action].join(","));
+                                          }
+                                        }}
+                                        className="px-1.5 py-0.5 rounded border border-zinc-200 bg-zinc-50 text-[10px] font-mono text-zinc-600 hover:border-indigo-300 hover:bg-indigo-50"
+                                      >
+                                        + {a.action}
+                                      </button>
+                                    ))}
+                                </div>
+                              </div>
                             ) : type === "boolean" ? (
                               <label className="flex items-center gap-2 text-xs text-zinc-700">
                                 <input

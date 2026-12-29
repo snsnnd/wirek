@@ -175,6 +175,8 @@ export const CascadingAddMenu: React.FC<CascadingAddMenuProps> = ({
   const [hoveredPlugin, setHoveredPlugin] = useState<string | null>(null);
   const [hoveredInterfaceCol, setHoveredInterfaceCol] = useState<string | null>(null);
   const [hoveredAiGroup, setHoveredAiGroup] = useState<"skills" | "mcp" | null>(null);
+  const [hoveredSkillPack, setHoveredSkillPack] = useState<string | null>(null);
+  const [hoveredMcpPack, setHoveredMcpPack] = useState<string | null>(null);
 
   const totalEndpoints = useMemo(
     () => interfaces.reduce((acc, c) => acc + (c.endpoints?.length || 0), 0),
@@ -194,6 +196,50 @@ export const CascadingAddMenu: React.FC<CascadingAddMenuProps> = ({
     [enabledAtoms]
   );
   const flowTree = useMemo(() => buildFlowTree(callableFlows), [callableFlows]);
+
+  const skillGroups = useMemo(() => {
+    const packName = new Map<string, string>();
+    const packOrder = new Map<string, number>();
+    packs.forEach((p, idx) => {
+      packName.set(p.id, p.name);
+      packOrder.set(p.id, p.order ?? idx);
+    });
+    const map = new Map<string, { id: string; label: string; order: number; items: PluginSkillMeta[] }>();
+    for (const sk of skills) {
+      const gid = sk.pack_id || "core";
+      const label = gid === "core" ? "核心内置" : packName.get(gid) || gid;
+      const order = gid === "core" ? -1 : packOrder.get(gid) ?? 999;
+      let grp = map.get(gid);
+      if (!grp) {
+        grp = { id: gid, label, order, items: [] };
+        map.set(gid, grp);
+      }
+      grp.items.push(sk);
+    }
+    return Array.from(map.values()).sort((a, b) => a.order - b.order || a.label.localeCompare(b.label));
+  }, [skills, packs]);
+
+  const mcpGroups = useMemo(() => {
+    const packName = new Map<string, string>();
+    const packOrder = new Map<string, number>();
+    packs.forEach((p, idx) => {
+      packName.set(p.id, p.name);
+      packOrder.set(p.id, p.order ?? idx);
+    });
+    const map = new Map<string, { id: string; label: string; order: number; items: PluginMcpToolMeta[] }>();
+    for (const tool of mcpTools) {
+      const gid = tool.pack_id || "mcp";
+      const label = packName.get(gid) || gid;
+      const order = packOrder.get(gid) ?? 999;
+      let grp = map.get(gid);
+      if (!grp) {
+        grp = { id: gid, label, order, items: [] };
+        map.set(gid, grp);
+      }
+      grp.items.push(tool);
+    }
+    return Array.from(map.values()).sort((a, b) => a.order - b.order || a.label.localeCompare(b.label));
+  }, [mcpTools, packs]);
 
   // Group enabled atoms by plugin pack (separating custom project @action scripts into their own group)
   const pluginGroups = useMemo(() => {
@@ -457,6 +503,98 @@ export const CascadingAddMenu: React.FC<CascadingAddMenuProps> = ({
       ) : (
         /* Mode 2: Cascading Hover Tree (添加流程 / 添加节点) */
         <div className="py-1.5 space-y-0.5">
+          {/* Root 3: 添加节点 (grouped by plugin pack) */}
+          <div
+            className="relative"
+            onMouseEnter={() => {
+              setHoveredRoot("nodes");
+              setHoveredInterfaceCol(null);
+            }}
+          >
+            <div
+              className={`mx-1.5 px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-xs cursor-default transition-colors ${
+                hoveredRoot === "nodes"
+                  ? "bg-zinc-100 text-zinc-900 font-medium"
+                  : "text-zinc-800 hover:bg-zinc-100"
+              }`}
+            >
+              <span className="inline-flex items-center gap-2">
+                <Puzzle className="w-3.5 h-3.5 text-zinc-600" />
+                <span>添加节点</span>
+              </span>
+              <span className="inline-flex items-center gap-1 text-[10px] text-zinc-400">
+                {enabledAtoms.length}
+                <ChevronRight className="w-3.5 h-3.5" />
+              </span>
+            </div>
+
+            {hoveredRoot === "nodes" && (
+              <div className={`absolute top-0 z-40 ${flipLeft ? "right-full pr-1" : "left-full pl-1"}`}>
+                <div className="relative w-52 bg-white border border-zinc-200 rounded-xl shadow-xl shadow-zinc-900/10 py-1.5">
+                  {pluginGroups.map((grp) => {
+                    const active = hoveredPlugin === grp.id;
+                    return (
+                      <div
+                        key={grp.id}
+                        className="relative"
+                        onMouseEnter={() => setHoveredPlugin(grp.id)}
+                      >
+                        <div
+                          className={`mx-1.5 px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-xs cursor-default transition-colors ${
+                            active
+                              ? "bg-zinc-100 text-zinc-900 font-medium"
+                              : "text-zinc-700 hover:bg-zinc-100"
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-2 min-w-0">
+                            {grp.isCustom ? (
+                              <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                            ) : (
+                              <Puzzle className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                            )}
+                            <span className="truncate">{grp.label}</span>
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-[10px] text-zinc-400 shrink-0">
+                            {grp.atoms.length}
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </span>
+                        </div>
+
+                        {active && activePluginGroup && (
+                          <div className={`absolute top-0 z-50 ${flipLeft ? "right-full pr-1" : "left-full pl-1"}`}>
+                            <div className="w-64 max-h-80 overflow-y-auto bg-white border border-zinc-200 rounded-xl shadow-xl shadow-zinc-900/10 p-1.5 space-y-0.5">
+                              {activePluginGroup.atoms.map((a) => (
+                                <button
+                                  key={a.action}
+                                  type="button"
+                                  onClick={() => onSelectAtom(a)}
+                                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-zinc-100 flex items-center gap-2 transition-colors"
+                                >
+                                  <span
+                                    className="w-2 h-2 rounded-full shrink-0"
+                                    style={{ backgroundColor: a.color || "#3b82f6" }}
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="text-xs font-medium text-zinc-800 truncate">
+                                      {a.label}
+                                    </div>
+                                    <div className="text-[10px] font-mono text-zinc-400 truncate">
+                                      {a.action}
+                                    </div>
+                                  </div>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* Root 1: 添加流程 (grouped by folder hierarchy) */}
           <div
             className="relative"
@@ -594,98 +732,6 @@ export const CascadingAddMenu: React.FC<CascadingAddMenuProps> = ({
             )}
           </div>
 
-          {/* Root 3: 添加节点 (grouped by plugin pack) */}
-          <div
-            className="relative"
-            onMouseEnter={() => {
-              setHoveredRoot("nodes");
-              setHoveredInterfaceCol(null);
-            }}
-          >
-            <div
-              className={`mx-1.5 px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-xs cursor-default transition-colors ${
-                hoveredRoot === "nodes"
-                  ? "bg-zinc-100 text-zinc-900 font-medium"
-                  : "text-zinc-800 hover:bg-zinc-100"
-              }`}
-            >
-              <span className="inline-flex items-center gap-2">
-                <Puzzle className="w-3.5 h-3.5 text-zinc-600" />
-                <span>添加节点</span>
-              </span>
-              <span className="inline-flex items-center gap-1 text-[10px] text-zinc-400">
-                {enabledAtoms.length}
-                <ChevronRight className="w-3.5 h-3.5" />
-              </span>
-            </div>
-
-            {hoveredRoot === "nodes" && (
-              <div className={`absolute top-0 z-40 ${flipLeft ? "right-full pr-1" : "left-full pl-1"}`}>
-                <div className="relative w-52 bg-white border border-zinc-200 rounded-xl shadow-xl shadow-zinc-900/10 py-1.5">
-                  {pluginGroups.map((grp) => {
-                    const active = hoveredPlugin === grp.id;
-                    return (
-                      <div
-                        key={grp.id}
-                        className="relative"
-                        onMouseEnter={() => setHoveredPlugin(grp.id)}
-                      >
-                        <div
-                          className={`mx-1.5 px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-xs cursor-default transition-colors ${
-                            active
-                              ? "bg-zinc-100 text-zinc-900 font-medium"
-                              : "text-zinc-700 hover:bg-zinc-100"
-                          }`}
-                        >
-                          <span className="inline-flex items-center gap-2 min-w-0">
-                            {grp.isCustom ? (
-                              <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                            ) : (
-                              <Puzzle className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                            )}
-                            <span className="truncate">{grp.label}</span>
-                          </span>
-                          <span className="inline-flex items-center gap-1 text-[10px] text-zinc-400 shrink-0">
-                            {grp.atoms.length}
-                            <ChevronRight className="w-3.5 h-3.5" />
-                          </span>
-                        </div>
-
-                        {active && activePluginGroup && (
-                          <div className={`absolute top-0 z-50 ${flipLeft ? "right-full pr-1" : "left-full pl-1"}`}>
-                            <div className="w-64 max-h-80 overflow-y-auto bg-white border border-zinc-200 rounded-xl shadow-xl shadow-zinc-900/10 p-1.5 space-y-0.5">
-                              {activePluginGroup.atoms.map((a) => (
-                                <button
-                                  key={a.action}
-                                  type="button"
-                                  onClick={() => onSelectAtom(a)}
-                                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-zinc-100 flex items-center gap-2 transition-colors"
-                                >
-                                  <span
-                                    className="w-2 h-2 rounded-full shrink-0"
-                                    style={{ backgroundColor: a.color || "#3b82f6" }}
-                                  />
-                                  <div className="min-w-0 flex-1">
-                                    <div className="text-xs font-medium text-zinc-800 truncate">
-                                      {a.label}
-                                    </div>
-                                    <div className="text-[10px] font-mono text-zinc-400 truncate">
-                                      {a.action}
-                                    </div>
-                                  </div>
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
-
           {/* Root 4: MCP / Skills (auto-exposed when AI plugins are enabled) */}
           {hasAiPlugin && (onSelectSkill || onSelectMcpTool) && (
             <div
@@ -694,6 +740,8 @@ export const CascadingAddMenu: React.FC<CascadingAddMenuProps> = ({
                 setHoveredRoot("ai_assets");
                 setHoveredPlugin(null);
                 setHoveredInterfaceCol(null);
+                setHoveredSkillPack(null);
+                setHoveredMcpPack(null);
               }}
             >
               <div
@@ -715,11 +763,14 @@ export const CascadingAddMenu: React.FC<CascadingAddMenuProps> = ({
 
               {hoveredRoot === "ai_assets" && (
                 <div className={`absolute top-0 z-40 ${flipLeft ? "right-full pr-1" : "left-full pl-1"}`}>
-                  <div className="relative w-52 bg-white border border-zinc-200 rounded-xl shadow-xl shadow-zinc-900/10 py-1.5">
-                    {/* Sub-group 1: Skills */}
+                  <div className="relative w-60 bg-white border border-zinc-200 rounded-xl shadow-xl shadow-zinc-900/10 py-1.5">
+                    {/* Sub-group 1: Skills (grouped by plugin pack) */}
                     <div
                       className="relative"
-                      onMouseEnter={() => setHoveredAiGroup("skills")}
+                      onMouseEnter={() => {
+                        setHoveredAiGroup("skills");
+                        setHoveredSkillPack(null);
+                      }}
                     >
                       <div
                         className={`mx-1.5 px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-xs cursor-default transition-colors ${
@@ -740,45 +791,78 @@ export const CascadingAddMenu: React.FC<CascadingAddMenuProps> = ({
 
                       {hoveredAiGroup === "skills" && (
                         <div className={`absolute top-0 z-50 ${flipLeft ? "right-full pr-1" : "left-full pl-1"}`}>
-                          <div className="w-68 max-h-80 overflow-y-auto bg-white border border-zinc-200 rounded-xl shadow-xl shadow-zinc-900/10 p-1.5 space-y-0.5">
-                            {skills.length === 0 ? (
-                              <div className="px-3 py-2 text-xs text-zinc-400">暂无可用 Skill</div>
+                          <div className="relative w-60 bg-white border border-zinc-200 rounded-xl shadow-xl shadow-zinc-900/10 py-1.5">
+                            {skillGroups.length === 0 ? (
+                              <div className="px-3 py-2.5 text-[11px] text-zinc-500 leading-relaxed whitespace-normal break-words">
+                                暂无可用 Skill
+                              </div>
                             ) : (
-                              skills.map((sk) => (
-                                <button
-                                  key={sk.name}
-                                  type="button"
-                                  onClick={() => onSelectSkill?.(sk)}
-                                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-violet-50/70 flex items-start gap-2 transition-colors"
-                                >
-                                  <Sparkles className="w-3.5 h-3.5 text-violet-500 shrink-0 mt-0.5" />
-                                  <div className="min-w-0 flex-1">
-                                    <div className="flex items-center justify-between gap-1.5">
-                                      <span className="text-xs font-medium text-zinc-800 truncate">
-                                        {sk.name}
+                              skillGroups.map((grp) => {
+                                const packActive = hoveredSkillPack === grp.id;
+                                return (
+                                  <div
+                                    key={grp.id}
+                                    className="relative"
+                                    onMouseEnter={() => setHoveredSkillPack(grp.id)}
+                                  >
+                                    <div
+                                      className={`mx-1.5 px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-xs cursor-default transition-colors ${
+                                        packActive
+                                          ? "bg-violet-50 text-violet-700 font-medium"
+                                          : "text-zinc-700 hover:bg-zinc-100"
+                                      }`}
+                                    >
+                                      <span className="inline-flex items-center gap-2 min-w-0">
+                                        <Puzzle className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                                        <span className="truncate">{grp.label}</span>
                                       </span>
-                                      <span className="text-[9px] font-mono px-1 py-0.5 rounded bg-zinc-100 text-zinc-500 shrink-0">
-                                        {sk.pack_id || "core"}
+                                      <span className="inline-flex items-center gap-1 text-[10px] text-zinc-400 shrink-0">
+                                        {grp.items.length}
+                                        <ChevronRight className="w-3.5 h-3.5" />
                                       </span>
                                     </div>
-                                    {sk.description && (
-                                      <div className="text-[10px] text-zinc-400 line-clamp-2 mt-0.5">
-                                        {sk.description}
+                                    {packActive && (
+                                      <div className={`absolute top-0 z-50 ${flipLeft ? "right-full pr-1" : "left-full pl-1"}`}>
+                                        <div className="w-80 max-h-80 overflow-y-auto bg-white border border-zinc-200 rounded-xl shadow-xl shadow-zinc-900/10 p-1.5 space-y-0.5">
+                                          {grp.items.map((sk) => (
+                                            <button
+                                              key={sk.name}
+                                              type="button"
+                                              onClick={() => onSelectSkill?.(sk)}
+                                              className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-violet-50/70 flex items-start gap-2 transition-colors"
+                                            >
+                                              <Sparkles className="w-3.5 h-3.5 text-violet-500 shrink-0 mt-0.5" />
+                                              <div className="min-w-0 flex-1">
+                                                <div className="text-xs font-medium text-zinc-800 break-all">
+                                                  {sk.name}
+                                                </div>
+                                                {sk.description && (
+                                                  <div className="text-[10px] text-zinc-500 leading-relaxed whitespace-normal break-words mt-0.5">
+                                                    {sk.description}
+                                                  </div>
+                                                )}
+                                              </div>
+                                            </button>
+                                          ))}
+                                        </div>
                                       </div>
                                     )}
                                   </div>
-                                </button>
-                              ))
+                                );
+                              })
                             )}
                           </div>
                         </div>
                       )}
                     </div>
 
-                    {/* Sub-group 2: MCP Tools */}
+                    {/* Sub-group 2: MCP Tools (grouped by plugin pack) */}
                     <div
                       className="relative"
-                      onMouseEnter={() => setHoveredAiGroup("mcp")}
+                      onMouseEnter={() => {
+                        setHoveredAiGroup("mcp");
+                        setHoveredMcpPack(null);
+                      }}
                     >
                       <div
                         className={`mx-1.5 px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-xs cursor-default transition-colors ${
@@ -799,37 +883,65 @@ export const CascadingAddMenu: React.FC<CascadingAddMenuProps> = ({
 
                       {hoveredAiGroup === "mcp" && (
                         <div className={`absolute top-0 z-50 ${flipLeft ? "right-full pr-1" : "left-full pl-1"}`}>
-                          <div className="w-68 max-h-80 overflow-y-auto bg-white border border-zinc-200 rounded-xl shadow-xl shadow-zinc-900/10 p-1.5 space-y-0.5">
-                            {mcpTools.length === 0 ? (
-                              <div className="px-3 py-2 text-xs text-zinc-400">
+                          <div className="relative w-80 bg-white border border-zinc-200 rounded-xl shadow-xl shadow-zinc-900/10 py-1.5">
+                            {mcpGroups.length === 0 ? (
+                              <div className="px-3.5 py-2.5 text-[11px] text-zinc-500 leading-relaxed whitespace-normal break-words">
                                 已启用插件暂无自定义 MCP 工具
                               </div>
                             ) : (
-                              mcpTools.map((tool) => (
-                                <button
-                                  key={tool.name}
-                                  type="button"
-                                  onClick={() => onSelectMcpTool?.(tool)}
-                                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-emerald-50/70 flex items-start gap-2 transition-colors"
-                                >
-                                  <Puzzle className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                                  <div className="min-w-0 flex-1">
-                                    <div className="flex items-center justify-between gap-1.5">
-                                      <span className="text-xs font-medium font-mono text-zinc-800 truncate">
-                                        {tool.name}
+                              mcpGroups.map((grp) => {
+                                const packActive = hoveredMcpPack === grp.id;
+                                return (
+                                  <div
+                                    key={grp.id}
+                                    className="relative"
+                                    onMouseEnter={() => setHoveredMcpPack(grp.id)}
+                                  >
+                                    <div
+                                      className={`mx-1.5 px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-xs cursor-default transition-colors ${
+                                        packActive
+                                          ? "bg-emerald-50 text-emerald-700 font-medium"
+                                          : "text-zinc-700 hover:bg-zinc-100"
+                                      }`}
+                                    >
+                                      <span className="inline-flex items-center gap-2 min-w-0">
+                                        <Puzzle className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                                        <span className="truncate">{grp.label}</span>
                                       </span>
-                                      <span className="text-[9px] font-mono px-1 py-0.5 rounded bg-zinc-100 text-zinc-500 shrink-0">
-                                        {tool.pack_id || "mcp"}
+                                      <span className="inline-flex items-center gap-1 text-[10px] text-zinc-400 shrink-0">
+                                        {grp.items.length}
+                                        <ChevronRight className="w-3.5 h-3.5" />
                                       </span>
                                     </div>
-                                    {tool.description && (
-                                      <div className="text-[10px] text-zinc-400 line-clamp-2 mt-0.5">
-                                        {tool.description}
+                                    {packActive && (
+                                      <div className={`absolute top-0 z-50 ${flipLeft ? "right-full pr-1" : "left-full pl-1"}`}>
+                                        <div className="w-80 max-h-80 overflow-y-auto bg-white border border-zinc-200 rounded-xl shadow-xl shadow-zinc-900/10 p-1.5 space-y-0.5">
+                                          {grp.items.map((tool) => (
+                                            <button
+                                              key={tool.name}
+                                              type="button"
+                                              onClick={() => onSelectMcpTool?.(tool)}
+                                              className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-emerald-50/70 flex items-start gap-2 transition-colors"
+                                            >
+                                              <Puzzle className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                                              <div className="min-w-0 flex-1">
+                                                <div className="text-xs font-medium font-mono text-zinc-800 break-all">
+                                                  {tool.name}
+                                                </div>
+                                                {tool.description && (
+                                                  <div className="text-[10px] text-zinc-500 leading-relaxed whitespace-normal break-words mt-0.5">
+                                                    {tool.description}
+                                                  </div>
+                                                )}
+                                              </div>
+                                            </button>
+                                          ))}
+                                        </div>
                                       </div>
                                     )}
                                   </div>
-                                </button>
-                              ))
+                                );
+                              })
                             )}
                           </div>
                         </div>

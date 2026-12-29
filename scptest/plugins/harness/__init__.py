@@ -1,14 +1,21 @@
 """TestHub 原生 Harness 原子节点插件 — 白盒可编排 Agent 运行时。
 
 核心设计：
-- **节点即工具（Node-as-Tool）**：任何 TestHub 已注册节点（如 `fs.read`、`fs.write`、`fs.edit`、`fs.list`、`fs.grep`、`http.request`、项目 `@action` 脚本）
-  以及已启用插件的 MCP 工具、渐进式 Skills 都可以直接挂载给模型调用；
-- **Flow 即钩子（Flow-as-Hook）**：可将任意 TestHub 画布子流程挂为 `on_before_model` / `on_before_tool` / `on_after_tool` / `on_finish` 生命周期钩子；
-- **上下文与模型解耦**：所有节点通过 `harness.context.v1` 协作；
+- **节点注入**：`harness.skill` / `harness.mcp` / `harness.tool` / `harness.hook` 各自通过画布节点串联注入上下文，
+  上下文节点与循环节点不再重复暴露 Skills/MCP/工具/钩子参数；
+- **节点即工具（Node-as-Tool）**：`harness.tool` 可将任意 TestHub 已注册节点（如 `fs.read`、`fs.edit`、`http.request`、项目 `@action` 脚本）
+  或工作区预设挂载为模型工具；
+- **Flow 即钩子（Flow-as-Hook）**：`harness.hook` 把子流程绑定为 `before_model` / `before_tool` / `after_tool` / `finish` 生命周期钩子；
+- **上下文与模型解耦**：所有节点通过 `harness.context.v1` 协作，留空 context 自动继承上一步输出；
+- **API 配置归环境**：provider/model/api_key/base_url 统一从环境/流程变量读取；
 - **Agent Flow = Harness**：用本插件拼出的任意 Flow 都可被 `agent_control.run(harness="flow")` 或 Agent Team 当作标准 Agent 后端调度。
 
 提供节点：
-- `harness.context`   — 装配上下文（System Prompt、消息、Skills/渐进式索引、MCP 工具、节点即工具）
+- `harness.context`   — 创建/继承上下文（System Prompt、用户消息）
+- `harness.skill`     — 注入单个 Skill（渐进式索引或全文）
+- `harness.mcp`       — 挂载 MCP 工具
+- `harness.tool`      — 绑定节点工具（Node-as-Tool，支持工作区预设）
+- `harness.hook`      — 绑定生命周期 Flow 钩子
 - `harness.loop`      — 白盒原生 Agent Loop（推理 → Hook → 节点/MCP 工具执行 → 自动压缩 → 验收钩子）
 - `harness.model`     — 纯单步模型推理（适合多模型对比、路由或手动编排循环）
 - `harness.compact`   — 上下文压缩（规则压缩 / 轻量模型摘要压缩）
@@ -18,6 +25,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -79,6 +87,126 @@ def _as_str_list(val: Any) -> list[str]:
     if isinstance(val, str) and val.strip():
         return [x.strip() for x in val.split(",") if x.strip()]
     return []
+
+
+def _first_nonempty(*vals: Any) -> str:
+    for v in vals:
+        if v is None:
+            continue
+        s = str(v).strip()
+        if s:
+            return s
+    return ""
+
+
+def _looks_like_harness_context(obj: Any) -> bool:
+    if not isinstance(obj, dict):
+        return False
+    if obj.get("schema") == "harness.context.v1":
+        return True
+    inner = obj.get("context")
+    return isinstance(inner, dict) and inner.get("schema") == "harness.context.v1"
+
+
+def _resolve_context_input(val: Any, ctx: Any) -> dict[str, Any]:
+    """解析上游上下文参数；留空时自动继承上一步输出的 harness 上下文（画布顺序连线即可）。"""
+    obj = _resolve_var_or_obj(val, ctx)
+    if obj is None:
+        vars_map = getattr(ctx, "vars", {}) if ctx is not None else {}
+        last = vars_map.get("last") if isinstance(vars_map, dict) else None
+        if _looks_like_harness_context(last):
+            obj = last
+    return normalize_context(obj)
+
+
+def _resolve_llm_config(ctx: Any, params: dict[str, Any], *, role: str = "main") -> dict[str, str]:
+    """统一解析模型配置：节点参数（可选）> 环境/流程变量 > 系统环境变量。
+
+    环境变量/流程变量约定：
+      main:    harness_provider / harness_model / harness_api_key / harness_base_url
+               TESTHUB_LLM_PROVIDER / TESTHUB_LLM_MODEL / TESTHUB_LLM_API_KEY / TESTHUB_LLM_BASE_URL
+               以及各 provider 标准变量 OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY 等
+      summary: harness_summary_* 优先，否则回退 main 配置
+    """
+    p = params or {}
+    vars_map = getattr(ctx, "vars", None)
+    if not isinstance(vars_map, dict):
+        vars_map = {}
+
+    def _v(*keys: str) -> str:
+        return _first_nonempty(*(vars_map.get(k) for k in keys))
+
+    def _e(*keys: str) -> str:
+        return _first_nonempty(*(os.environ.get(k) for k in keys))
+
+    if role == "summary":
+        provider = _first_nonempty(
+            p.get("summary_provider"), p.get("provider"),
+            _v("harness_summary_provider", "harness_provider", "llm_provider"),
+            _e("TESTHUB_LLM_SUMMARY_PROVIDER", "TESTHUB_LLM_PROVIDER", "HARNESS_LLM_PROVIDER"),
+            "openai",
+        )
+        model = _first_nonempty(
+            p.get("summary_model"), p.get("model"),
+            _v("harness_summary_model", "harness_model", "llm_model"),
+            _e("TESTHUB_LLM_SUMMARY_MODEL", "TESTHUB_LLM_MODEL", "HARNESS_LLM_MODEL"),
+        )
+        api_key = _first_nonempty(
+            p.get("summary_api_key"), p.get("api_key"),
+            _v("harness_summary_api_key", "harness_api_key", "llm_api_key"),
+            _e("TESTHUB_LLM_SUMMARY_API_KEY", "TESTHUB_LLM_API_KEY"),
+        )
+        base_url = _first_nonempty(
+            p.get("summary_base_url"), p.get("base_url"),
+            _v("harness_summary_base_url", "harness_base_url", "llm_base_url"),
+            _e("TESTHUB_LLM_SUMMARY_BASE_URL", "TESTHUB_LLM_BASE_URL"),
+        )
+    else:
+        provider = _first_nonempty(
+            p.get("provider"),
+            _v("harness_provider", "llm_provider"),
+            _e("TESTHUB_LLM_PROVIDER", "HARNESS_LLM_PROVIDER", "LLM_PROVIDER"),
+            "openai",
+        )
+        model = _first_nonempty(
+            p.get("model"),
+            _v("harness_model", "llm_model"),
+            _e("TESTHUB_LLM_MODEL", "HARNESS_LLM_MODEL", "LLM_MODEL"),
+        )
+        api_key = _first_nonempty(
+            p.get("api_key"),
+            _v("harness_api_key", "llm_api_key"),
+            _e("TESTHUB_LLM_API_KEY", "HARNESS_LLM_API_KEY"),
+        )
+        base_url = _first_nonempty(
+            p.get("base_url"),
+            _v("harness_base_url", "llm_base_url"),
+            _e("TESTHUB_LLM_BASE_URL", "HARNESS_LLM_BASE_URL", "LLM_BASE_URL"),
+        )
+
+    prov = provider.strip().lower() or "openai"
+    key_names_map = {
+        "openai": ("OPENAI_API_KEY",),
+        "openai_compatible": ("OPENAI_API_KEY",),
+        "anthropic": ("ANTHROPIC_API_KEY",),
+        "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+    }
+    base_names_map = {
+        "openai": ("OPENAI_BASE_URL",),
+        "openai_compatible": ("OPENAI_BASE_URL",),
+        "anthropic": ("ANTHROPIC_BASE_URL",),
+    }
+    provider_key = _first_nonempty(
+        _v(f"{prov}_api_key", f"harness_{prov}_api_key"),
+    )
+    api_key = _first_nonempty(api_key, provider_key, _e(*key_names_map.get(prov, ())))
+    base_url = _first_nonempty(base_url, _v(f"{prov}_base_url", f"harness_{prov}_base_url"), _e(*base_names_map.get(prov, ())))
+    return {
+        "provider": prov,
+        "model": model,
+        "api_key": api_key,
+        "base_url": base_url,
+    }
 
 
 def _collect_mcp_tools(selected_names: list[str], include_all: bool, reg: Any) -> tuple[list[dict[str, Any]], list[str]]:
@@ -216,7 +344,7 @@ def _extract_hook_decision(hook_res: dict[str, Any]) -> tuple[bool, str, dict[st
     return (not rejected), reason, mod_args
 
 
-# ───────────────────────── 1. harness.context ─────────────────────────
+# ───────────────────────── 1. harness.context（主上下文节点） ─────────────────────────
 
 class HarnessContextStep(StepPlugin):
     action = "harness.context"
@@ -225,7 +353,7 @@ class HarnessContextStep(StepPlugin):
     lane = "agent"
     color = "#7c3aed"
     ports = ["out"]
-    description = "装配标准 harness.context：支持注入 Skills（全量或渐进式按需加载）、已启用 MCP 工具以及任意 TestHub 节点（Node-as-Tool）"
+    description = "创建或继承 harness 上下文：设置 System 规则与用户消息。Skills / MCP / 节点工具 / Flow 钩子通过独立画布节点依次注入"
 
     params_schema = {
         "type": "object",
@@ -233,7 +361,7 @@ class HarnessContextStep(StepPlugin):
             "base_context": {
                 "type": "string",
                 "title": "继承上游上下文 (可选)",
-                "description": "上游上下文变量名（或 {{var}}），留空则新建上下文",
+                "description": "上游上下文变量名（或 {{var}}），留空则新建上下文（若上一步输出为 harness 上下文会自动继承）",
             },
             "system_prompt": {
                 "type": "string",
@@ -242,52 +370,6 @@ class HarnessContextStep(StepPlugin):
             "user_message": {
                 "type": "string",
                 "title": "用户消息 (可选)",
-            },
-            "skills": {
-                "type": "array",
-                "title": "注入 Skills",
-                "x_widget": "skills_multiselect",
-                "items": {"type": "string"},
-            },
-            "progressive_skills": {
-                "type": "boolean",
-                "title": "渐进式加载 Skills (省 Token)",
-                "default": False,
-                "description": "开启后仅在 System 中注入 Skill 索引，并挂载 harness.load_skill 工具供模型按需拉取全文",
-            },
-            "mcp_tools": {
-                "type": "array",
-                "title": "挂载 MCP 工具",
-                "x_widget": "mcp_tools_multiselect",
-                "items": {"type": "string"},
-            },
-            "include_all_mcp": {
-                "type": "boolean",
-                "title": "挂载全部已启用 MCP 工具",
-                "default": False,
-            },
-            "step_tools": {
-                "type": "array",
-                "title": "节点即工具 (Node-as-Tool)",
-                "items": {"type": "string"},
-                "description": "直接将任意已注册节点作为 LLM 工具挂载，如 [\"fs.read\", \"fs.edit\", \"http.request\"]",
-            },
-            "include_workspace_tools": {
-                "type": "boolean",
-                "title": "一键挂载工作区读写工具",
-                "default": False,
-                "description": "自动挂载 fs.list / fs.read / fs.write / fs.edit / fs.grep（受 workspace.open 工作区防护）",
-            },
-            "include_builtin_fs": {
-                "type": "boolean",
-                "title": "兼容旧参数：挂载只读文件工具",
-                "default": False,
-                "description": "等价于挂载 fs.list 与 fs.read",
-            },
-            "extra_tools": {
-                "type": "array",
-                "title": "自定义工具定义 (JSON Schema)",
-                "items": {"type": "object"},
             },
             "reset_messages": {
                 "type": "boolean",
@@ -299,12 +381,7 @@ class HarnessContextStep(StepPlugin):
 
     def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
         t0 = time.monotonic()
-        root_dir = _resolve_registry_root(ctx)
-        reg = get_default_registry(auto_discover=True, root_dir=root_dir)
-
-        base_obj = _resolve_var_or_obj(params.get("base_context"), ctx)
-        hctx = normalize_context(base_obj)
-
+        hctx = _resolve_context_input(params.get("base_context"), ctx)
         if bool(params.get("reset_messages")):
             hctx["messages"] = []
 
@@ -312,75 +389,334 @@ class HarnessContextStep(StepPlugin):
         if sys_prompt:
             hctx["system"].append(sys_prompt)
 
-        skill_names = _as_str_list(params.get("skills"))
-        progressive = bool(params.get("progressive_skills"))
-        loaded_skills: list[str] = []
-        missing_skills: list[str] = []
-        index_lines: list[str] = []
-
-        for sname in skill_names:
-            doc = load_skill_doc(sname, reg, root_dir)
-            if doc is None:
-                missing_skills.append(sname)
-                continue
-            loaded_skills.append(sname)
-            if sname not in hctx["skills"]:
-                hctx["skills"].append(sname)
-            if progressive:
-                index_lines.append(f"- `{sname}`: {doc.get('description') or '按需调用 harness.load_skill 获取全文'}")
-            else:
-                hctx["system"].append(f"## Skill: {sname}\n\n{doc['content'].strip()}")
-
-        tools = list(hctx.get("tools") or [])
-        if progressive and index_lines:
-            hctx["system"].append(
-                "## 可按需加载的 Skills 索引\n需要某个领域的详细规范时，请调用 `harness.load_skill(name=...)` 获取全文：\n"
-                + "\n".join(index_lines)
-            )
-            tools.append(LOAD_SKILL_TOOL_DEF)
-
-        mcp_names = _as_str_list(params.get("mcp_tools"))
-        mcp_defs, missing_mcp = _collect_mcp_tools(mcp_names, bool(params.get("include_all_mcp")), reg)
-        tools.extend(mcp_defs)
-
-        step_actions = _as_str_list(params.get("step_tools"))
-        if bool(params.get("include_workspace_tools")):
-            for act in WORKSPACE_STEP_TOOLS:
-                if act not in step_actions:
-                    step_actions.append(act)
-        elif bool(params.get("include_builtin_fs")):
-            for act in ("fs.list", "fs.read"):
-                if act not in step_actions:
-                    step_actions.append(act)
-
-        step_defs, missing_steps = collect_step_tools(step_actions, reg)
-        tools.extend(step_defs)
-
-        if isinstance(params.get("extra_tools"), list):
-            tools.extend([t for t in params["extra_tools"] if isinstance(t, dict)])
-        hctx["tools"] = dedupe_tools(tools)
-
         user_msg = str(params.get("user_message") or "").strip()
         if user_msg:
             hctx["messages"].append({"role": "user", "content": user_msg})
 
         hctx["meta"]["estimated_tokens"] = estimate_context_tokens(hctx)
         dur = int((time.monotonic() - t0) * 1000)
-
         return StepResult(
             ok=True,
             duration_ms=dur,
             next_port="out",
             actual={
                 "context": hctx,
-                "skills_loaded": loaded_skills,
-                "skills_missing": missing_skills,
-                "progressive_skills": progressive,
-                "tools_count": len(hctx["tools"]),
-                "tools_missing": missing_mcp + missing_steps,
                 "messages_count": len(hctx["messages"]),
                 "estimated_tokens": hctx["meta"]["estimated_tokens"],
             },
+            output_var=hctx,
+        )
+
+
+# ───────────────────────── 1b. harness.skill（节点注入 Skill） ─────────────────────────
+
+class HarnessSkillStep(StepPlugin):
+    action = "harness.skill"
+    label = "注入 Skill"
+    group = "Agent Harness"
+    lane = "agent"
+    color = "#8b5cf6"
+    ports = ["out", "fail"]
+    description = "把指定 Agent Skill 注入上游上下文（支持渐进式索引或全文注入）；通过画布节点串联在 harness.context 与 harness.loop 之间"
+
+    params_schema = {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+            "context": {
+                "type": "string",
+                "title": "输入上下文 (可选)",
+                "description": "上游上下文变量或 {{var}}；留空自动继承上一步 harness 上下文",
+                "default": "",
+            },
+            "name": {
+                "type": "string",
+                "title": "Skill 名称",
+                "x_widget": "skill_select",
+            },
+            "progressive": {
+                "type": "boolean",
+                "title": "渐进式加载（仅注入索引，按需调用 harness.load_skill）",
+                "default": True,
+            },
+        },
+    }
+
+    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        t0 = time.monotonic()
+        root_dir = _resolve_registry_root(ctx)
+        reg = get_default_registry(auto_discover=True, root_dir=root_dir)
+        hctx = _resolve_context_input(params.get("context"), ctx)
+        name = str(params.get("name") or "").strip()
+        if not name:
+            return StepResult(
+                ok=False,
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                next_port="fail",
+                error="Skill 名称不能为空",
+                actual={"context": hctx},
+            )
+        doc = load_skill_doc(name, reg, root_dir)
+        if doc is None:
+            return StepResult(
+                ok=False,
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                next_port="fail",
+                error=f"未找到 Skill: {name}",
+                actual={"context": hctx, "skills_missing": [name]},
+            )
+
+        progressive = bool(params.get("progressive", True))
+        if name not in hctx["skills"]:
+            hctx["skills"].append(name)
+
+        if progressive:
+            line = f"- `{name}`: {doc.get('description') or '按需调用 harness.load_skill 获取全文'}"
+            idx = next(
+                (i for i, s in enumerate(hctx["system"]) if str(s).startswith("## 可按需加载的 Skills 索引")),
+                None,
+            )
+            if idx is None:
+                hctx["system"].append(
+                    "## 可按需加载的 Skills 索引\n需要某个领域的详细规范时，请调用 `harness.load_skill(name=...)` 获取全文：\n"
+                    + line
+                )
+            elif f"`{name}`" not in str(hctx["system"][idx]):
+                hctx["system"][idx] = str(hctx["system"][idx]).rstrip() + "\n" + line
+            tools = list(hctx.get("tools") or [])
+            if not any(isinstance(t, dict) and t.get("name") == "harness.load_skill" for t in tools):
+                tools.append(LOAD_SKILL_TOOL_DEF)
+            hctx["tools"] = dedupe_tools(tools)
+        else:
+            hctx["system"].append(f"## Skill: {name}\n\n{doc['content'].strip()}")
+
+        hctx["meta"]["estimated_tokens"] = estimate_context_tokens(hctx)
+        return StepResult(
+            ok=True,
+            duration_ms=int((time.monotonic() - t0) * 1000),
+            next_port="out",
+            actual={
+                "context": hctx,
+                "skills_loaded": [name],
+                "skills_missing": [],
+                "progressive": progressive,
+            },
+            output_var=hctx,
+        )
+
+
+# ───────────────────────── 1c. harness.mcp（节点挂载 MCP 工具） ─────────────────────────
+
+class HarnessMcpStep(StepPlugin):
+    action = "harness.mcp"
+    label = "挂载 MCP 工具"
+    group = "Agent Harness"
+    lane = "agent"
+    color = "#10b981"
+    ports = ["out", "fail"]
+    description = "把指定已注册 MCP 工具挂载到上游上下文；通过画布节点串联在 harness.context 与 harness.loop 之间"
+
+    params_schema = {
+        "type": "object",
+        "properties": {
+            "context": {
+                "type": "string",
+                "title": "输入上下文 (可选)",
+                "description": "上游上下文变量或 {{var}}；留空自动继承上一步 harness 上下文",
+                "default": "",
+            },
+            "tool": {
+                "type": "string",
+                "title": "MCP 工具名称",
+                "x_widget": "mcp_tool_select",
+            },
+            "include_all": {
+                "type": "boolean",
+                "title": "挂载全部已注册 MCP 工具",
+                "default": False,
+            },
+        },
+    }
+
+    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        t0 = time.monotonic()
+        root_dir = _resolve_registry_root(ctx)
+        reg = get_default_registry(auto_discover=True, root_dir=root_dir)
+        hctx = _resolve_context_input(params.get("context"), ctx)
+        tool_name = str(params.get("tool") or "").strip()
+        include_all = bool(params.get("include_all"))
+        if not tool_name and not include_all:
+            return StepResult(
+                ok=False,
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                next_port="fail",
+                error="请指定 MCP 工具名称，或开启 include_all",
+                actual={"context": hctx},
+            )
+        defs, missing = _collect_mcp_tools([tool_name] if tool_name else [], include_all, reg)
+        if missing:
+            return StepResult(
+                ok=False,
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                next_port="fail",
+                error=f"未找到 MCP 工具: {', '.join(missing)}",
+                actual={"context": hctx, "tools_missing": missing},
+            )
+        hctx["tools"] = dedupe_tools(list(hctx.get("tools") or []) + defs)
+        hctx["meta"]["estimated_tokens"] = estimate_context_tokens(hctx)
+        return StepResult(
+            ok=True,
+            duration_ms=int((time.monotonic() - t0) * 1000),
+            next_port="out",
+            actual={
+                "context": hctx,
+                "mcp_tools_added": [d["name"] for d in defs],
+                "tools_count": len(hctx["tools"]),
+            },
+            output_var=hctx,
+        )
+
+
+# ───────────────────────── 1d. harness.tool（节点绑定工具 / Node-as-Tool） ─────────────────────────
+
+class HarnessToolStep(StepPlugin):
+    action = "harness.tool"
+    label = "绑定节点工具 (Node-as-Tool)"
+    group = "Agent Harness"
+    lane = "agent"
+    color = "#0ea5e9"
+    ports = ["out"]
+    description = "把一个或多个画布节点 action（或工作区工具预设）暴露为 LLM 可调用工具，写入上游上下文"
+
+    params_schema = {
+        "type": "object",
+        "properties": {
+            "context": {
+                "type": "string",
+                "title": "输入上下文 (可选)",
+                "description": "上游上下文变量或 {{var}}；留空自动继承上一步 harness 上下文",
+                "default": "",
+            },
+            "action": {
+                "type": "string",
+                "title": "节点 action（支持逗号分隔多个）",
+                "x_widget": "action_select",
+                "description": "例如 fs.read,fs.edit 或 http.request",
+                "default": "",
+            },
+            "preset": {
+                "type": "string",
+                "title": "工作区工具预设",
+                "enum": ["none", "workspace_read", "workspace"],
+                "default": "none",
+                "description": "workspace_read=fs.list/fs.read；workspace=fs.list/fs.read/fs.write/fs.edit/fs.grep",
+            },
+        },
+    }
+
+    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        t0 = time.monotonic()
+        root_dir = _resolve_registry_root(ctx)
+        reg = get_default_registry(auto_discover=True, root_dir=root_dir)
+        hctx = _resolve_context_input(params.get("context"), ctx)
+        actions = _as_str_list(params.get("action"))
+        preset = str(params.get("preset") or "none").strip().lower()
+        preset_actions: list[str] = []
+        if preset == "workspace":
+            preset_actions = list(WORKSPACE_STEP_TOOLS)
+        elif preset == "workspace_read":
+            preset_actions = ["fs.list", "fs.read"]
+        for act in preset_actions:
+            if act not in actions:
+                actions.append(act)
+
+        step_defs, missing_steps = collect_step_tools(actions, reg)
+        hctx["tools"] = dedupe_tools(list(hctx.get("tools") or []) + step_defs)
+        hctx["meta"]["estimated_tokens"] = estimate_context_tokens(hctx)
+        return StepResult(
+            ok=True,
+            duration_ms=int((time.monotonic() - t0) * 1000),
+            next_port="out",
+            actual={
+                "context": hctx,
+                "tools_added": [d["name"] for d in step_defs],
+                "tools_count": len(hctx["tools"]),
+                "tools_missing": missing_steps,
+            },
+            output_var=hctx,
+        )
+
+
+# ───────────────────────── 1e. harness.hook（节点绑定 Flow 钩子） ─────────────────────────
+
+class HarnessHookStep(StepPlugin):
+    action = "harness.hook"
+    label = "绑定流程钩子"
+    group = "Agent Harness"
+    lane = "agent"
+    color = "#d97706"
+    ports = ["out", "fail"]
+    description = "把一个画布子流程绑定为 harness.loop 的生命周期钩子（模型前/工具前/工具后/结束验收），写入上游上下文"
+
+    params_schema = {
+        "type": "object",
+        "required": ["event", "flow_id"],
+        "properties": {
+            "context": {
+                "type": "string",
+                "title": "输入上下文 (可选)",
+                "description": "上游上下文变量或 {{var}}；留空自动继承上一步 harness 上下文",
+                "default": "",
+            },
+            "event": {
+                "type": "string",
+                "title": "钩子事件",
+                "enum": ["before_model", "before_tool", "after_tool", "finish"],
+                "default": "before_tool",
+            },
+            "flow_id": {
+                "type": "string",
+                "title": "钩子子流程",
+                "x_widget": "flow_select",
+            },
+        },
+    }
+
+    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        t0 = time.monotonic()
+        hctx = _resolve_context_input(params.get("context"), ctx)
+        event = str(params.get("event") or "").strip()
+        flow_id = str(params.get("flow_id") or "").strip()
+        if event not in ("before_model", "before_tool", "after_tool", "finish"):
+            return StepResult(
+                ok=False,
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                next_port="fail",
+                error=f"非法钩子事件: {event!r}",
+                actual={"context": hctx},
+            )
+        if not flow_id:
+            return StepResult(
+                ok=False,
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                next_port="fail",
+                error="钩子子流程 flow_id 不能为空",
+                actual={"context": hctx},
+            )
+        hooks = hctx["meta"].setdefault("hooks", {})
+        hooks[event] = flow_id
+        hctx["meta"]["estimated_tokens"] = estimate_context_tokens(hctx)
+        return StepResult(
+            ok=True,
+            duration_ms=int((time.monotonic() - t0) * 1000),
+            next_port="out",
+            actual={
+                "context": hctx,
+                "hook_event": event,
+                "flow_id": flow_id,
+                "hooks": dict(hooks),
+            },
+            output_var=hctx,
         )
 
 
@@ -394,78 +730,29 @@ class HarnessLoopStep(StepPlugin):
     color = "#5b21b6"
     ports = ["pass", "fail"]
     description = (
-        "原生白盒 Agent Loop：直接调度节点即工具（Node-as-Tool）与 MCP 工具，支持用任意 TestHub Flow 作为 "
-        "on_before_model / on_before_tool / on_after_tool / on_finish 钩子，内置超阈值自动压缩与 Token 预算熔断"
+        "原生白盒 Agent Loop：消费上游画布注入好的 harness 上下文（Skills / MCP / Node-as-Tool / Flow-Hook 均由节点注入），"
+        "内置超阈值自动压缩与 Token 预算熔断；模型 API 配置统一来自环境变量或流程/环境变量"
     )
 
     params_schema = {
         "type": "object",
-        "required": ["provider"],
         "properties": {
             "context": {
                 "type": "string",
                 "title": "输入上下文 (可选)",
-                "description": "上游 harness.context 变量名；留空时可直接使用下方 prompt / skills / step_tools",
-            },
-            "prompt": {
-                "type": "string",
-                "title": "任务提示词 (可选)",
-                "description": "追加为本轮 user 消息（可配合 {{prompt}} 接收 agent_control.run 传入的任务）",
-            },
-            "system_prompt": {
-                "type": "string",
-                "title": "附加 System 规则 (可选)",
+                "description": "上游 harness 上下文变量名或 {{var}}；留空自动继承上一步 harness 上下文",
+                "default": "",
             },
             "provider": {
                 "type": "string",
-                "title": "模型提供商",
-                "enum": ["openai", "openai_compatible", "anthropic", "gemini", "mock"],
-                "default": "openai",
+                "title": "模型提供商（留空读取环境配置）",
+                "enum": ["", "openai", "openai_compatible", "anthropic", "gemini", "mock"],
+                "default": "",
             },
             "model": {
                 "type": "string",
-                "title": "模型名称",
-            },
-            "api_key": {
-                "type": "string",
-                "title": "API Key (可选)",
-            },
-            "base_url": {
-                "type": "string",
-                "title": "自定义 Base URL (可选)",
-            },
-            "skills": {
-                "type": "array",
-                "title": "注入 Skills",
-                "x_widget": "skills_multiselect",
-                "items": {"type": "string"},
-            },
-            "progressive_skills": {
-                "type": "boolean",
-                "title": "渐进式加载 Skills",
-                "default": True,
-            },
-            "mcp_tools": {
-                "type": "array",
-                "title": "挂载 MCP 工具",
-                "x_widget": "mcp_tools_multiselect",
-                "items": {"type": "string"},
-            },
-            "include_all_mcp": {
-                "type": "boolean",
-                "title": "挂载全部已启用 MCP 工具",
-                "default": False,
-            },
-            "step_tools": {
-                "type": "array",
-                "title": "节点即工具 (Node-as-Tool)",
-                "items": {"type": "string"},
-                "description": "直接暴露为 LLM 工具的节点 action 列表",
-            },
-            "include_workspace_tools": {
-                "type": "boolean",
-                "title": "一键挂载工作区读写工具",
-                "default": True,
+                "title": "模型名称（留空读取环境配置）",
+                "default": "",
             },
             "allowed_tools": {
                 "type": "array",
@@ -497,26 +784,6 @@ class HarnessLoopStep(StepPlugin):
                 "title": "自动压缩保留最近条数",
                 "default": 6,
             },
-            "on_before_model": {
-                "type": "string",
-                "title": "钩子 Flow：模型推理前 (on_before_model)",
-                "description": "可选 Flow ID；返回 reject 可中止循环",
-            },
-            "on_before_tool": {
-                "type": "string",
-                "title": "钩子 Flow：工具执行前 (on_before_tool)",
-                "description": "可选 Flow ID（如挂 manual.decide 审批）；接收 hook_tool / hook_args，返回 reject 可拦截工具并反馈给模型",
-            },
-            "on_after_tool": {
-                "type": "string",
-                "title": "钩子 Flow：工具执行后 (on_after_tool)",
-                "description": "可选 Flow ID；接收 hook_tool / hook_output / hook_ok",
-            },
-            "on_finish": {
-                "type": "string",
-                "title": "钩子 Flow：结束验收 (on_finish)",
-                "description": "可选 Flow ID；返回 reject + feedback 时会把验收意见回灌给模型继续修改",
-            },
             "temperature": {"type": "number", "title": "温度"},
             "max_tokens": {"type": "integer", "title": "单次最大输出 Token"},
             "timeout_s": {"type": "number", "title": "单次请求超时 (秒)", "default": 120},
@@ -540,8 +807,9 @@ class HarnessLoopStep(StepPlugin):
         on_progress = getattr(ctx, "on_progress", None)
         cancel_token = getattr(ctx, "cancel_token", None)
 
-        provider = str(params.get("provider") or "openai").strip().lower()
-        model = str(params.get("model") or "").strip()
+        llm_cfg = _resolve_llm_config(ctx, params, role="main")
+        provider = llm_cfg["provider"]
+        model = llm_cfg["model"]
         harness_tag = f"harness:{provider}/{model or 'default'}"
         max_turns = max(1, int(params.get("max_turns") or 12))
         max_budget = int(params.get("max_budget_tokens") or 0)
@@ -550,19 +818,8 @@ class HarnessLoopStep(StepPlugin):
         allowed = set(_as_str_list(params.get("allowed_tools")))
         blocked = set(_as_str_list(params.get("blocked_tools")))
 
-        # Assemble initial context (reusing HarnessContextStep logic cleanly)
-        ctx_params = {
-            "base_context": params.get("context"),
-            "system_prompt": params.get("system_prompt") or "",
-            "user_message": params.get("prompt") or "",
-            "skills": params.get("skills") or [],
-            "progressive_skills": bool(params.get("progressive_skills", True)),
-            "mcp_tools": params.get("mcp_tools") or [],
-            "include_all_mcp": bool(params.get("include_all_mcp")),
-            "step_tools": params.get("step_tools") or [],
-            "include_workspace_tools": bool(params.get("include_workspace_tools", True)),
-        }
-        hctx = HarnessContextStep().execute(ctx, ctx_params).actual["context"]
+        # 上下文完全由上游画布节点（harness.context / skill / mcp / tool / hook）注入
+        hctx = _resolve_context_input(params.get("context"), ctx)
 
         budget_state = vars_map.setdefault("_harness_budget", {"tokens": 0, "calls": 0})
         hooks_log: list[dict[str, Any]] = []
@@ -571,10 +828,13 @@ class HarnessLoopStep(StepPlugin):
         stop_reason = ""
         mock_script = params.get("mock_script") if isinstance(params.get("mock_script"), list) else []
 
-        hook_before_model = str(params.get("on_before_model") or "").strip()
-        hook_before_tool = str(params.get("on_before_tool") or "").strip()
-        hook_after_tool = str(params.get("on_after_tool") or "").strip()
-        hook_on_finish = str(params.get("on_finish") or "").strip()
+        meta_hooks = hctx.get("meta", {}).get("hooks") if isinstance(hctx.get("meta"), dict) else {}
+        if not isinstance(meta_hooks, dict):
+            meta_hooks = {}
+        hook_before_model = str(meta_hooks.get("before_model") or params.get("on_before_model") or "").strip()
+        hook_before_tool = str(meta_hooks.get("before_tool") or params.get("on_before_tool") or "").strip()
+        hook_after_tool = str(meta_hooks.get("after_tool") or params.get("on_after_tool") or "").strip()
+        hook_on_finish = str(meta_hooks.get("finish") or params.get("on_finish") or "").strip()
 
         def _emit(ev: dict[str, Any]) -> None:
             if callable(on_progress):
@@ -680,8 +940,8 @@ class HarnessLoopStep(StepPlugin):
                     provider=provider,
                     model=model,
                     ctx=hctx,
-                    api_key=str(params.get("api_key") or "").strip(),
-                    base_url=str(params.get("base_url") or "").strip(),
+                    api_key=llm_cfg["api_key"],
+                    base_url=llm_cfg["base_url"],
                     temperature=temperature,
                     max_tokens=max_tokens,
                     timeout_s=timeout_s,
@@ -841,25 +1101,27 @@ class HarnessLoopStep(StepPlugin):
         thinking_list, actions_list, trace_list = build_trace_from_context(hctx)
         dur = int((time.monotonic() - t0) * 1000)
 
+        loop_actual = {
+            "harness": harness_tag,
+            "provider": provider,
+            "model": model or "default",
+            "text": final_text,
+            "thinking": thinking_list,
+            "actions": actions_list,
+            "trace": trace_list,
+            "turns": hctx["meta"]["turns"],
+            "stop_reason": stop_reason,
+            "usage": total_usage,
+            "budget_state": dict(budget_state),
+            "hooks_log": hooks_log,
+            "context": hctx,
+        }
         return StepResult(
             ok=True,
             duration_ms=dur,
             next_port="pass",
-            actual={
-                "harness": harness_tag,
-                "provider": provider,
-                "model": model or "default",
-                "text": final_text,
-                "thinking": thinking_list,
-                "actions": actions_list,
-                "trace": trace_list,
-                "turns": hctx["meta"]["turns"],
-                "stop_reason": stop_reason,
-                "usage": total_usage,
-                "budget_state": dict(budget_state),
-                "hooks_log": hooks_log,
-                "context": hctx,
-            },
+            actual=loop_actual,
+            output_var=loop_actual,
         )
 
 
@@ -876,21 +1138,20 @@ class HarnessModelStep(StepPlugin):
 
     params_schema = {
         "type": "object",
-        "required": ["provider"],
         "properties": {
             "context": {
                 "type": "string",
-                "title": "输入上下文 (context)",
+                "title": "输入上下文 (可选)",
+                "description": "留空自动继承上一步 harness 上下文",
+                "default": "",
             },
             "provider": {
                 "type": "string",
-                "title": "模型提供商",
-                "enum": ["openai", "openai_compatible", "anthropic", "gemini", "mock"],
-                "default": "openai",
+                "title": "模型提供商（留空读取环境配置）",
+                "enum": ["", "openai", "openai_compatible", "anthropic", "gemini", "mock"],
+                "default": "",
             },
-            "model": {"type": "string", "title": "模型名称"},
-            "api_key": {"type": "string", "title": "API Key (可选)"},
-            "base_url": {"type": "string", "title": "自定义 Base URL (可选)"},
+            "model": {"type": "string", "title": "模型名称（留空读取环境配置）", "default": ""},
             "temperature": {"type": "number", "title": "温度 (temperature)"},
             "max_tokens": {"type": "integer", "title": "单次最大输出 Token"},
             "timeout_s": {"type": "number", "title": "请求超时 (秒)", "default": 120},
@@ -901,8 +1162,9 @@ class HarnessModelStep(StepPlugin):
 
     def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
         t0 = time.monotonic()
-        provider = str(params.get("provider") or "openai").strip().lower()
-        model = str(params.get("model") or "").strip()
+        llm_cfg = _resolve_llm_config(ctx, params, role="main")
+        provider = llm_cfg["provider"]
+        model = llm_cfg["model"]
         max_budget = int(params.get("max_budget_tokens") or 0)
 
         vars_map = getattr(ctx, "vars", None)
@@ -922,7 +1184,7 @@ class HarnessModelStep(StepPlugin):
                 },
             )
 
-        hctx = normalize_context(_resolve_var_or_obj(params.get("context"), ctx))
+        hctx = _resolve_context_input(params.get("context"), ctx)
         temp_raw = params.get("temperature")
         temperature = float(temp_raw) if temp_raw not in (None, "") else None
         max_tok_raw = params.get("max_tokens")
@@ -934,8 +1196,8 @@ class HarnessModelStep(StepPlugin):
                 provider=provider,
                 model=model,
                 ctx=hctx,
-                api_key=str(params.get("api_key") or "").strip(),
-                base_url=str(params.get("base_url") or "").strip(),
+                api_key=llm_cfg["api_key"],
+                base_url=llm_cfg["base_url"],
                 temperature=temperature,
                 max_tokens=max_tokens,
                 timeout_s=timeout_s,
@@ -966,24 +1228,26 @@ class HarnessModelStep(StepPlugin):
         thinking_list, actions_list, trace_list = build_trace_from_context(hctx)
         next_port = "tool_call" if turn.tool_calls else "final"
 
+        model_actual = {
+            "harness": f"harness:{provider}/{model or 'default'}",
+            "provider": provider,
+            "model": model or "default",
+            "text": turn.text,
+            "thinking": thinking_list,
+            "actions": actions_list,
+            "trace": trace_list,
+            "tool_calls": turn.tool_calls,
+            "stop_reason": turn.stop_reason,
+            "usage": turn.usage,
+            "budget_state": dict(budget_state),
+            "context": hctx,
+        }
         return StepResult(
             ok=True,
             duration_ms=int((time.monotonic() - t0) * 1000),
             next_port=next_port,
-            actual={
-                "harness": f"harness:{provider}/{model or 'default'}",
-                "provider": provider,
-                "model": model or "default",
-                "text": turn.text,
-                "thinking": thinking_list,
-                "actions": actions_list,
-                "trace": trace_list,
-                "tool_calls": turn.tool_calls,
-                "stop_reason": turn.stop_reason,
-                "usage": turn.usage,
-                "budget_state": dict(budget_state),
-                "context": hctx,
-            },
+            actual=model_actual,
+            output_var=model_actual,
         )
 
 
@@ -1066,21 +1330,23 @@ class HarnessToolExecStep(StepPlugin):
         thinking_list, actions_list, trace_list = build_trace_from_context(hctx)
         step_ok = not (any_error and fail_on_err)
 
+        exec_actual = {
+            "harness": "harness:tool_exec",
+            "executed": executed,
+            "executed_count": len(executed),
+            "has_error": any_error,
+            "thinking": thinking_list,
+            "actions": actions_list,
+            "trace": trace_list,
+            "context": hctx,
+        }
         return StepResult(
             ok=step_ok,
             duration_ms=int((time.monotonic() - t0) * 1000),
             next_port="out" if step_ok else "fail",
             error="部分工具执行失败" if not step_ok else "",
-            actual={
-                "harness": "harness:tool_exec",
-                "executed": executed,
-                "executed_count": len(executed),
-                "has_error": any_error,
-                "thinking": thinking_list,
-                "actions": actions_list,
-                "trace": trace_list,
-                "context": hctx,
-            },
+            actual=exec_actual,
+            output_var=exec_actual,
         )
 
 
@@ -1098,42 +1364,50 @@ class HarnessCompactStep(StepPlugin):
     params_schema = {
         "type": "object",
         "properties": {
-            "context": {"type": "string", "title": "输入上下文 (context)"},
+            "context": {
+                "type": "string",
+                "title": "输入上下文 (可选)",
+                "description": "留空自动继承上一步 harness 上下文",
+                "default": "",
+            },
             "max_tokens_threshold": {"type": "integer", "title": "触发压缩 Token 阈值", "default": 12000},
             "max_messages": {"type": "integer", "title": "触发压缩消息条数阈值", "default": 20},
             "keep_recent": {"type": "integer", "title": "保留最近原文消息条数", "default": 6},
             "strategy": {"type": "string", "title": "压缩策略", "enum": ["rule", "llm"], "default": "rule"},
-            "summary_provider": {"type": "string", "title": "摘要模型提供商 (strategy=llm)", "enum": ["openai", "openai_compatible", "anthropic", "gemini", "mock"], "default": "openai"},
-            "summary_model": {"type": "string", "title": "摘要模型名称 (strategy=llm)"},
-            "api_key": {"type": "string", "title": "摘要模型 API Key (可选)"},
-            "base_url": {"type": "string", "title": "摘要模型 Base URL (可选)"},
         },
     }
 
     def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
         t0 = time.monotonic()
-        hctx = normalize_context(_resolve_var_or_obj(params.get("context"), ctx))
+        hctx = _resolve_context_input(params.get("context"), ctx)
+        summary_cfg = _resolve_llm_config(ctx, params, role="summary")
         res = _compact_context_in_place(
             hctx,
             max_tokens_threshold=int(params.get("max_tokens_threshold") or 12000),
             max_messages=int(params.get("max_messages") or 20),
             keep_recent=max(1, int(params.get("keep_recent") or 6)),
             strategy=str(params.get("strategy") or "rule").strip().lower(),
-            summary_provider=str(params.get("summary_provider") or "openai"),
-            summary_model=str(params.get("summary_model") or ""),
-            api_key=str(params.get("api_key") or "").strip(),
-            base_url=str(params.get("base_url") or "").strip(),
+            summary_provider=summary_cfg["provider"],
+            summary_model=summary_cfg["model"],
+            api_key=summary_cfg["api_key"],
+            base_url=summary_cfg["base_url"],
         )
+        cmp_actual = {**res, "context": hctx}
         return StepResult(
             ok=True,
             duration_ms=int((time.monotonic() - t0) * 1000),
             next_port="out",
-            actual={**res, "context": hctx},
+            actual=cmp_actual,
+            output_var=hctx,
         )
 
 
 def register(registry: PluginRegistry) -> None:
     registry.register_step(HarnessContextStep())
+    registry.register_step(HarnessSkillStep())
+    registry.register_step(HarnessMcpStep())
+    registry.register_step(HarnessToolStep())
+    registry.register_step(HarnessHookStep())
     registry.register_step(HarnessLoopStep())
     registry.register_step(HarnessModelStep())
     registry.register_step(HarnessToolExecStep())
@@ -1142,6 +1416,10 @@ def register(registry: PluginRegistry) -> None:
 
 __all__ = [
     "HarnessContextStep",
+    "HarnessSkillStep",
+    "HarnessMcpStep",
+    "HarnessToolStep",
+    "HarnessHookStep",
     "HarnessLoopStep",
     "HarnessModelStep",
     "HarnessToolExecStep",

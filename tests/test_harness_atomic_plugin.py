@@ -7,14 +7,19 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from scptest.core.engine import GenericEngine
 from scptest.core.registry import get_default_registry
 from scptest.plugins.agent_control import AgentControlRunStep
 from scptest.plugins.harness import (
     HarnessCompactStep,
     HarnessContextStep,
+    HarnessHookStep,
     HarnessLoopStep,
+    HarnessMcpStep,
     HarnessModelStep,
+    HarnessSkillStep,
     HarnessToolExecStep,
+    HarnessToolStep,
 )
 from scptest.plugins.harness.providers import (
     build_anthropic_payload,
@@ -51,6 +56,10 @@ class HarnessAtomicPluginTests(unittest.TestCase):
             "fs.edit",
             "fs.grep",
             "harness.context",
+            "harness.skill",
+            "harness.mcp",
+            "harness.tool",
+            "harness.hook",
             "harness.loop",
             "harness.model",
             "harness.tool_exec",
@@ -59,6 +68,22 @@ class HarnessAtomicPluginTests(unittest.TestCase):
             self.assertIn(action, reg._steps)
         self.assertIsNotNone(reg.get_skill("harness-atomic-design"))
         self.assertIsNotNone(reg.get_skill("workspace-fs-usage"))
+
+        # 注入能力全部拆分为画布节点，上下文与循环节点不再重复暴露这些参数
+        ctx_props = HarnessContextStep.params_schema["properties"]
+        for removed in ("skills", "progressive_skills", "mcp_tools", "include_all_mcp", "step_tools", "include_workspace_tools"):
+            self.assertNotIn(removed, ctx_props)
+        loop_props = HarnessLoopStep.params_schema["properties"]
+        for removed in (
+            "skills", "progressive_skills", "mcp_tools", "include_all_mcp", "step_tools",
+            "include_workspace_tools", "on_before_model", "on_before_tool", "on_after_tool", "on_finish",
+            "api_key", "base_url", "prompt", "system_prompt",
+        ):
+            self.assertNotIn(removed, loop_props)
+        self.assertIn("name", HarnessSkillStep.params_schema["properties"])
+        self.assertIn("tool", HarnessMcpStep.params_schema["properties"])
+        self.assertIn("action", HarnessToolStep.params_schema["properties"])
+        self.assertIn("flow_id", HarnessHookStep.params_schema["properties"])
 
     def test_workspace_and_fs_nodes_with_path_guard(self):
         with tempfile.TemporaryDirectory() as td:
@@ -135,21 +160,9 @@ class HarnessAtomicPluginTests(unittest.TestCase):
                 ],
             }
 
-            ctx = SimpleNamespace(
-                vars={
-                    "root_dir": str(self.root),
-                    "_inline_flows": {
-                        "hooks/block_write": hook_before_tool,
-                        "hooks/verify_done": hook_on_finish,
-                    },
-                }
-            )
-            WorkspaceOpenStep().execute(ctx, {"path": str(work)})
-
             progress_events: list[dict] = []
-            ctx.on_progress = lambda ev: progress_events.append(ev)
 
-            # 3-turn mock script:
+            # 4-turn mock script:
             # Turn 1: loads skill progressively + tries blocked fs.write
             # Turn 2: tries to finish early -> on_finish hook rejects and sends feedback
             # Turn 3: calls fs.edit to fix note.txt -> Turn 4: finishes and passes on_finish hook!
@@ -183,30 +196,67 @@ class HarnessAtomicPluginTests(unittest.TestCase):
                 },
             ]
 
-            r_loop = HarnessLoopStep().execute(
-                ctx,
-                {
-                    "provider": "mock",
-                    "model": "mock-loop",
-                    "prompt": "请把 note.txt 改成 status=DONE",
-                    "skills": ["workspace-fs-usage"],
-                    "progressive_skills": True,
-                    "include_workspace_tools": True,
-                    "on_before_tool": "hooks/block_write",
-                    "on_finish": "hooks/verify_done",
-                    "max_turns": 6,
-                    "mock_script": mock_script,
+            # 全部通过画布节点注入与连线：workspace.open -> context -> skill -> tool -> hook(before_tool) -> hook(finish) -> loop
+            plan = {
+                "id": "harness_node_injection",
+                "name": "Harness 节点注入测试",
+                "vars": {
+                    "_inline_flows": {
+                        "hooks/block_write": hook_before_tool,
+                        "hooks/verify_done": hook_on_finish,
+                    }
                 },
+                "nodes": [
+                    {"id": "ws", "action": "workspace.open", "params": {"path": str(work)}},
+                    {"id": "ctx", "action": "harness.context", "params": {"user_message": "请把 note.txt 改成 status=DONE"}},
+                    {"id": "skill", "action": "harness.skill", "params": {"name": "workspace-fs-usage", "progressive": True}},
+                    {"id": "tools", "action": "harness.tool", "params": {"preset": "workspace"}},
+                    {"id": "hook_before", "action": "harness.hook", "params": {"event": "before_tool", "flow_id": "hooks/block_write"}},
+                    {"id": "hook_finish", "action": "harness.hook", "params": {"event": "finish", "flow_id": "hooks/verify_done"}},
+                    {
+                        "id": "loop",
+                        "action": "harness.loop",
+                        "params": {
+                            "provider": "mock",
+                            "model": "mock-loop",
+                            "max_turns": 6,
+                            "mock_script": mock_script,
+                        },
+                        "save_as": "loop_out",
+                    },
+                ],
+                "edges": [
+                    {"from": "ws", "to": "ctx", "port": "out"},
+                    {"from": "ctx", "to": "skill", "port": "out"},
+                    {"from": "skill", "to": "tools", "port": "out"},
+                    {"from": "tools", "to": "hook_before", "port": "out"},
+                    {"from": "hook_before", "to": "hook_finish", "port": "out"},
+                    {"from": "hook_finish", "to": "loop", "port": "out"},
+                ],
+            }
+            eng_res = GenericEngine(get_default_registry(auto_discover=True, root_dir=self.root)).run(
+                plan,
+                initial_vars={"root_dir": str(self.root)},
+                on_progress=lambda ev: progress_events.append(ev),
             )
-            self.assertTrue(r_loop.ok, r_loop.error)
-            self.assertEqual(r_loop.next_port, "pass")
-            self.assertEqual(r_loop.actual["turns"], 4)
-            self.assertEqual(r_loop.actual["usage"]["total_tokens"], 175)
+            self.assertTrue(eng_res["summary"]["ok"], eng_res)
+            by_node = {s.get("node_id") or s.get("step_id") or s.get("id"): s for s in eng_res["steps"]}
+            loop_actual = by_node["loop"]["actual"]
+            self.assertEqual(by_node["loop"]["next_port"], "pass")
+            self.assertEqual(loop_actual["turns"], 4)
+            self.assertEqual(loop_actual["usage"]["total_tokens"], 175)
+            # 上下文确实由节点注入：skill 索引 + MCP/skill/工作区工具 + 两个 hook
+            tool_names = {t["name"] for t in loop_actual["context"]["tools"]}
+            self.assertIn("harness.load_skill", tool_names)
+            self.assertIn("fs.read", tool_names)
+            self.assertIn("fs.edit", tool_names)
+            self.assertEqual(loop_actual["context"]["meta"]["hooks"]["before_tool"], "hooks/block_write")
+            self.assertEqual(loop_actual["context"]["meta"]["hooks"]["finish"], "hooks/verify_done")
             self.assertIn("status=DONE", (work / "note.txt").read_text(encoding="utf-8"))
             # Verify hooks fired: fs.write blocked once, on_finish rejected once then accepted once
-            before_logs = [h for h in r_loop.actual["hooks_log"] if h["event"] == "before_tool"]
+            before_logs = [h for h in loop_actual["hooks_log"] if h["event"] == "before_tool"]
             self.assertTrue(any(h["tool"] == "fs.write" and not h["allowed"] for h in before_logs))
-            finish_logs = [h for h in r_loop.actual["hooks_log"] if h["event"] == "finish"]
+            finish_logs = [h for h in loop_actual["hooks_log"] if h["event"] == "finish"]
             self.assertEqual([h["accepted"] for h in finish_logs], [False, True])
             self.assertGreater(len(progress_events), 0)
 
@@ -221,13 +271,21 @@ class HarnessAtomicPluginTests(unittest.TestCase):
                 "name": "内置审查 Agent Flow",
                 "steps": [
                     {
+                        "id": "ctx",
+                        "action": "harness.context",
+                        "params": {"user_message": "{{prompt}}"},
+                    },
+                    {
+                        "id": "tools",
+                        "action": "harness.tool",
+                        "params": {"preset": "workspace"},
+                    },
+                    {
                         "id": "loop",
                         "action": "harness.loop",
                         "params": {
                             "provider": "mock",
                             "model": "mock-reviewer",
-                            "prompt": "{{prompt}}",
-                            "include_workspace_tools": True,
                             "mock_script": [
                                 {
                                     "thinking": "读取 readme.md",
@@ -269,6 +327,31 @@ class HarnessAtomicPluginTests(unittest.TestCase):
             self.assertIn("Demo Repo", res.actual["text"])
             self.assertEqual(res.actual["usage"]["total_tokens"], 55)
             self.assertGreaterEqual(len(res.actual["trace"]), 2)
+
+    def test_llm_env_config_and_model_node_uses_context_injection(self):
+        """API 配置从流程/环境变量解析；harness.model 消费同一上下文注入链。"""
+        ctx = SimpleNamespace(
+            vars={
+                "root_dir": str(self.root),
+                "harness_provider": "mock",
+                "harness_model": "env-model",
+            }
+        )
+        r_ctx = HarnessContextStep().execute(ctx, {"user_message": "hi"})
+        self.assertTrue(r_ctx.ok)
+        r_skill = HarnessSkillStep().execute(ctx, {"context": r_ctx.output_var, "name": "workspace-fs-usage", "progressive": False})
+        self.assertTrue(r_skill.ok)
+        r_tool = HarnessToolStep().execute(ctx, {"context": r_skill.output_var, "action": "fs.read"})
+        self.assertTrue(r_tool.ok)
+        r_hook = HarnessHookStep().execute(ctx, {"context": r_tool.output_var, "event": "before_model", "flow_id": "hooks/noop"})
+        self.assertTrue(r_hook.ok)
+        r_model = HarnessModelStep().execute(ctx, {"context": r_hook.output_var, "mock_response": {"text": "ok"}})
+        self.assertTrue(r_model.ok)
+        self.assertEqual(r_model.actual["provider"], "mock")
+        self.assertEqual(r_model.actual["model"], "env-model")
+        self.assertTrue(r_model.actual["context"]["meta"]["hooks"]["before_model"])
+        self.assertTrue(any(t.get("name") == "fs.read" for t in r_model.actual["context"]["tools"]))
+        self.assertIn("## Skill: workspace-fs-usage", "\n".join(r_model.actual["context"]["system"]))
 
     def test_compact_rule_strategy_reduces_tokens(self):
         msgs = []
