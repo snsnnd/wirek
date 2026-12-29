@@ -144,7 +144,7 @@ function renderInlineMarkdown(line: string, keyPrefix: string): React.ReactNode[
   return nodes;
 }
 
-const MarkdownView: React.FC<{ content: string; onCopy?: (t: string) => void }> = ({
+export const MarkdownView: React.FC<{ content: string; onCopy?: (t: string) => void }> = ({
   content,
   onCopy,
 }) => {

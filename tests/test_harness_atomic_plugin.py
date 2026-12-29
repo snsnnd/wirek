@@ -22,7 +22,7 @@ from wirek.plugins.harness import (
     register,
 )
 from wirek.plugins.harness.compaction import compact_context_in_place, spill_tool_output_if_needed
-from wirek.plugins.harness.state import empty_context
+from wirek.plugins.harness.state import empty_context, list_session_summaries, load_session_detail
 
 
 class _EchoToolStep(StepPlugin):
@@ -465,6 +465,30 @@ class HarnessV2PluginTests(unittest.TestCase):
                 self.assertGreater(idx, 0)
                 prev_roles = [kept[j].get("role") for j in range(idx)]
                 self.assertIn("assistant", prev_roles)
+
+    def test_project_scoped_session_storage_and_listing(self):
+        """harness.context 会话写入 projects/<id>/.harness/sessions 并可被资源管理器/API 列出与读取。"""
+        reg = self._build_registry()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "projects" / "demo").mkdir(parents=True)
+            plan = {
+                "id": "session_store_test",
+                "project_id": "demo",
+                "nodes": [
+                    {"id": "ctx", "action": "harness.context", "params": {"session_id": "sess_demo"}},
+                ],
+                "edges": [],
+            }
+            res = GenericEngine(registry=reg).run(plan, root_dir=root)
+            self.assertTrue(res["summary"]["ok"], res)
+            session_file = root / "projects" / "demo" / ".harness" / "sessions" / "sess_demo.json"
+            self.assertTrue(session_file.is_file(), "会话应落盘到项目 .harness/sessions")
+            sessions = list_session_summaries(root, "demo")
+            self.assertTrue(any(s["session_id"] == "sess_demo" for s in sessions))
+            detail = load_session_detail(root, "demo", "sess_demo")
+            self.assertIsNotNone(detail)
+            self.assertEqual(detail["session_id"], "sess_demo")
 
     def test_artifact_spilling_and_read_artifact(self) -> None:
         """测试：超长工具输出自动转存 Artifact，模型可通过 harness.read_artifact 按行读取。"""

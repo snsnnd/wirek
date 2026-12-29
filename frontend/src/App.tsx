@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Bot,
   Database,
   FileCode2,
   Files,
@@ -22,6 +23,7 @@ import {
 import { EnvEditorPane } from "./components/EnvEditorPane";
 import { ExplorerSidebar } from "./components/ExplorerSidebar";
 import { FlowCanvasPane } from "./components/FlowCanvasPane";
+import { HarnessSessionPane } from "./components/HarnessSessionPane";
 import { InterfacesView } from "./components/InterfacesView";
 import { OutputPanel } from "./components/OutputPanel";
 import { ResizeHandle } from "./components/ResizeHandle";
@@ -35,7 +37,7 @@ type Activity = "explorer" | "plugins" | "interfaces" | "runs" | "settings";
 
 interface EditorTab {
   key: string; // "flow:<id>" | "script:<name>"
-  kind: "flow" | "script" | "env";
+  kind: "flow" | "script" | "env" | "session";
   id: string;
   label: string;
 }
@@ -234,6 +236,11 @@ export function App() {
     }
   }, [activity, reportersEnabled, packs.length]);
 
+  const harnessEnabled = useMemo(() => {
+    const hp = packs.find((p) => p.id === "harness");
+    return Boolean(hp?.enabled);
+  }, [packs]);
+
   // Map action name -> defining script name (for Go-to-Definition on @action nodes)
   const scriptActionMap = useMemo(() => {
     const map: Record<string, string> = {};
@@ -261,6 +268,7 @@ export function App() {
       const flowIds = new Set((treeData.flows || []).map((f) => f.id));
       const scriptNames = new Set((treeData.scripts || []).map((s) => s.name));
       const envNames = new Set((treeData.environments || []).map((e) => e.name));
+      const sessionIds = new Set((treeData.harness_sessions || []).map((s) => s.session_id || s.id));
 
       const restoredEnv =
         savedProj?.activeEnv && envNames.has(savedProj.activeEnv)
@@ -276,6 +284,7 @@ export function App() {
             if (t.kind === "flow") return flowIds.has(t.id);
             if (t.kind === "script") return scriptNames.has(t.id);
             if (t.kind === "env") return envNames.has(t.id);
+            if (t.kind === "session") return sessionIds.has(t.id);
             return false;
           })
         : [];
@@ -437,6 +446,17 @@ export function App() {
       prev.some((t) => t.key === key)
         ? prev
         : [...prev, { key, kind: "env", id: envName, label: `${envName}.yaml` }]
+    );
+    setActiveTabKey(key);
+    setActivity("explorer");
+  }, []);
+
+  const openSessionTab = useCallback((sessionId: string) => {
+    const key = `session:${sessionId}`;
+    setTabs((prev) =>
+      prev.some((t) => t.key === key)
+        ? prev
+        : [...prev, { key, kind: "session", id: sessionId, label: sessionId }]
     );
     setActiveTabKey(key);
     setActivity("explorer");
@@ -699,6 +719,9 @@ export function App() {
             onOpenScript={openScriptTab}
             onOpenEnv={openEnvTab}
             activeRunEnv={activeEnv}
+            harnessEnabled={harnessEnabled}
+            activeSessionId={activeTab?.kind === "session" ? activeTab.id : null}
+            onOpenSession={openSessionTab}
             onInsertSubflow={(flow) =>
               setPendingInsertSubflow({ flow, seq: Date.now() })
             }
@@ -756,7 +779,15 @@ export function App() {
                   <div
                     key={tab.key}
                     onClick={() => setActiveTabKey(tab.key)}
-                    title={tab.kind === "flow" ? `flows/${tab.id}.yaml` : tab.kind === "script" ? `scripts/${scriptRelPath(tab.id)}` : `environments/${tab.id}.yaml`}
+                    title={
+                      tab.kind === "flow"
+                        ? `flows/${tab.id}.yaml`
+                        : tab.kind === "script"
+                        ? `scripts/${scriptRelPath(tab.id)}`
+                        : tab.kind === "session"
+                        ? `harness session: ${tab.id}`
+                        : `environments/${tab.id}.yaml`
+                    }
                     className={`group h-full px-3 flex items-center gap-2 border-r border-zinc-200/80 cursor-pointer text-xs shrink-0 transition-colors ${
                       active
                         ? "bg-white text-zinc-900 font-medium border-t-2 border-t-zinc-900"
@@ -767,6 +798,8 @@ export function App() {
                       <GitBranch className="w-3.5 h-3.5 text-blue-500 shrink-0" />
                     ) : tab.kind === "script" ? (
                       <FileCode2 className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    ) : tab.kind === "session" ? (
+                      <Bot className="w-3.5 h-3.5 text-violet-600 shrink-0" />
                     ) : (
                       <Settings2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                     )}
@@ -853,6 +886,13 @@ export function App() {
                     if (activeEnv === name) setActiveEnv("");
                     loadWorkspace(projectId, false);
                   }}
+                />
+              ) : activeTab?.kind === "session" ? (
+                <HarnessSessionPane
+                  key={`${projectId}:${activeTab.id}`}
+                  projectId={projectId}
+                  sessionId={activeTab.id}
+                  fsTick={fsTick}
                 />
               ) : (
                 <div className="flex-1 flex flex-col items-center justify-center text-zinc-400 text-xs gap-2 bg-zinc-50/40">

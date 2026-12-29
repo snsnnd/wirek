@@ -764,6 +764,16 @@ def api_project_tree(project_id: str):
                 entry["endpoints"] = []
             interfaces_catalog.append(entry)
         script_folders = list_project_script_folders(_root(), project_id)
+        harness_sessions: list[dict[str, Any]] = []
+        try:
+            from .plugins.harness.state import list_session_summaries
+
+            proj = load_project(_root(), project_id)
+            enabled_plugins = set(proj.get("enabled_plugins") or [])
+            if "harness" in enabled_plugins:
+                harness_sessions = list_session_summaries(_root(), project_id)
+        except Exception:
+            harness_sessions = []
         return {
             "project_id": project_id,
             "flows": flows,
@@ -772,9 +782,32 @@ def api_project_tree(project_id: str):
             "script_folders": script_folders,
             "environments": envs,
             "interfaces": interfaces_catalog,
+            "harness_sessions": harness_sessions,
         }
     except ValueError as e:
         raise HTTPException(400, str(e))
+
+
+@app.get("/api/projects/{project_id}/harness/sessions")
+def api_harness_sessions_list(project_id: str):
+    """列出项目 Harness 持久化会话记录。"""
+    from .plugins.harness.state import list_session_summaries
+
+    try:
+        return list_session_summaries(_root(), project_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/projects/{project_id}/harness/sessions/{session_id}")
+def api_harness_session_get(project_id: str, session_id: str):
+    """读取指定 Harness 会话完整对话记录。"""
+    from .plugins.harness.state import load_session_detail
+
+    detail = load_session_detail(_root(), project_id, session_id)
+    if detail is None:
+        raise HTTPException(404, f"会话不存在: {session_id}")
+    return detail
 
 
 class PluginDirsReq(BaseModel):
@@ -1016,6 +1049,16 @@ def _project_fs_snapshot(root_dir: Path, project_id: str) -> dict[str, tuple[int
             continue
         for f in sdir.rglob("*"):
             if f.is_file() and f.suffix.lower() in exts and not f.name.startswith("."):
+                try:
+                    st = f.stat()
+                    snap[f.relative_to(pdir).as_posix()] = (st.st_mtime_ns, st.st_size)
+                except OSError:
+                    continue
+    # Harness 持久化会话文件也触发实时刷新
+    hdir = pdir / ".harness" / "sessions"
+    if hdir.is_dir():
+        for f in hdir.glob("*.json"):
+            if f.is_file():
                 try:
                     st = f.stat()
                     snap[f.relative_to(pdir).as_posix()] = (st.st_mtime_ns, st.st_size)

@@ -10,6 +10,7 @@ import {
   FolderPlus,
   GitBranch,
   Layers,
+  MessageSquare,
   Pencil,
   Plus,
   RefreshCw,
@@ -17,7 +18,7 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-react";
-import { FlowListItem, ProjectSummary, ProjectTree, ScriptSummary } from "../api";
+import { FlowListItem, HarnessSessionSummary, ProjectSummary, ProjectTree, ScriptSummary } from "../api";
 
 interface FolderNode {
   name: string;
@@ -128,6 +129,9 @@ export interface ExplorerSidebarProps {
   onOpenFlow: (flowId: string) => void;
   onOpenScript: (scriptName: string) => void;
   onOpenEnv: (envName: string) => void;
+  harnessEnabled?: boolean;
+  activeSessionId?: string | null;
+  onOpenSession?: (sessionId: string) => void;
   onInsertSubflow?: (flow: FlowListItem) => void;
   onCreateFlow: (folder?: string) => void;
   onCreateScript: (prefix?: string) => void;
@@ -151,6 +155,9 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
   onOpenFlow,
   onOpenScript,
   onOpenEnv,
+  harnessEnabled = false,
+  activeSessionId = null,
+  onOpenSession,
   onInsertSubflow,
   onCreateFlow,
   onCreateScript,
@@ -163,6 +170,7 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
 }) => {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({
     "root:flows": true,
+    "root:sessions": true,
     "root:scripts": true,
     "root:envs": true,
   });
@@ -429,8 +437,10 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
   };
 
   const flowsOpen = isExpanded("root:flows", true);
+  const sessionsOpen = isExpanded("root:sessions", true);
   const scriptsOpen = isExpanded("root:scripts", true);
   const envsOpen = isExpanded("root:envs", true);
+  const harnessSessions: HarnessSessionSummary[] = tree?.harness_sessions || [];
 
   return (
     <aside
@@ -521,6 +531,65 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
             </div>
           )}
         </div>
+
+        {/* Harness 会话记录（仅在启用 harness 插件时显示） */}
+        {harnessEnabled && (
+          <div>
+            <div
+              onClick={() => toggle("root:sessions", true)}
+              className="flex items-center gap-1.5 px-1.5 py-1 text-[11px] font-semibold text-zinc-600 hover:bg-zinc-200/60 rounded cursor-pointer"
+            >
+              {sessionsOpen ? (
+                <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />
+              )}
+              <MessageSquare className="w-3.5 h-3.5 text-violet-500" />
+              <span className="flex-1">会话记录</span>
+              <span className="text-[10px] font-normal text-zinc-400">
+                {harnessSessions.length}
+              </span>
+            </div>
+            {sessionsOpen && (
+              <div className="mt-0.5 space-y-0.5">
+                {harnessSessions.map((s) => {
+                  const sid = s.session_id || s.id;
+                  const tabKey = `session:${sid}`;
+                  const isActive = activeTabKey === tabKey || activeSessionId === sid;
+                  return (
+                    <div
+                      key={sid}
+                      onClick={() => onOpenSession?.(sid)}
+                      title={`${s.title || sid}\n${s.messages_count} 条消息${s.updated_at ? ` · ${s.updated_at}` : ""}`}
+                      style={{ paddingLeft: "26px" }}
+                      className={`group flex items-center gap-1.5 pr-2 py-1 text-[12px] cursor-pointer select-none rounded-sm transition-colors ${
+                        isActive
+                          ? "bg-zinc-200/75 text-zinc-900 font-medium"
+                          : "text-zinc-700 hover:bg-zinc-100"
+                      }`}
+                    >
+                      <MessageSquare
+                        className={`w-3.5 h-3.5 shrink-0 ${isActive ? "text-zinc-900" : "text-violet-500"}`}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-mono text-[11.5px]">{sid}</div>
+                        {s.title && s.title !== sid && (
+                          <div className="truncate text-[10px] text-zinc-400">{s.title}</div>
+                        )}
+                      </div>
+                      <span className="px-1.5 py-0 text-[10px] rounded-full bg-violet-50 text-violet-700 border border-violet-200/80 font-mono shrink-0">
+                        {s.messages_count}
+                      </span>
+                    </div>
+                  );
+                })}
+                {harnessSessions.length === 0 && (
+                  <div className="pl-7 py-1 text-[11px] text-zinc-400">暂无会话记录</div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* scripts/ */}
         <div>

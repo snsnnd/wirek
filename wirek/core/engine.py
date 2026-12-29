@@ -659,6 +659,7 @@ class GenericEngine:
                 proj_id = str(plan.get("project_id") or "default")
                 # 注入内置运行时路径变量，避免 Flow 中硬编码本机绝对路径
                 ctx.vars.setdefault("run_id", run_id)
+                ctx.vars.setdefault("project_id", proj_id)
                 ctx.vars.setdefault("python_exe", sys.executable)
                 if root_dir is not None:
                     root_p = Path(root_dir).resolve()

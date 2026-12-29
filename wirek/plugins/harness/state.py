@@ -245,3 +245,114 @@ def load_session_context(session_id: str, storage_dir: Path) -> dict[str, Any] |
     except Exception:
         return None
     return None
+
+def _session_search_dirs(root_dir: Path, project_id: str = "") -> list[Path]:
+    """返回会话文件搜索目录：优先项目目录，兼容旧版根目录 .harness。"""
+    base = Path(root_dir).resolve()
+    dirs: list[Path] = []
+    primary = resolve_harness_storage_dir(base, project_id) / "sessions"
+    dirs.append(primary)
+    legacy = base / ".harness" / "sessions"
+    if legacy.resolve() != primary.resolve():
+        dirs.append(legacy)
+    return dirs
+
+
+def _session_summary_from_file(fp: Path) -> dict[str, Any] | None:
+    try:
+        raw = json.loads(fp.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(raw, dict):
+        return None
+    sid = str(raw.get("session_id") or fp.stem)
+    messages = raw.get("messages") if isinstance(raw.get("messages"), list) else []
+    meta = raw.get("meta") if isinstance(raw.get("meta"), dict) else {}
+    usage = meta.get("usage") if isinstance(meta.get("usage"), dict) else {}
+    title = ""
+    preview = ""
+    for m in messages:
+        if not isinstance(m, dict):
+            continue
+        content = str(m.get("content") or "").strip()
+        role = str(m.get("role") or "")
+        if content and role == "user" and not title:
+            title = content.splitlines()[0][:80]
+        if content:
+            preview = content.replace("\n", " ")[:160]
+    if not title:
+        title = sid
+    try:
+        mtime = fp.stat().st_mtime
+    except OSError:
+        mtime = 0.0
+    from datetime import datetime
+    updated_at = datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M:%S") if mtime else ""
+    return {
+        "session_id": sid,
+        "id": sid,
+        "title": title,
+        "preview": preview,
+        "messages_count": len(messages),
+        "turns": int(meta.get("turns") or 0),
+        "usage": usage,
+        "updated_at": updated_at,
+        "mtime": mtime,
+    }
+
+
+def list_session_summaries(root_dir: Path, project_id: str = "") -> list[dict[str, Any]]:
+    """列出项目全部 Harness 会话摘要（项目 .harness 优先，兼容旧版根目录 .harness）。"""
+    found: dict[str, dict[str, Any]] = {}
+    for sdir in _session_search_dirs(root_dir, project_id):
+        if not sdir.is_dir():
+            continue
+        for fp in sorted(sdir.glob("*.json")):
+            if not fp.is_file():
+                continue
+            summary = _session_summary_from_file(fp)
+            if summary is None:
+                continue
+            sid = summary["session_id"]
+            # 项目目录中的会话覆盖旧版根目录同名会话
+            if sid not in found:
+                found[sid] = summary
+    return sorted(found.values(), key=lambda x: float(x.get("mtime") or 0), reverse=True)
+
+
+def load_session_detail(root_dir: Path, project_id: str, session_id: str) -> dict[str, Any] | None:
+    """读取单个 Harness 会话完整内容。"""
+    raw_id = str(session_id or "").strip()
+    if not raw_id or "/" in raw_id or "\\" in raw_id or "\x00" in raw_id:
+        return None
+    sid = _safe_session_name(raw_id)
+    target: Path | None = None
+    for sdir in _session_search_dirs(root_dir, project_id):
+        cand = sdir / f"{sid}.json"
+        if cand.is_file():
+            target = cand
+            break
+    if target is None:
+        return None
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(raw, dict):
+        return None
+    ctx = normalize_context(raw)
+    summary = _session_summary_from_file(target) or {}
+    return {
+        "session_id": ctx.get("session_id") or sid,
+        "title": summary.get("title") or sid,
+        "updated_at": summary.get("updated_at") or "",
+        "messages_count": len(ctx.get("messages") or []),
+        "turns": int((ctx.get("meta") or {}).get("turns") or 0),
+        "usage": (ctx.get("meta") or {}).get("usage") or {},
+        "system": ctx.get("system") or [],
+        "messages": ctx.get("messages") or [],
+        "artifacts": ctx.get("artifacts") or {},
+        "capabilities": ctx.get("capabilities") or {},
+        "context": ctx,
+    }
+

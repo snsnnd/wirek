@@ -208,6 +208,26 @@ export interface InterfaceDetail {
   items?: InterfaceItem[];
 }
 
+export interface HarnessSessionSummary {
+  session_id: string;
+  id: string;
+  title: string;
+  preview?: string;
+  messages_count: number;
+  turns: number;
+  usage?: Record<string, any>;
+  updated_at?: string;
+  mtime?: number;
+}
+
+export interface HarnessSessionDetail extends HarnessSessionSummary {
+  system: Array<Record<string, any> | string>;
+  messages: Array<Record<string, any>>;
+  artifacts?: Record<string, any>;
+  capabilities?: Record<string, any>;
+  context?: Record<string, any>;
+}
+
 export interface ProjectTree {
   project_id: string;
   flows: FlowListItem[];
@@ -216,6 +236,7 @@ export interface ProjectTree {
   script_folders?: string[];
   environments: Array<{ name: string; description?: string }>;
   interfaces?: InterfaceCollection[];
+  harness_sessions?: HarnessSessionSummary[];
 }
 
 export interface RunSummaryItem {
@@ -293,6 +314,12 @@ export const api = {
     req<ProjectSummary>("/api/projects", { method: "PUT", body: JSON.stringify(data) }),
   getProjectTree: (pid: string) =>
     req<ProjectTree>(`/api/projects/${encodeURIComponent(pid)}/tree`),
+  listHarnessSessions: (pid: string) =>
+    req<HarnessSessionSummary[]>(`/api/projects/${encodeURIComponent(pid)}/harness/sessions`),
+  getHarnessSession: (pid: string, sessionId: string) =>
+    req<HarnessSessionDetail>(
+      `/api/projects/${encodeURIComponent(pid)}/harness/sessions/${encodeURIComponent(sessionId)}`
+    ),
   renameItem: (pid: string, kind: "flow" | "script" | "env", oldId: string, newId: string) =>
     req<{ ok: boolean; kind: string; old_id: string; new_id: string }>(
       `/api/projects/${encodeURIComponent(pid)}/rename`,
