@@ -1138,7 +1138,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       preservedSessionId = prevRaw && typeof prevRaw === "object" ? String(prevRaw.session_id || "") : "";
 
       if (prevCtx) {
-        // 有状态续聊：仅提取目标节点 + 其挂载的 cap / hook 能力子图，不重跑上游，不修改画布模板
+        // 有状态续聊：提取目标节点 + 其挂载的 cap/hook 能力子图 + 上游 harness.context 上下文节点
         const subIds = new Set<string>([targetId]);
         const queue: string[] = [targetId];
         while (queue.length > 0) {
@@ -1152,6 +1152,17 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               subIds.add(ed.to);
               queue.push(ed.to);
             }
+          }
+        }
+        // 把上游 harness.context 节点一并纳入本轮执行，保持上下文节点状态/落盘可见
+        const payloadNodeMap = new Map<string, any>((payload.nodes || []).map((n: any) => [n.id, n]));
+        const contextParentIds = new Set<string>();
+        for (const ed of payload.edges || []) {
+          if (!subIds.has(ed.to)) continue;
+          const src = payloadNodeMap.get(ed.from);
+          if (src && src.action === "harness.context" && !subIds.has(ed.from)) {
+            subIds.add(ed.from);
+            contextParentIds.add(ed.from);
           }
         }
         partialSubgraphIds = subIds;
@@ -1178,7 +1189,10 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                 : n
             ),
           edges: (payload.edges || []).filter(
-            (ed: any) => subIds.has(ed.from) && subIds.has(ed.to) && ed.to !== targetId
+            (ed: any) =>
+              subIds.has(ed.from) &&
+              subIds.has(ed.to) &&
+              (ed.to !== targetId || contextParentIds.has(ed.from))
           ),
         };
         setNodes((nds) =>

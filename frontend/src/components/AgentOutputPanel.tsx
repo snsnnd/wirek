@@ -837,6 +837,14 @@ export const AgentWorkbenchModal: React.FC<{
                 {data.turns} 轮
               </span>
             )}
+            {contextMessages.length > 0 && (
+              <span
+                className="px-1.5 py-0.5 rounded bg-zinc-100 border border-zinc-200 text-zinc-600 font-mono text-[10.5px] whitespace-nowrap"
+                title="当前会话上下文中已保存的消息条数（含历史对话）"
+              >
+                上下文 {contextMessages.length} 条
+              </span>
+            )}
             {hasUsage && (
               <span className="px-2 py-0.5 rounded bg-zinc-100 text-zinc-600 font-mono text-[10.5px] whitespace-nowrap">
                 ↑{inTok} ↓{outTok} · {totalTok} tok
@@ -1126,6 +1134,14 @@ export const AgentReplyView: React.FC<{
             {typeof data.turns === "number" && data.turns > 0 && (
               <span className="px-1.5 py-0.5 rounded bg-white border border-violet-200 text-violet-700 font-mono text-[10px] whitespace-nowrap">
                 {data.turns} 轮
+              </span>
+            )}
+            {Array.isArray(data.context?.messages) && data.context!.messages!.length > 0 && (
+              <span
+                className="px-1.5 py-0.5 rounded bg-white border border-zinc-200 text-zinc-600 font-mono text-[10px] whitespace-nowrap"
+                title="当前会话上下文中已保存的消息条数（含历史对话）"
+              >
+                上下文 {data.context!.messages!.length} 条
               </span>
             )}
             {stopInfo && (
