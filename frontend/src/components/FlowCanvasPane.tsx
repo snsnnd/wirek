@@ -2461,18 +2461,6 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
-            <div className="space-y-1">
-              <label className="text-[11px] text-zinc-500">流程文件（名称与文件名一致）</label>
-              <div
-                title={`flows/${flowId}.yaml`}
-                className="w-full px-2.5 py-1.5 text-xs font-mono text-zinc-600 bg-zinc-50 border border-zinc-200 rounded-md truncate"
-              >
-                flows/{flowId}.yaml
-              </div>
-              <div className="text-[10px] text-zinc-400 leading-relaxed">
-                重命名请在左侧资源管理器右键流程；子流程节点在画布上的标题可单独修改，仅影响当前流程显示。
-              </div>
-            </div>
             <div className="space-y-1.5">
               <label className="text-[11px] text-zinc-500">运行模式 (mode)</label>
               <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-zinc-100 border border-zinc-200/80">
