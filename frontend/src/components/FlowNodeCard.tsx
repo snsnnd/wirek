@@ -1,5 +1,5 @@
-import React from "react";
-import { Handle, Position, NodeProps, useStore } from "@xyflow/react";
+import React, { useEffect } from "react";
+import { Handle, Position, NodeProps, useStore, useUpdateNodeInternals } from "@xyflow/react";
 import { ArrowUpRight, CheckCircle2, Code2, GitBranch, Loader2, Terminal, XCircle } from "lucide-react";
 
 export interface FlowNodeData extends Record<string, unknown> {
@@ -24,10 +24,18 @@ export interface FlowNodeData extends Record<string, unknown> {
   hasOutput?: boolean;
   onOpenOutputOnly?: () => void;
   liveActivity?: string;
+  flipX?: boolean;
+  flipY?: boolean;
 }
 
-export const FlowNodeCard: React.FC<NodeProps> = ({ data, selected, dragging }) => {
+export const FlowNodeCard: React.FC<NodeProps> = ({ id, data, selected, dragging }) => {
   const d = data as FlowNodeData;
+  const flipX = Boolean(d.flipX);
+  const flipY = Boolean(d.flipY);
+  const updateNodeInternals = useUpdateNodeInternals();
+  useEffect(() => {
+    updateNodeInternals(id);
+  }, [id, flipX, flipY, updateNodeInternals]);
   const isConnecting = useStore((s: any) =>
     Boolean(s?.connection?.inProgress || s?.connectionClickStartHandle)
   );
@@ -66,7 +74,8 @@ export const FlowNodeCard: React.FC<NodeProps> = ({ data, selected, dragging }) 
       {/* 顶部挂载端口（能力 cap / 钩子 hook），底部留空给人工审批弹窗 */}
       {topPorts.length > 0 &&
         topPorts.map((port, idx) => {
-          const leftPct = Math.round(((idx + 1) / (topPorts.length + 1)) * 100);
+          const rawPct = Math.round(((idx + 1) / (topPorts.length + 1)) * 100);
+          const leftPct = flipX ? 100 - rawPct : rawPct;
           const lbl =
             d.portLabels?.[port] ||
             (port === "cap" ? "能力" : port === "hook" ? "钩子" : port);
@@ -75,18 +84,19 @@ export const FlowNodeCard: React.FC<NodeProps> = ({ data, selected, dragging }) 
           const pillClass = isHook
             ? "bg-amber-50/95 border-amber-200 text-amber-700"
             : "bg-violet-50/95 border-violet-200 text-violet-700";
+          const verticalLabelClass = flipY ? "top-full mt-1.5" : "bottom-full mb-1.5";
           return (
             <React.Fragment key={`top_${port}`}>
               <span
                 style={{ left: `${leftPct}%` }}
-                className={`pointer-events-none select-none absolute bottom-full mb-1.5 -translate-x-1/2 px-1.5 py-0.5 rounded border shadow-xs text-[10px] font-medium leading-none whitespace-nowrap z-20 ${portVisibility} ${pillClass}`}
+                className={`pointer-events-none select-none absolute ${verticalLabelClass} -translate-x-1/2 px-1.5 py-0.5 rounded border shadow-xs text-[10px] font-medium leading-none whitespace-nowrap z-20 ${portVisibility} ${pillClass}`}
               >
                 {lbl}
               </span>
               <Handle
                 type="source"
                 id={port}
-                position={Position.Top}
+                position={flipY ? Position.Bottom : Position.Top}
                 style={{ left: `${leftPct}%` }}
                 title={`${lbl} (${port})`}
                 className={`!w-2.5 !h-2.5 ${dotClass} !border-2 !border-white ${portVisibility}`}
@@ -97,13 +107,13 @@ export const FlowNodeCard: React.FC<NodeProps> = ({ data, selected, dragging }) 
 
       <span
         style={{ top: "50%" }}
-        className={`pointer-events-none select-none absolute right-full mr-2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-white/95 border border-zinc-200/90 shadow-sm text-[10px] font-medium leading-none whitespace-nowrap z-20 text-slate-600 ${portVisibility}`}
+        className={`pointer-events-none select-none absolute ${flipX ? "left-full ml-2" : "right-full mr-2"} -translate-y-1/2 px-1.5 py-0.5 rounded bg-white/95 border border-zinc-200/90 shadow-sm text-[10px] font-medium leading-none whitespace-nowrap z-20 text-slate-600 ${portVisibility}`}
       >
         {d.portLabels?.["in"] || "输入"}
       </span>
       <Handle
         type="target"
-        position={Position.Left}
+        position={flipX ? Position.Right : Position.Left}
         className={`!w-2.5 !h-2.5 !bg-slate-400 !border-2 !border-white ${portVisibility}`}
       />
 
@@ -220,14 +230,14 @@ export const FlowNodeCard: React.FC<NodeProps> = ({ data, selected, dragging }) 
           <>
             <span
               style={{ top: "50%" }}
-              className={`pointer-events-none select-none absolute left-full ml-2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-white/95 border border-zinc-200/90 shadow-sm text-[10px] font-medium leading-none whitespace-nowrap z-20 ${portVisibility} ${textClass}`}
+              className={`pointer-events-none select-none absolute ${flipX ? "right-full mr-2" : "left-full ml-2"} -translate-y-1/2 px-1.5 py-0.5 rounded bg-white/95 border border-zinc-200/90 shadow-sm text-[10px] font-medium leading-none whitespace-nowrap z-20 ${portVisibility} ${textClass}`}
             >
               {lbl}
             </span>
             <Handle
               type="source"
               id={port}
-              position={Position.Right}
+              position={flipX ? Position.Left : Position.Right}
               title={`${lbl} (${port})`}
               className={`!w-2.5 !h-2.5 ${dotClass} !border-2 !border-white ${portVisibility}`}
             />
@@ -253,14 +263,14 @@ export const FlowNodeCard: React.FC<NodeProps> = ({ data, selected, dragging }) 
             <React.Fragment key={port}>
               <span
                 style={{ top: `${topPct}%` }}
-                className={`pointer-events-none select-none absolute left-full ml-2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-white/95 border border-zinc-200/90 shadow-sm text-[10px] font-medium leading-none whitespace-nowrap z-20 ${portVisibility} ${textClass}`}
+                className={`pointer-events-none select-none absolute ${flipX ? "right-full mr-2" : "left-full ml-2"} -translate-y-1/2 px-1.5 py-0.5 rounded bg-white/95 border border-zinc-200/90 shadow-sm text-[10px] font-medium leading-none whitespace-nowrap z-20 ${portVisibility} ${textClass}`}
               >
                 {lbl}
               </span>
               <Handle
                 type="source"
                 id={port}
-                position={Position.Right}
+                position={flipX ? Position.Left : Position.Right}
                 style={{ top: `${topPct}%` }}
                 title={`${lbl} (${port})`}
                 className={`!w-2.5 !h-2.5 ${dotClass} !border-2 !border-white ${portVisibility}`}
@@ -274,7 +284,7 @@ export const FlowNodeCard: React.FC<NodeProps> = ({ data, selected, dragging }) 
       {(d.status === "running" || d.pinnedTokenSummary) && (
         <div
           data-node-bottom-slot="true"
-          className="absolute top-full left-1/2 -translate-x-1/2 mt-1.5 z-20 flex items-center gap-1 whitespace-nowrap"
+          className={`absolute left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 whitespace-nowrap ${flipY ? "bottom-full mb-1.5" : "top-full mt-1.5"}`}
         >
           {d.status === "running" ? (
             <span

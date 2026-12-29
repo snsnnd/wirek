@@ -25,6 +25,8 @@ import {
   Clock,
   Columns2,
   Copy,
+  FlipHorizontal2,
+  FlipVertical2,
   GitBranch,
   LayoutGrid,
   Maximize2,
@@ -231,6 +233,8 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   const [flowDoc, setFlowDoc] = useState<FlowDoc | null>(null);
   const [nodes, setNodes, onNodesChange] = useNodesState<Node<FlowNodeData>>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+  const [flipX, setFlipX] = useState<boolean>(false);
+  const [flipY, setFlipY] = useState<boolean>(false);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
 
@@ -404,8 +408,9 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   }, [dirty, onDirtyChange]);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
   const [externalDiskChanged, setExternalDiskChanged] = useState<boolean>(false);
-  const [past, setPast] = useState<Array<{ nodes: Node<FlowNodeData>[]; edges: Edge[] }>>([]);
-  const [future, setFuture] = useState<Array<{ nodes: Node<FlowNodeData>[]; edges: Edge[] }>>([]);
+  type CanvasSnapshot = { nodes: Node<FlowNodeData>[]; edges: Edge[]; flipX: boolean; flipY: boolean };
+  const [past, setPast] = useState<CanvasSnapshot[]>([]);
+  const [future, setFuture] = useState<CanvasSnapshot[]>([]);
   const lastInsertSeq = useRef<number>(0);
   const lastSelfSaveAtRef = useRef<number>(0);
   const lastHandledFsTickRef = useRef<number>(0);
@@ -573,37 +578,94 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
           data: { ...n.data, params: { ...(n.data.params || {}) } },
         })),
         edges: edges.map((e) => ({ ...e })),
+        flipX,
+        flipY,
       },
     ]);
     setFuture([]);
     setDirty(true);
-  }, [nodes, edges]);
+  }, [nodes, edges, flipX, flipY]);
 
   const handleUndo = useCallback(() => {
     setPast((prev) => {
       if (prev.length === 0) return prev;
       const last = prev[prev.length - 1];
-      setFuture((f) => [{ nodes, edges }, ...f.slice(0, 39)]);
+      setFuture((f) => [{ nodes, edges, flipX, flipY }, ...f.slice(0, 39)]);
       setNodes(last.nodes);
       setEdges(last.edges);
+      setFlipX(Boolean(last.flipX));
+      setFlipY(Boolean(last.flipY));
       setDirty(true);
       showToast("已撤销");
       return prev.slice(0, -1);
     });
-  }, [nodes, edges, setNodes, setEdges]);
+  }, [nodes, edges, flipX, flipY, setNodes, setEdges]);
 
   const handleRedo = useCallback(() => {
     setFuture((prev) => {
       if (prev.length === 0) return prev;
       const next = prev[0];
-      setPast((p) => [...p.slice(-39), { nodes, edges }]);
+      setPast((p) => [...p.slice(-39), { nodes, edges, flipX, flipY }]);
       setNodes(next.nodes);
       setEdges(next.edges);
+      setFlipX(Boolean(next.flipX));
+      setFlipY(Boolean(next.flipY));
       setDirty(true);
       showToast("已重做");
       return prev.slice(1);
     });
-  }, [nodes, edges, setNodes, setEdges]);
+  }, [nodes, edges, flipX, flipY, setNodes, setEdges]);
+
+  const handleFlip = useCallback(
+    (axis: "x" | "y") => {
+      if (nodes.length === 0) return;
+      pushHistory();
+      const boxes = nodes.map((n) => {
+        const outPorts =
+          Array.isArray(n.data.ports) && n.data.ports.length > 0 ? n.data.ports : ["out"];
+        const w = Math.max(220, Math.round((n as any).measured?.width || (n as any).width || 240));
+        const defaultH = n.data.save_as ? 94 : outPorts.length > 2 ? 88 : 68;
+        const h = Math.max(56, Math.round((n as any).measured?.height || (n as any).height || defaultH));
+        return { id: n.id, x: n.position.x, y: n.position.y, w, h };
+      });
+      const boxById = new Map(boxes.map((b) => [b.id, b]));
+      if (axis === "x") {
+        const minX = Math.min(...boxes.map((b) => b.x));
+        const maxX = Math.max(...boxes.map((b) => b.x + b.w));
+        setNodes((nds) =>
+          nds.map((n) => {
+            const b = boxById.get(n.id);
+            if (!b) return n;
+            return {
+              ...n,
+              position: { x: Math.round(minX + maxX - (b.x + b.w)), y: n.position.y },
+            };
+          })
+        );
+        setFlipX((v) => !v);
+        showToast(flipX ? "已水平翻转：从左到右布局" : "已水平翻转：从右到左布局");
+      } else {
+        const minY = Math.min(...boxes.map((b) => b.y));
+        const maxY = Math.max(...boxes.map((b) => b.y + b.h));
+        setNodes((nds) =>
+          nds.map((n) => {
+            const b = boxById.get(n.id);
+            if (!b) return n;
+            return {
+              ...n,
+              position: { x: n.position.x, y: Math.round(minY + maxY - (b.y + b.h)) },
+            };
+          })
+        );
+        setFlipY((v) => !v);
+        showToast(flipY ? "已垂直翻转：端口恢复顶部" : "已垂直翻转：端口镜像到底部");
+      }
+      setTimeout(() => {
+        fitView({ padding: 0.25, duration: 220 });
+      }, 30);
+    },
+    [nodes, flipX, flipY, pushHistory, setNodes, fitView]
+  );
 
   // Persist/restore last node outputs per flow so page refresh does not clear results
   useEffect(() => {
@@ -648,6 +710,8 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       .then((doc) => {
         if (!alive) return;
         setFlowDoc(doc);
+        setFlipX(Boolean((doc as any).canvas_flip_x));
+        setFlipY(Boolean((doc as any).canvas_flip_y));
         setVarsDraft(JSON.stringify(doc.vars || {}, null, 2));
         setVarsError("");
         const curAtoms = atomMapRef.current;
@@ -1058,12 +1122,12 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
           ports: [
             {
               id: `${n.id}::in`,
-              layoutOptions: { "org.eclipse.elk.port.side": "WEST" },
+              layoutOptions: { "org.eclipse.elk.port.side": flipX ? "EAST" : "WEST" },
             },
             ...outPorts.map((p, idx) => ({
               id: `${n.id}::out::${p}`,
               layoutOptions: {
-                "org.eclipse.elk.port.side": "EAST",
+                "org.eclipse.elk.port.side": flipX ? "WEST" : "EAST",
                 "org.eclipse.elk.port.index": String(idx),
               },
             })),
@@ -1089,7 +1153,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         id: "root",
         layoutOptions: {
           "elk.algorithm": "layered",
-          "elk.direction": "RIGHT",
+          "elk.direction": flipX ? "LEFT" : "RIGHT",
           "elk.layered.spacing.nodeNodeBetweenLayers": "88",
           "elk.spacing.nodeNode": "42",
           "elk.spacing.edgeNode": "28",
@@ -1125,7 +1189,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     } catch (err: any) {
       showToast(`自动整理失败: ${err?.message || String(err)}`);
     }
-  }, [nodes, edges, pushHistory, setNodes, fitView]);
+  }, [nodes, edges, pushHistory, setNodes, fitView, flipX]);
 
   const onConnect = useCallback(
     (conn: Connection) => {
@@ -1223,6 +1287,8 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         to: e.target,
         port: e.sourceHandle || "out",
       })),
+      canvas_flip_x: flipX || undefined,
+      canvas_flip_y: flipY || undefined,
     };
   };
 
@@ -2042,10 +2108,32 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               type="button"
               disabled={nodes.length === 0}
               onClick={handleAutoLayout}
-              title="自动整理布局"
+              title={flipX ? "自动整理布局（从右到左）" : "自动整理布局（从左到右）"}
               className="p-1.5 text-zinc-600 hover:bg-zinc-50 border-l border-zinc-200 disabled:opacity-30"
             >
               <LayoutGrid className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={nodes.length === 0}
+              onClick={() => handleFlip("x")}
+              title={flipX ? "水平镜像翻转（当前：从右到左，点击恢复从左到右）" : "水平镜像翻转（当前：从左到右，点击切换为从右到左）"}
+              className={`p-1.5 border-l border-zinc-200 disabled:opacity-30 ${
+                flipX ? "bg-indigo-50 text-indigo-600" : "text-zinc-600 hover:bg-zinc-50"
+              }`}
+            >
+              <FlipHorizontal2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={nodes.length === 0}
+              onClick={() => handleFlip("y")}
+              title={flipY ? "垂直镜像翻转（当前：能力/钩子端口在底部，点击恢复）" : "垂直镜像翻转（当前：能力/钩子端口在顶部，点击镜像到底部）"}
+              className={`p-1.5 border-l border-zinc-200 disabled:opacity-30 ${
+                flipY ? "bg-indigo-50 text-indigo-600" : "text-zinc-600 hover:bg-zinc-50"
+              }`}
+            >
+              <FlipVertical2 className="w-3.5 h-3.5" />
             </button>
           </div>
 
@@ -3637,6 +3725,8 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               ...n,
               data: {
                 ...n.data,
+                flipX,
+                flipY,
                 hasOutput: Boolean(st),
                 liveActivity: nodeLiveActivity[n.id] || "",
                 pinnedTokenSummary,

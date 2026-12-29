@@ -124,4 +124,9 @@ edges:
 - `control.call_flow` 节点返回结构化结果：`{flow_id, ok, summary, total, ok_count, result, last_node, last_action, last_label}`。
 - 默认 `result` 为子流程主体最后一个执行节点的 `actual`；可在子流程末尾放置 `control.output` 节点，通过 `value` 显式指定返回给父流程的结果（支持对象/数组/`{{var}}`）。
 - 给 `control.call_flow` 设置 `save_as: sub_out` 后，下游可引用 `{{sub_out.result}}`、`{{sub_out.result.text}}` 等。
+## 画布镜像翻转（水平 / 垂直）
+
+- 工具栏「水平镜像翻转」会在「从左到右」与「从右到左」布局之间切换，同时镜像节点输入/输出端口的位置，保证连线仍贴合端口；自动整理布局也会遵循当前水平方向。
+- 「垂直镜像翻转」将节点上下镜像，并把能力 `cap` / 钩子 `hook` 端口移动到底部。
+- 翻转方向保存在 Flow YAML 的 `canvas_flip_x` / `canvas_flip_y` 字段中，刷新或重新打开后保持；支持撤销/重做。
 
