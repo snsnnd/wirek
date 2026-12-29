@@ -1155,8 +1155,14 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
           }
         }
         partialSubgraphIds = subIds;
+        // 通过临时流程变量传递上游上下文，避免把复杂对象直接注入 string 类型参数导致 schema 校验失败
+        const resumeContextVar = "__wirek_resume_context";
         runPayload = {
           ...payload,
+          vars: {
+            ...(payload.vars || {}),
+            [resumeContextVar]: prevCtx,
+          },
           nodes: (payload.nodes || [])
             .filter((n: any) => subIds.has(n.id))
             .map((n: any) =>
@@ -1166,7 +1172,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                     params: {
                       ...(n.params || {}),
                       prompt: overrideOpts.prompt,
-                      context: prevCtx,
+                      context: resumeContextVar,
                     },
                   }
                 : n
