@@ -127,3 +127,8 @@ When a flow mutates real hardware, device parameters, or shared state:
 - Tool-to-tool `out` connection inside a capability subtree means progressive unlock: downstream tool becomes callable only after upstream succeeds; parallel tools attached directly to Agent `cap`/same portal are available together.
 - Capability/flow graphs must stay acyclic (DAG). A cycle among tool nodes (e.g. A -> B -> A) is rejected by engine preflight and by canvas connection validation; use `control.loop` / `control.while` for loops.
 
+### Flow Entry Nodes & Root Parallelism
+- Entry nodes are all nodes with `in_deg == 0` (no incoming edges, including `cap`/`hook` edges). By default multiple entries execute sequentially in node order.
+- Enable flow-level `parallel: true` (optional `max_workers`, default 4 in UI, cap 16) to run multiple entry nodes concurrently; in Flow Settings use the「入口并行」toggle. Node-level `parallel: true` fans out outgoing branches of that node.
+- Parallel branches merge vars with conflict logging; join nodes (`join` or in_deg > 1) support `join_mode: any | all`.
+

@@ -101,6 +101,8 @@ export interface FlowDoc {
     count?: number;
     interval_ms?: number;
   };
+  parallel?: boolean;
+  max_workers?: number;
   nodes: Array<{
     id: string;
     action: string;

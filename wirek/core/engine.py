@@ -1936,5 +1936,19 @@ class GenericEngine:
                 local_joined=local_joined, local_arrived=local_arrived, local_defer=local_defer,
             )
 
-        _run_targets(ctx, roots, branch, 0, from_nid="")
+        try:
+            root_parallel = bool(plan.get("parallel", False))
+            root_workers = max(1, int(plan.get("max_workers") or DEFAULT_MAX_PARALLEL_WORKERS))
+        except (TypeError, ValueError):
+            root_parallel = False
+            root_workers = DEFAULT_MAX_PARALLEL_WORKERS
+        _run_targets(
+            ctx,
+            roots,
+            branch,
+            0,
+            from_nid="",
+            parallel=root_parallel,
+            max_workers=root_workers,
+        )
         return records, state["stop"], state["truncated"], list(state["parallel_conflicts"])

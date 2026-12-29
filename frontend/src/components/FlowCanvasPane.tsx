@@ -1342,6 +1342,16 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     base.mode = effMode;
     delete base.canvas_flip_x;
     delete base.canvas_flip_y;
+    if (flowDoc?.parallel) {
+      base.parallel = true;
+      base.max_workers = Math.max(
+        1,
+        Math.min(16, Number(flowDoc?.max_workers ?? 4) || 4)
+      );
+    } else {
+      delete base.parallel;
+      delete base.max_workers;
+    }
     if (effMode === "dataset") {
       if (flowDoc?.dataset_file !== undefined) {
         const trimmed = String(flowDoc.dataset_file || "").trim();
@@ -2460,6 +2470,53 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               >
                 <X className="w-3.5 h-3.5" />
               </button>
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-[11px] text-zinc-500">入口并行</label>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDirty(true);
+                    setFlowDoc((d) => {
+                      if (!d) return d;
+                      const nextOn = !d.parallel;
+                      return {
+                        ...d,
+                        parallel: nextOn,
+                        ...(nextOn ? { max_workers: d.max_workers || 4 } : {}),
+                      };
+                    });
+                  }}
+                  className={`flex-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+                    flowDoc?.parallel
+                      ? "bg-indigo-50 border-indigo-300 text-indigo-700"
+                      : "bg-zinc-50 border-zinc-200 text-zinc-600 hover:bg-zinc-100"
+                  }`}
+                >
+                  {flowDoc?.parallel ? "并行执行入口节点" : "顺序执行入口节点"}
+                </button>
+                {flowDoc?.parallel && (
+                  <div className="flex items-center gap-1 shrink-0">
+                    <span className="text-[10px] text-zinc-400">并发</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={16}
+                      value={flowDoc?.max_workers ?? 4}
+                      onChange={(e) => {
+                        const mw = Math.max(1, Math.min(16, parseInt(e.target.value || "4", 10) || 4));
+                        setDirty(true);
+                        setFlowDoc((d) => (d ? { ...d, max_workers: mw } : d));
+                      }}
+                      className="w-16 px-2 py-1.5 text-xs font-mono border border-indigo-200 bg-indigo-50/30 rounded-lg focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    />
+                  </div>
+                )}
+              </div>
+              <div className="text-[10px] text-zinc-400 leading-relaxed">
+                多个无上游连线的入口节点：{flowDoc?.parallel ? "同时启动并行执行" : "按节点顺序依次执行"}；并行时可限制并发数（上限 16）。
+              </div>
             </div>
             <div className="space-y-1.5">
               <label className="text-[11px] text-zinc-500">运行模式 (mode)</label>
