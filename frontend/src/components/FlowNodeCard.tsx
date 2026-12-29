@@ -84,16 +84,22 @@ export const FlowNodeCard: React.FC<NodeProps> = ({ data, selected }) => {
                 position={Position.Top}
                 style={{ left: `${leftPct}%` }}
                 title={`${lbl} (${port})`}
-                className={`!w-2.5 !h-2.5 ${dotClass} !border-2 !border-white opacity-0 group-hover:opacity-100 transition-opacity`}
+                className={`!w-2.5 !h-2.5 ${dotClass} !border-2 !border-white`}
               />
             </React.Fragment>
           );
         })}
 
+      <span
+        style={{ top: "50%" }}
+        className="pointer-events-none select-none absolute right-full mr-2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-white/95 border border-zinc-200/90 shadow-sm text-[10px] font-medium leading-none whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity z-20 text-slate-600"
+      >
+        {d.portLabels?.["in"] || "输入"}
+      </span>
       <Handle
         type="target"
         position={Position.Left}
-        className="!w-2.5 !h-2.5 !bg-slate-400 !border-2 !border-white opacity-0 group-hover:opacity-100 transition-opacity"
+        className="!w-2.5 !h-2.5 !bg-slate-400 !border-2 !border-white"
       />
 
       <div className="px-3 py-2.5">
@@ -218,7 +224,7 @@ export const FlowNodeCard: React.FC<NodeProps> = ({ data, selected }) => {
               id={port}
               position={Position.Right}
               title={`${lbl} (${port})`}
-              className={`!w-2.5 !h-2.5 ${dotClass} !border-2 !border-white opacity-0 group-hover:opacity-100 transition-opacity`}
+              className={`!w-2.5 !h-2.5 ${dotClass} !border-2 !border-white`}
             />
           </>
         );
@@ -252,7 +258,7 @@ export const FlowNodeCard: React.FC<NodeProps> = ({ data, selected }) => {
                 position={Position.Right}
                 style={{ top: `${topPct}%` }}
                 title={`${lbl} (${port})`}
-                className={`!w-2.5 !h-2.5 ${dotClass} !border-2 !border-white opacity-0 group-hover:opacity-100 transition-opacity`}
+                className={`!w-2.5 !h-2.5 ${dotClass} !border-2 !border-white`}
               />
             </React.Fragment>
           );

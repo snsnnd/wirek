@@ -350,6 +350,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   const [customTagInputs, setCustomTagInputs] = useState<Record<string, string>>({});
   const [showAdvancedParams, setShowAdvancedParams] = useState(false);
   const [detachedOutputNodeId, setDetachedOutputNodeId] = useState<string | null>(null);
+  const [detachedOutputPos, setDetachedOutputPos] = useState<{ x: number; y: number } | null>(null);
   const [pinnedTokenNodeIds, setPinnedTokenNodeIds] = useState<string[]>([]);
   const [workbenchNodeId, setWorkbenchNodeId] = useState<string | null>(null);
   const togglePinTokenNode = useCallback((nid: string) => {
@@ -519,6 +520,33 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         cardH
       );
       setPopoverPos(next);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  // Drag handler for detached node output window
+  const startDetachedDrag = (e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest("button")) return;
+    e.preventDefault();
+    const container = canvasWrapRef.current;
+    const rect = container?.getBoundingClientRect();
+    const cardW = 440;
+    const cardH = Math.min(560, Math.max(240, (rect?.height ?? 700) - 76));
+    const init = detachedOutputPos || {
+      x: Math.max(12, (rect?.width ?? 1200) - cardW - 16),
+      y: 56,
+    };
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const onMove = (ev: MouseEvent) => {
+      setDetachedOutputPos(
+        clampPopoverPosition(init.x + (ev.clientX - startX), init.y + (ev.clientY - startY), cardW, cardH)
+      );
     };
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
@@ -3137,10 +3165,20 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
           return (
             <div
               onClick={(e) => e.stopPropagation()}
-              style={{ width: "440px", maxHeight: "calc(100% - 76px)" }}
-              className="absolute right-4 top-14 z-30 bg-white/98 backdrop-blur-md border border-zinc-200/90 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+              style={{
+                width: "440px",
+                maxHeight: "calc(100% - 76px)",
+                ...(detachedOutputPos
+                  ? { left: `${detachedOutputPos.x}px`, top: `${detachedOutputPos.y}px` }
+                  : { right: "16px", top: "56px" }),
+              }}
+              className="absolute z-30 bg-white/98 backdrop-blur-md border border-zinc-200/90 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
             >
-              <div className="px-3.5 py-2.5 bg-zinc-50/90 border-b border-zinc-200/80 flex items-center justify-between gap-2 shrink-0">
+              <div
+                onMouseDown={startDetachedDrag}
+                title="按住标题栏拖动窗口"
+                className="px-3.5 py-2.5 bg-zinc-50/90 border-b border-zinc-200/80 flex items-center justify-between gap-2 shrink-0 cursor-move select-none"
+              >
                 <div className="flex items-center gap-2 min-w-0">
                   <Terminal className="w-3.5 h-3.5 text-violet-600 shrink-0" />
                   <div className="min-w-0">
