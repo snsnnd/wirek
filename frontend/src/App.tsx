@@ -205,11 +205,18 @@ export function App() {
         e.preventDefault();
         setActivity("explorer");
         setExplorerOpen((v) => !v);
+        return;
+      }
+      if (matchesShortcut(e, shortcuts.toggleOutput)) {
+        e.preventDefault();
+        setActivity("explorer");
+        setExplorerOpen(true);
+        setOutputOpen((v) => !v);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [shortcuts.toggleExplorer]);
+  }, [shortcuts.toggleExplorer, shortcuts.toggleOutput]);
   const [explorerWidth, setExplorerWidth] = useState<number>(() => (typeof initialSaved.explorerWidth === "number" && initialSaved.explorerWidth >= 160 ? initialSaved.explorerWidth : 248));
   const [outputHeight, setOutputHeight] = useState<number>(() => (typeof initialSaved.outputHeight === "number" && initialSaved.outputHeight >= 100 ? initialSaved.outputHeight : 212));
   const [activeEnv, setActiveEnv] = useState<string>("");

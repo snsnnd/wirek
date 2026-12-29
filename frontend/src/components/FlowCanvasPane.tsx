@@ -1953,6 +1953,10 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   // Customizable global keyboard shortcuts
   const saveRef = useRef(handleSave);
   saveRef.current = handleSave;
+  const runRef = useRef(handleRun);
+  runRef.current = handleRun;
+  const cancelRunRef = useRef(handleCancelRun);
+  cancelRunRef.current = handleCancelRun;
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -1965,6 +1969,16 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       if (matchesShortcut(e, shortcuts.save)) {
         e.preventDefault();
         saveRef.current();
+        return;
+      }
+      if (matchesShortcut(e, shortcuts.runFlow)) {
+        e.preventDefault();
+        runRef.current();
+        return;
+      }
+      if (matchesShortcut(e, shortcuts.stopRun)) {
+        e.preventDefault();
+        cancelRunRef.current();
         return;
       }
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -2008,6 +2022,32 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         handleFlip("y");
         return;
       }
+      if (matchesShortcut(e, shortcuts.flipCanvasHorizontal)) {
+        e.preventDefault();
+        handleFlipCanvas("x");
+        return;
+      }
+      if (matchesShortcut(e, shortcuts.flipCanvasVertical)) {
+        e.preventDefault();
+        handleFlipCanvas("y");
+        return;
+      }
+      if (matchesShortcut(e, shortcuts.autoLayout)) {
+        e.preventDefault();
+        handleAutoLayout();
+        return;
+      }
+      if (matchesShortcut(e, shortcuts.duplicateNode)) {
+        e.preventDefault();
+        const targetId = selectedNodeId || selectedNodeIds[0];
+        if (targetId) duplicateNodeById(targetId);
+        return;
+      }
+      if (matchesShortcut(e, shortcuts.fitView)) {
+        e.preventDefault();
+        fitView({ padding: 0.25, duration: 220 });
+        return;
+      }
       if (matchesShortcut(e, shortcuts.deleteNode) || e.key === "Backspace" || e.key === "Delete") {
         if (selectedNodeId) {
           e.preventDefault();
@@ -2025,8 +2065,13 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     handleUndo,
     handleRedo,
     handleFlip,
+    handleFlipCanvas,
+    handleAutoLayout,
+    duplicateNodeById,
+    fitView,
     openQuickAddPalette,
     selectedNodeId,
+    selectedNodeIds,
     selectedEdgeId,
     deleteNodeById,
     deleteEdgeById,
@@ -2178,7 +2223,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               type="button"
               disabled={nodes.length === 0}
               onClick={handleAutoLayout}
-              title="自动整理布局"
+              title={`自动整理布局 (${formatShortcut(shortcuts.autoLayout)})`}
               className="p-1.5 text-zinc-600 hover:bg-zinc-50 border-l border-zinc-200 disabled:opacity-30"
             >
               <LayoutGrid className="w-3.5 h-3.5" />
@@ -2187,7 +2232,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               type="button"
               disabled={nodes.length === 0}
               onClick={() => handleFlipCanvas("x")}
-              title={canvasFlipX ? "水平翻转画布（当前：从右到左，点击恢复从左到右）" : "水平翻转画布（当前：从左到右，点击切换为从右到左）"}
+              title={`${canvasFlipX ? "水平翻转画布（当前：从右到左，点击恢复从左到右）" : "水平翻转画布（当前：从左到右，点击切换为从右到左）"} (${formatShortcut(shortcuts.flipCanvasHorizontal)})`}
               className={`p-1.5 border-l border-zinc-200 disabled:opacity-30 ${
                 canvasFlipX ? "bg-indigo-50 text-indigo-600" : "text-zinc-600 hover:bg-zinc-50"
               }`}
@@ -2198,7 +2243,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               type="button"
               disabled={nodes.length === 0}
               onClick={() => handleFlipCanvas("y")}
-              title={canvasFlipY ? "垂直翻转画布（当前：能力/钩子端口在底部，点击恢复）" : "垂直翻转画布（当前：能力/钩子端口在顶部，点击镜像到底部）"}
+              title={`${canvasFlipY ? "垂直翻转画布（当前：能力/钩子端口在底部，点击恢复）" : "垂直翻转画布（当前：能力/钩子端口在顶部，点击镜像到底部）"} (${formatShortcut(shortcuts.flipCanvasVertical)})`}
               className={`p-1.5 border-l border-zinc-200 disabled:opacity-30 ${
                 canvasFlipY ? "bg-indigo-50 text-indigo-600" : "text-zinc-600 hover:bg-zinc-50"
               }`}
@@ -2339,7 +2384,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               type="button"
               disabled={cancelling}
               onClick={handleCancelRun}
-              title="停止当前运行"
+              title={`停止当前运行 (${formatShortcut(shortcuts.stopRun)})`}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 text-white shadow-sm text-xs font-medium hover:bg-rose-700 disabled:opacity-60"
             >
               <Square className="w-3 h-3 fill-current" />
@@ -2349,6 +2394,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
             <button
               type="button"
               onClick={handleRun}
+              title={`运行 (${formatShortcut(shortcuts.runFlow)})`}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-zinc-900 text-white shadow-sm text-xs font-medium hover:bg-zinc-800"
             >
               <Play className="w-3.5 h-3.5 fill-current" />
@@ -2755,7 +2801,10 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               className="w-full px-3 py-1.5 text-left text-zinc-700 hover:bg-zinc-100 flex items-center gap-2"
             >
               <Copy className="w-3.5 h-3.5 text-zinc-400" />
-              复制节点
+              <span className="flex-1">复制节点</span>
+              <kbd className="px-1.5 py-0.5 rounded bg-zinc-100 border border-zinc-200 text-[10px] font-mono text-zinc-500">
+                {formatShortcut(shortcuts.duplicateNode)}
+              </kbd>
             </button>
             <div className="my-1 border-t border-zinc-100" />
             <button

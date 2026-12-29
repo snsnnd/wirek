@@ -5,9 +5,17 @@ export interface ShortcutConfig {
   redo: string;
   toggleExplorer: string;
   deleteNode: string;
+  duplicateNode: string;
   flowSettings: string;
   flipHorizontal: string;
   flipVertical: string;
+  flipCanvasHorizontal: string;
+  flipCanvasVertical: string;
+  runFlow: string;
+  stopRun: string;
+  autoLayout: string;
+  fitView: string;
+  toggleOutput: string;
 }
 
 export interface ShortcutMeta {
@@ -23,9 +31,17 @@ export const DEFAULT_SHORTCUTS: ShortcutConfig = {
   redo: "Mod+Shift+Z",
   toggleExplorer: "Mod+B",
   deleteNode: "Delete",
+  duplicateNode: "Mod+D",
   flowSettings: "Mod+,",
   flipHorizontal: "Shift+H",
   flipVertical: "Shift+V",
+  flipCanvasHorizontal: "Mod+Shift+H",
+  flipCanvasVertical: "Mod+Shift+V",
+  runFlow: "Mod+Enter",
+  stopRun: "Mod+.",
+  autoLayout: "Mod+Shift+L",
+  fitView: "Shift+F",
+  toggleOutput: "Mod+`",
 };
 
 export const SHORTCUT_ITEMS: ShortcutMeta[] = [
@@ -55,9 +71,34 @@ export const SHORTCUT_ITEMS: ShortcutMeta[] = [
     description: "切换左侧资源管理器显隐，获得纯净全画布视野",
   },
   {
+    id: "runFlow",
+    label: "运行当前流程",
+    description: "立即运行当前流程（等同于右上角「运行」按钮）",
+  },
+  {
+    id: "stopRun",
+    label: "停止当前运行",
+    description: "运行过程中停止当前任务（等同于右上角「停止」按钮）",
+  },
+  {
     id: "deleteNode",
-    label: "删除选中节点",
-    description: "移除当前画布上选中的节点及其连线",
+    label: "删除选中节点 / 连线",
+    description: "移除当前画布上选中的节点及其连线；若选中连线则删除该连线",
+  },
+  {
+    id: "duplicateNode",
+    label: "复制选中节点",
+    description: "复制当前选中的节点及其参数",
+  },
+  {
+    id: "autoLayout",
+    label: "自动整理布局",
+    description: "使用 ELK 重新整理当前画布节点布局",
+  },
+  {
+    id: "fitView",
+    label: "适应画布（居中显示全部节点）",
+    description: "缩放并平移画布，使所有节点完整显示在视野中",
   },
   {
     id: "flowSettings",
@@ -73,6 +114,21 @@ export const SHORTCUT_ITEMS: ShortcutMeta[] = [
     id: "flipVertical",
     label: "垂直翻转选中节点",
     description: "仅翻转选中节点自身的能力/钩子端口上下位置，节点位置保持不变",
+  },
+  {
+    id: "flipCanvasHorizontal",
+    label: "水平翻转画布",
+    description: "镜像全部节点坐标与端口方向，在从左到右 / 从右到左之间切换",
+  },
+  {
+    id: "flipCanvasVertical",
+    label: "垂直翻转画布",
+    description: "上下镜像全部节点与端口，将能力/钩子端口镜像到底部",
+  },
+  {
+    id: "toggleOutput",
+    label: "切换底部执行输出面板",
+    description: "展开或收起底部执行输出面板，并切换到资源管理器视图",
   },
 ];
 
