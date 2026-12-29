@@ -196,9 +196,9 @@ async function hydrateContextOutputs(
           (ctx && typeof ctx === "object" ? ctx.meta?.usage : null) ||
           act.usage ||
           {};
-        const tools = Array.isArray(ctx?.capabilities?.active_tools)
-          ? ctx.capabilities.active_tools.length
-          : act.tools_count ?? 0;
+        // 上下文节点统计的是挂在 harness.context 自身 cap 上的共享工具数；
+        // 会话文件中的 capabilities.active_tools 还包含下游 Agent 自身挂载的工具，不能混用。
+        const tools = typeof act.tools_count === "number" ? act.tools_count : 0;
         const refreshed = {
           ...act,
           session_id: (detail as any).session_id || sid,
@@ -237,9 +237,6 @@ async function hydrateContextOutputs(
           }
         }
         if (fallbackCtx) {
-          const fallbackTools = Array.isArray(fallbackCtx?.capabilities?.active_tools)
-            ? fallbackCtx.capabilities.active_tools.length
-            : act.tools_count ?? 0;
           updates[nid] = {
             ...rec,
             actual: {
@@ -248,7 +245,7 @@ async function hydrateContextOutputs(
               messages_count: Array.isArray(fallbackCtx.messages)
                 ? fallbackCtx.messages.length
                 : act.messages_count,
-              tools_count: fallbackTools,
+              tools_count: typeof act.tools_count === "number" ? act.tools_count : 0,
               estimated_tokens: Number(
                 fallbackCtx?.meta?.estimated_tokens ?? act.estimated_tokens ?? 0
               ),

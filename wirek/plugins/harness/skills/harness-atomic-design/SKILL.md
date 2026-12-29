@@ -41,7 +41,7 @@ description: 使用 Agent Harness v2（图原生能力绑定：顶部 cap/hook �
 
 ## 5. 会话、Artifact 与预算
 
-- `harness.context` 输出带 `session_id` 的 `harness.context.v2`；设置 `session_id` 后自动持久化到项目 `.harness/sessions/<session_id>.json`，可用于跨次运行续聊。
+- `harness.context` 输出带 `session_id` 的 `harness.context.v2`；设置 `session_id` 或 `persist: true` 后会自动持久化到项目 `.harness/sessions/<session_id>.json`，Agent/Model 结束时也会自动回写同一会话，无需额外的“保存上下文”节点。上下文输出的「共享工具」仅统计挂在 `harness.context` 自身 `cap` 上的工具，不包含下游 Agent 自带的工具。
 - 启用 `harness` 插件后，Web 工作台左侧资源管理器会自动显示「会话记录」分区，并按关联 Flow 分组；打开 Flow 默认作为新会话（不会自动加载历史），每次运行会在项目 `.harness/sessions/` 创建并加载一个新的会话记录；点击具体会话会直接打开对应 Flow，并将该会话历史加载到 Agent/Model 节点输出；右键 Flow 选择「新开会话」可随时清空当前 Agent 对话输出、开启新会话；右键具体会话记录可执行打开会话、重命名或删除操作。
 - 过长工具输出会自动转存为 Artifact，模型通过 `harness_read_artifact(artifact_id, start_line, end_line)` 分段读取。
 - Agent / Model 节点可配置 `max_turns`、`max_budget_tokens`、`auto_compact_tokens`、`output_schema`、`fallbacks`、`allowed_tools` / `blocked_tools` 与流式 SSE 进度。

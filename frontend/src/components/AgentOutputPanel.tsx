@@ -595,8 +595,11 @@ export const HarnessContextOutputView: React.FC<{
             <div className="text-[10px] text-zinc-400">估算 Token</div>
             <div className="text-sm font-mono font-semibold text-violet-700">{data.estimated_tokens ?? 0}</div>
           </div>
-          <div className="rounded-md bg-white border border-zinc-200/80 px-2.5 py-1.5">
-            <div className="text-[10px] text-zinc-400">已挂工具</div>
+          <div
+            className="rounded-md bg-white border border-zinc-200/80 px-2.5 py-1.5"
+            title="挂在 harness.context 自身 cap 端口上的共享工具数（不含下游 Agent 自己挂载的工具）"
+          >
+            <div className="text-[10px] text-zinc-400">共享工具</div>
             <div className="text-sm font-mono font-semibold text-zinc-800">{data.tools_count ?? 0}</div>
           </div>
         </div>
