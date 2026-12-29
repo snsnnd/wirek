@@ -315,9 +315,23 @@ export function App() {
     }
   }, []);
 
-  // Initial projects fetch (restore last active project if still present)
+  // Initial projects fetch: 首次启动无项目时自动创建默认项目，保证插件开关与工作区可用
   useEffect(() => {
-    api.listProjects().then(async (list) => {
+    api.listProjects().then(async (rawList) => {
+      let list = rawList;
+      if (list.length === 0) {
+        try {
+          const created = await api.saveProject({
+            id: "default",
+            name: "默认项目",
+            description: "",
+            default_env: "",
+          });
+          list = [created];
+        } catch {
+          list = [];
+        }
+      }
       setProjects(list);
       if (list.length > 0) {
         const savedPid = initialSavedRef.current?.projectId;
@@ -325,7 +339,7 @@ export function App() {
         setProjectId(targetId);
         loadWorkspace(targetId, true);
       } else {
-        // 尚无项目时也加载全局插件元数据，保证插件中心能展示动态发现的插件包
+        // 兜底：项目创建失败时也加载全局插件元数据，保证插件中心能展示动态发现的插件包
         try {
           const metaData = await api.getFlowMeta("");
           setAtoms(metaData.atoms || []);
