@@ -351,3 +351,51 @@ def load_session_detail(root_dir: Path, project_id: str, session_id: str) -> dic
         "context": ctx,
     }
 
+def _validate_session_name(raw: str) -> str:
+    s = str(raw or "").strip()
+    if not s or s in (".", "..") or "/" in s or "\\" in s or "\x00" in s:
+        raise ValueError(f"非法会话 ID: {raw!r}")
+    if not all(ch.isalnum() or ch in ("_", "-", ".") for ch in s):
+        raise ValueError(f"会话 ID 仅支持字母、数字、下划线、横线与点: {raw!r}")
+    return s
+
+
+def delete_session(root_dir: Path, project_id: str, session_id: str) -> bool:
+    """删除指定 Harness 会话记录文件。"""
+    try:
+        sid = _validate_session_name(session_id)
+    except ValueError:
+        return False
+    base = resolve_harness_storage_dir(Path(root_dir).resolve(), project_id) / "sessions"
+    fp = base / f"{sid}.json"
+    if not fp.is_file():
+        return False
+    fp.unlink()
+    return True
+
+
+def rename_session(root_dir: Path, project_id: str, old_id: str, new_id: str) -> dict[str, Any] | None:
+    """重命名 Harness 会话（重命名文件并同步 session_id 字段）。"""
+    old_sid = _validate_session_name(old_id)
+    new_sid = _validate_session_name(new_id)
+    base = resolve_harness_storage_dir(Path(root_dir).resolve(), project_id) / "sessions"
+    old_fp = base / f"{old_sid}.json"
+    if not old_fp.is_file():
+        return None
+    if old_sid != new_sid and (base / f"{new_sid}.json").exists():
+        raise ValueError(f"会话 ID 已存在: {new_sid}")
+    try:
+        raw = json.loads(old_fp.read_text(encoding="utf-8"))
+    except Exception as e:
+        raise ValueError(f"会话文件解析失败: {e}") from e
+    if not isinstance(raw, dict):
+        raise ValueError("会话文件内容非法")
+    raw["session_id"] = new_sid
+    if isinstance(raw.get("context"), dict):
+        raw["context"]["session_id"] = new_sid
+    new_fp = base / f"{new_sid}.json"
+    new_fp.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+    if new_fp != old_fp:
+        old_fp.unlink(missing_ok=True)
+    return {"old_id": old_sid, "new_id": new_sid, "session_id": new_sid}
+

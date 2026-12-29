@@ -22,7 +22,7 @@ from wirek.plugins.harness import (
     register,
 )
 from wirek.plugins.harness.compaction import compact_context_in_place, spill_tool_output_if_needed
-from wirek.plugins.harness.state import empty_context, list_session_summaries, load_session_detail
+from wirek.plugins.harness.state import delete_session, empty_context, list_session_summaries, load_session_detail, rename_session
 
 
 class _EchoToolStep(StepPlugin):
@@ -497,6 +497,14 @@ class HarnessV2PluginTests(unittest.TestCase):
             detail = load_session_detail(root, "demo", "sess_demo")
             self.assertIsNotNone(detail)
             self.assertEqual(detail["session_id"], "sess_demo")
+            # 重命名与删除
+            renamed = rename_session(root, "demo", "sess_demo", "sess_renamed")
+            self.assertEqual(renamed["new_id"], "sess_renamed")
+            self.assertFalse(load_session_detail(root, "demo", "sess_demo"))
+            self.assertEqual(load_session_detail(root, "demo", "sess_renamed")["session_id"], "sess_renamed")
+            self.assertTrue(delete_session(root, "demo", "sess_renamed"))
+            self.assertFalse(delete_session(root, "demo", "sess_renamed"))
+            self.assertEqual(list_session_summaries(root, "demo"), [])
 
     def test_artifact_spilling_and_read_artifact(self) -> None:
         """测试：超长工具输出自动转存 Artifact，模型可通过 harness_read_artifact 按行读取。"""

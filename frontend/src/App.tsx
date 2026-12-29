@@ -223,7 +223,7 @@ export function App() {
     seq: number;
   } | null>(null);
   const [fsTick, setFsTick] = useState<{ tick: number; changed: string[] }>({ tick: 0, changed: [] });
-  const [renameModal, setRenameModal] = useState<{ kind: "flow" | "script" | "env"; oldId: string } | null>(null);
+  const [renameModal, setRenameModal] = useState<{ kind: "flow" | "script" | "env" | "session"; oldId: string } | null>(null);
   const [renameInput, setRenameInput] = useState("");
   const [renameError, setRenameError] = useState("");
 
@@ -544,7 +544,7 @@ export function App() {
     await loadWorkspace(projectId, false);
   };
 
-  const handleDeleteItem = async (kind: "flow" | "script" | "env", id: string) => {
+  const handleDeleteItem = async (kind: "flow" | "script" | "env" | "session", id: string) => {
     if (!projectId) return;
     try {
       if (kind === "flow") await api.deleteFlow(projectId, id);
@@ -552,6 +552,9 @@ export function App() {
       else if (kind === "env") {
         await api.deleteEnv(projectId, id);
         if (activeEnv === id) setActiveEnv("");
+      } else if (kind === "session") {
+        if (!window.confirm(`确定删除会话记录 ${id} 吗？此操作会删除本地会话文件且不可恢复。`)) return;
+        await api.deleteHarnessSession(projectId, id);
       }
       closeTab(`${kind}:${id}`, true);
       await loadWorkspace(projectId, false);
@@ -570,6 +573,24 @@ export function App() {
     }
     setRenameError("");
     try {
+      if (renameModal.kind === "session") {
+        const res = await api.renameHarnessSession(projectId, renameModal.oldId, nextId);
+        const oldKey = `session:${renameModal.oldId}`;
+        const newKey = `session:${res.new_id}`;
+        setTabs((prev) =>
+          prev.map((t) => (t.key === oldKey ? { ...t, key: newKey, id: res.new_id, label: res.new_id } : t))
+        );
+        setDirtyTabs((prev) => {
+          if (!(oldKey in prev)) return prev;
+          const next = { ...prev, [newKey]: prev[oldKey] };
+          delete next[oldKey];
+          return next;
+        });
+        if (activeTabKey === oldKey) setActiveTabKey(newKey);
+        await loadWorkspace(projectId, false);
+        setRenameModal(null);
+        return;
+      }
       const res = await api.renameItem(projectId, renameModal.kind, renameModal.oldId, nextId);
       const oldKey = `${renameModal.kind}:${renameModal.oldId}`;
       const newKey = `${renameModal.kind}:${res.new_id}`;

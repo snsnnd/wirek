@@ -110,7 +110,8 @@ type ContextTarget =
   | { type: "script_folder"; path: string }
   | { type: "script"; script: ScriptSummary }
   | { type: "envs_root" }
-  | { type: "env"; name: string };
+  | { type: "env"; name: string }
+  | { type: "session"; session: HarnessSessionSummary };
 
 interface ContextMenuState {
   x: number;
@@ -140,8 +141,8 @@ export interface ExplorerSidebarProps {
   onCreateFolder: (prefix?: string) => void;
   onCreateScriptFolder: (prefix?: string) => void;
   onCreateEnv: () => void;
-  onRenameItem: (kind: "flow" | "script" | "env", oldId: string) => void;
-  onDeleteItem: (kind: "flow" | "script" | "env", id: string) => void;
+  onRenameItem: (kind: "flow" | "script" | "env" | "session", oldId: string) => void;
+  onDeleteItem: (kind: "flow" | "script" | "env" | "session", id: string) => void;
   onRefresh: () => void;
 }
 
@@ -721,6 +722,7 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
                               <div
                                 key={sid}
                                 onClick={() => onOpenSession?.(s)}
+                                onContextMenu={(e) => openMenu(e, { type: "session", session: s })}
                                 title={`${s.title || sid}\n${s.messages_count} 条消息${s.updated_at ? ` · ${s.updated_at}` : ""}\n点击打开关联 Flow 并加载该会话记录`}
                                 style={{ paddingLeft: "36px" }}
                                 className={`group flex items-center gap-1.5 pr-2 py-1 text-[12px] cursor-pointer select-none rounded-sm transition-colors ${
@@ -909,6 +911,70 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   删除流程
+                </button>
+              </>
+            );
+          })()}
+
+          {menu.target.type === "session" && (() => {
+            const sess = menu.target.session;
+            const sid = sess.session_id || sess.id;
+            return (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenu(null);
+                    onOpenSession?.(sess);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
+                >
+                  <MessageSquare className="w-3.5 h-3.5 text-violet-500" />
+                  打开会话（关联 Flow）
+                </button>
+                {sess.flow_id && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenu(null);
+                      onOpenFlow(sess.flow_id!);
+                    }}
+                    className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
+                  >
+                    <GitBranch className="w-3.5 h-3.5 text-blue-500" />
+                    仅打开关联 Flow
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenu(null);
+                    onRenameItem("session", sid);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
+                >
+                  <Pencil className="w-3.5 h-3.5 text-zinc-500" />
+                  重命名会话
+                </button>
+                <button
+                  type="button"
+                  onClick={() => copyText(sid)}
+                  className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2"
+                >
+                  <Copy className="w-3.5 h-3.5 text-zinc-500" />
+                  复制会话 ID
+                </button>
+                <div className="my-1 border-t border-zinc-100" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenu(null);
+                    onDeleteItem("session", sid);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-rose-50 text-rose-600 flex items-center gap-2"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  删除会话
                 </button>
               </>
             );

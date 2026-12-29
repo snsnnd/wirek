@@ -841,6 +841,68 @@ def api_harness_session_get(project_id: str, session_id: str):
     return detail
 
 
+class RenameHarnessSessionReq(BaseModel):
+    new_id: str
+
+
+def _update_flow_session_refs(project_id: str, old_id: str, new_id: str) -> None:
+    try:
+        for item in flow_store.list_flows(project_id=project_id):
+            fid = str(item.get("id") or "")
+            if not fid:
+                continue
+            try:
+                fl = flow_store.load_flow(fid, project_id=project_id)
+            except Exception:
+                continue
+            changed = False
+            for n in fl.get("nodes") or []:
+                if not isinstance(n, dict):
+                    continue
+                pm = n.get("params") if isinstance(n.get("params"), dict) else None
+                if pm and str(pm.get("session_id") or "") == old_id:
+                    pm["session_id"] = new_id
+                    changed = True
+            if changed:
+                try:
+                    flow_store.save_flow(fl, project_id=project_id)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
+@app.put("/api/projects/{project_id}/harness/sessions/{session_id}")
+def api_harness_session_rename(project_id: str, session_id: str, req: RenameHarnessSessionReq):
+    from .plugins.harness.state import rename_session
+
+    try:
+        result = rename_session(_root(), project_id, session_id, req.new_id)
+        if result is None:
+            raise HTTPException(404, f"会话不存在: {session_id}")
+        _update_flow_session_refs(project_id, result["old_id"], result["new_id"])
+        return {"ok": True, **result}
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/projects/{project_id}/harness/sessions/{session_id}")
+def api_harness_session_delete(project_id: str, session_id: str):
+    from .plugins.harness.state import delete_session
+
+    try:
+        ok = delete_session(_root(), project_id, session_id)
+        if not ok:
+            raise HTTPException(404, f"会话不存在: {session_id}")
+        return {"ok": True, "session_id": session_id}
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 class PluginDirsReq(BaseModel):
     dirs: list[str] = []
 

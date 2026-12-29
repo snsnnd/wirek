@@ -321,6 +321,16 @@ export const api = {
     req<HarnessSessionDetail>(
       `/api/projects/${encodeURIComponent(pid)}/harness/sessions/${encodeURIComponent(sessionId)}`
     ),
+  renameHarnessSession: (pid: string, sessionId: string, newId: string) =>
+    req<{ ok: boolean; old_id: string; new_id: string }>(
+      `/api/projects/${encodeURIComponent(pid)}/harness/sessions/${encodeURIComponent(sessionId)}`,
+      { method: "PUT", body: JSON.stringify({ new_id: newId }) }
+    ),
+  deleteHarnessSession: (pid: string, sessionId: string) =>
+    req<{ ok: boolean; session_id: string }>(
+      `/api/projects/${encodeURIComponent(pid)}/harness/sessions/${encodeURIComponent(sessionId)}`,
+      { method: "DELETE" }
+    ),
   renameItem: (pid: string, kind: "flow" | "script" | "env", oldId: string, newId: string) =>
     req<{ ok: boolean; kind: string; old_id: string; new_id: string }>(
       `/api/projects/${encodeURIComponent(pid)}/rename`,
