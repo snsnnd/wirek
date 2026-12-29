@@ -89,6 +89,43 @@ def _sanitize_tool_name(raw: str) -> str:
     return s[:64] if s else "tool"
 
 
+def _progress_actual(
+    value: Any,
+    *,
+    depth: int = 0,
+    max_chars: int = 20000,
+    max_items: int = 80,
+) -> Any:
+    """将工具/钩子实际结果转换为适合进度事件传输的结构化 JSON 值。"""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        if len(value) > max_chars:
+            return value[:max_chars] + f"… [已截断，共 {len(value)} 字符]"
+        return value
+    if depth >= 6:
+        return str(value)[:max_chars]
+    if isinstance(value, dict):
+        items = list(value.items())
+        out: dict[str, Any] = {}
+        for k, v in items[:max_items]:
+            out[str(k)] = _progress_actual(
+                v, depth=depth + 1, max_chars=max_chars, max_items=max_items
+            )
+        if len(items) > max_items:
+            out["…"] = f"还有 {len(items) - max_items} 项"
+        return out
+    if isinstance(value, (list, tuple)):
+        arr = [
+            _progress_actual(v, depth=depth + 1, max_chars=max_chars, max_items=max_items)
+            for v in list(value)[:max_items]
+        ]
+        if len(value) > max_items:
+            arr.append(f"… 还有 {len(value) - max_items} 项")
+        return arr
+    return str(value)[:max_chars]
+
+
 def _compile_partial_tool_schema(step: Any, preset_params: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """根据节点的 params_schema 与画布预填参数，拆分出：
     - locked_params: 已在画布写死的常量参数（对 LLM 隐藏且不可覆盖）
@@ -813,7 +850,8 @@ class CapabilityGraphRuntime:
             if phase == "end":
                 ev["ok"] = ok
                 ev["duration_ms"] = duration_ms
-                ev["actual"] = str(actual)[:300]
+                # 保留结构化对象供前端按树/表格渲染，避免 str(dict) 产生 Python repr 文本
+                ev["actual"] = _progress_actual(actual)
             on_progress(ev)
         except Exception:
             pass

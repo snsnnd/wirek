@@ -932,6 +932,167 @@ function extractBalancedJson(text: string): { parsed: any; restLines: string[] }
   return null;
 }
 
+function parsePythonLiteral(text: string): any | null {
+  // 安全解析 Python repr 风格的 dict/list/primitive（不执行代码），兼容旧输出缓存与脚本 stdout
+  let i = 0;
+  const n = text.length;
+  const skipWs = () => {
+    while (i < n && /\s/.test(text[i])) i++;
+  };
+  const parseString = (quote: string): string | null => {
+    if (text[i] !== quote) return null;
+    i++;
+    let out = "";
+    while (i < n) {
+      const c = text[i++];
+      if (c === "\\") {
+        if (i >= n) return null;
+        const esc = text[i++];
+        const map: Record<string, string> = {
+          n: "\n",
+          r: "\r",
+          t: "\t",
+          b: "\b",
+          f: "\f",
+          v: "\v",
+          "0": "\0",
+          "\\": "\\",
+          "'": "'",
+          '"': '"',
+        };
+        if (esc === "x" && i + 2 <= n) {
+          const hex = text.slice(i, i + 2);
+          if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+            out += String.fromCharCode(parseInt(hex, 16));
+            i += 2;
+            continue;
+          }
+        }
+        if (esc === "u" && i + 4 <= n) {
+          const hex = text.slice(i, i + 4);
+          if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+            out += String.fromCharCode(parseInt(hex, 16));
+            i += 4;
+            continue;
+          }
+        }
+        out += esc in map ? map[esc] : esc;
+      } else if (c === quote) {
+        return out;
+      } else {
+        out += c;
+      }
+    }
+    return null;
+  };
+  const parseValue = (): any => {
+    skipWs();
+    if (i >= n) return undefined;
+    const c = text[i];
+    if (c === "'" || c === '"') return parseString(c);
+    if (text.startsWith("True", i)) {
+      i += 4;
+      return true;
+    }
+    if (text.startsWith("False", i)) {
+      i += 5;
+      return false;
+    }
+    if (text.startsWith("None", i)) {
+      i += 4;
+      return null;
+    }
+    if (c === "{") {
+      i++;
+      const obj: Record<string, any> = {};
+      skipWs();
+      if (text[i] === "}") {
+        i++;
+        return obj;
+      }
+      while (i < n) {
+        skipWs();
+        let key: any;
+        if (text[i] === "'" || text[i] === '"') key = parseString(text[i]);
+        else {
+          const start = i;
+          while (i < n && /[^\s:]/.test(text[i])) i++;
+          key = text.slice(start, i);
+        }
+        if (key === null || key === undefined) return undefined;
+        skipWs();
+        if (text[i] !== ":") return undefined;
+        i++;
+        const val = parseValue();
+        if (val === undefined) return undefined;
+        obj[String(key)] = val;
+        skipWs();
+        if (text[i] === ",") {
+          i++;
+          skipWs();
+          if (text[i] === "}") {
+            i++;
+            return obj;
+          }
+          continue;
+        }
+        if (text[i] === "}") {
+          i++;
+          return obj;
+        }
+        return undefined;
+      }
+      return undefined;
+    }
+    if (c === "[" || c === "(") {
+      const close = c === "[" ? "]" : ")";
+      i++;
+      const arr: any[] = [];
+      skipWs();
+      if (text[i] === close) {
+        i++;
+        return arr;
+      }
+      while (i < n) {
+        const val = parseValue();
+        if (val === undefined) return undefined;
+        arr.push(val);
+        skipWs();
+        if (text[i] === ",") {
+          i++;
+          skipWs();
+          if (text[i] === close) {
+            i++;
+            return arr;
+          }
+          continue;
+        }
+        if (text[i] === close) {
+          i++;
+          return arr;
+        }
+        return undefined;
+      }
+      return undefined;
+    }
+    const numMatch = text.slice(i).match(/^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/);
+    if (numMatch) {
+      i += numMatch[0].length;
+      const num = Number(numMatch[0]);
+      return Number.isFinite(num) ? num : undefined;
+    }
+    return undefined;
+  };
+  try {
+    const val = parseValue();
+    skipWs();
+    if (val === undefined || i !== n) return null;
+    return val;
+  } catch {
+    return null;
+  }
+}
+
 function parseMixedOutput(raw: any): { value: any; extraLines: string[] } {
   if (typeof raw !== "string") return { value: raw, extraLines: [] };
   const trimmed = raw.trim();
@@ -942,7 +1103,11 @@ function parseMixedOutput(raw: any): { value: any; extraLines: string[] } {
     try {
       return { value: JSON.parse(trimmed), extraLines: [] };
     } catch {
-      // fall through to mixed parser
+      // try Python repr fallback (e.g. {'path': 'a.txt'})
+      const py = parsePythonLiteral(trimmed);
+      if (py !== null && typeof py === "object") {
+        return { value: py, extraLines: [] };
+      }
     }
   }
 

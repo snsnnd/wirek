@@ -1667,7 +1667,13 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       const rawLeft = nRect.left - cRect.left + nRect.width / 2 - popW / 2;
       const left = Math.max(12, Math.min(rawLeft, cRect.width - popW - 12));
       const hasBottomSlot = Boolean(nodeEl.querySelector('[data-node-bottom-slot="true"]'));
-      const belowTop = nRect.bottom - cRect.top + (hasBottomSlot ? 38 : 12);
+      const pinnedEl = pendingDecision.node_id
+        ? (container.querySelector(`[data-below-output="${CSS.escape(pendingDecision.node_id)}"]`) as HTMLElement | null)
+        : null;
+      const pinnedRect = pinnedEl?.getBoundingClientRect();
+      const belowTop = pinnedRect
+        ? pinnedRect.bottom - cRect.top + 12
+        : nRect.bottom - cRect.top + (hasBottomSlot ? 38 : 12);
       const aboveTop = nRect.top - cRect.top - popH - 12;
       if (belowTop + 220 <= cRect.height) {
         setDecisionAnchor({ left, top: Math.max(12, belowTop), placement: "bottom" });
@@ -3890,6 +3896,31 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               internal?.measured?.height || outNode.measured?.height || 72
             );
             const outStep = nodeOutputs[nid];
+            const rawOutForSlot =
+              outStep?.meta?.body_json ?? outStep?.actual ?? outStep?.output;
+            const outUsageForSlot =
+              rawOutForSlot &&
+              typeof rawOutForSlot === "object" &&
+              rawOutForSlot.usage &&
+              typeof rawOutForSlot.usage === "object"
+                ? rawOutForSlot.usage
+                : null;
+            const outIn = outUsageForSlot
+              ? Number(outUsageForSlot.input_tokens ?? outUsageForSlot.prompt_tokens ?? 0)
+              : 0;
+            const outOut = outUsageForSlot
+              ? Number(outUsageForSlot.output_tokens ?? outUsageForSlot.completion_tokens ?? 0)
+              : 0;
+            const outTotal = outUsageForSlot
+              ? Number(outUsageForSlot.total_tokens ?? outIn + outOut)
+              : 0;
+            const hasTokenBadge =
+              pinnedTokenNodeIds.includes(nid) && outTotal > 0;
+            const hasBottomSlot =
+              outNode.data.status === "running" || hasTokenBadge;
+            // 节点下方槽位（运行提示 / Token 徽章）占用约 26~30 画布像素，输出弹窗依次排在其下方
+            const bottomSlotExtra = hasBottomSlot ? 30 : 0;
+            const outputTop = pos.y + nodeH + 8 + bottomSlotExtra;
             return (
               <div
                 key={`below_output_${nid}`}
@@ -3897,7 +3928,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                 onClick={(e) => e.stopPropagation()}
                 style={{
                   position: "absolute",
-                  transform: `translate(${pos.x}px, ${pos.y + nodeH + 8}px)`,
+                  transform: `translate(${pos.x}px, ${outputTop}px)`,
                   width: `${nodeW}px`,
                   maxHeight: 240,
                   pointerEvents: "all",

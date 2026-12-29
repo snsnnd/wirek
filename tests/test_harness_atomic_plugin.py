@@ -249,6 +249,8 @@ class HarnessV2PluginTests(unittest.TestCase):
         self.assertIn("n_write", node_starts)
         self.assertIn("n_echo", node_ends)
         self.assertIn("n_write", node_ends)
+        end_actuals = [e.get("actual") for e in events if e.get("phase") == "end" and e.get("node_id") == "n_echo"]
+        self.assertTrue(end_actuals and isinstance(end_actuals[0], dict), end_actuals)
         stream_evs = [e for e in events if e.get("phase") == "stream"]
         self.assertTrue(any(e.get("node_id") == "agent1" and e.get("event") == "thinking" for e in stream_evs))
         self.assertTrue(any(e.get("node_id") == "agent1" and e.get("event") == "action_start" for e in stream_evs))
