@@ -162,6 +162,107 @@ function PortSmoothStepEdge(props: EdgeProps) {
   );
 }
 
+async function hydrateContextOutputs(
+  projectId: string,
+  records: Record<string, any>,
+  fallbackRecords?: Record<string, any>
+): Promise<Record<string, any>> {
+  const targets: Array<{ nid: string; rec: any; act: any; sid: string }> = [];
+  for (const [nid, rec] of Object.entries(records || {})) {
+    const act = rec?.actual ?? rec?.meta?.body_json ?? rec;
+    if (
+      act &&
+      typeof act === "object" &&
+      typeof act.session_id === "string" &&
+      act.session_id.trim() &&
+      act.context &&
+      typeof act.context === "object" &&
+      typeof act.messages_count === "number"
+    ) {
+      targets.push({ nid, rec, act, sid: act.session_id.trim() });
+    }
+  }
+  if (targets.length === 0) return records;
+  const updates: Record<string, any> = {};
+  await Promise.all(
+    targets.map(async ({ nid, rec, act, sid }) => {
+      try {
+        const detail = await api.getHarnessSession(projectId, sid);
+        const ctx = (detail as any).context || act.context;
+        const usage =
+          (detail as any).usage ||
+          (ctx && typeof ctx === "object" ? ctx.meta?.usage : null) ||
+          act.usage ||
+          {};
+        const tools = Array.isArray(ctx?.capabilities?.active_tools)
+          ? ctx.capabilities.active_tools.length
+          : act.tools_count ?? 0;
+        const refreshed = {
+          ...act,
+          session_id: (detail as any).session_id || sid,
+          context: ctx,
+          messages_count:
+            typeof (detail as any).messages_count === "number"
+              ? (detail as any).messages_count
+              : act.messages_count,
+          tools_count: tools,
+          estimated_tokens: Number(
+            ctx?.meta?.estimated_tokens ?? act.estimated_tokens ?? 0
+          ),
+          turns: (detail as any).turns ?? ctx?.meta?.turns ?? act.turns ?? 0,
+          usage,
+          refreshed_from_session: true,
+        };
+        updates[nid] = { ...rec, actual: refreshed };
+      } catch {
+        // 非持久化会话：尝试从同一次运行中相同 session_id 的 Agent/Model 输出回填最终上下文
+        let fallbackCtx: any = null;
+        let fallbackUsage: any = {};
+        let fallbackTurns: any = 0;
+        for (const other of Object.values(fallbackRecords || {})) {
+          const oact = (other as any)?.actual ?? (other as any);
+          if (
+            oact &&
+            typeof oact === "object" &&
+            String(oact.session_id || "") === sid &&
+            oact.context &&
+            typeof oact.context === "object"
+          ) {
+            fallbackCtx = oact.context;
+            fallbackUsage = oact.usage || fallbackCtx?.meta?.usage || {};
+            fallbackTurns = oact.turns ?? fallbackCtx?.meta?.turns ?? 0;
+            break;
+          }
+        }
+        if (fallbackCtx) {
+          const fallbackTools = Array.isArray(fallbackCtx?.capabilities?.active_tools)
+            ? fallbackCtx.capabilities.active_tools.length
+            : act.tools_count ?? 0;
+          updates[nid] = {
+            ...rec,
+            actual: {
+              ...act,
+              context: fallbackCtx,
+              messages_count: Array.isArray(fallbackCtx.messages)
+                ? fallbackCtx.messages.length
+                : act.messages_count,
+              tools_count: fallbackTools,
+              estimated_tokens: Number(
+                fallbackCtx?.meta?.estimated_tokens ?? act.estimated_tokens ?? 0
+              ),
+              turns: fallbackTurns,
+              usage: fallbackUsage,
+              refreshed_from_run: true,
+            },
+          };
+        }
+      }
+    })
+  );
+  if (Object.keys(updates).length === 0) return records;
+  return { ...records, ...updates };
+}
+
 const nodeTypes = { flowNode: FlowNodeCard };
 const edgeTypes = { portSmoothStep: PortSmoothStepEdge };
 
@@ -859,6 +960,27 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
           filteredRestored[nid] = val;
         }
         setNodeOutputs(filteredRestored);
+        hydrateContextOutputs(projectId, filteredRestored)
+          .then((hydrated) => {
+            if (!alive) return;
+            setNodeOutputs((prev) => {
+              const next = { ...prev };
+              let changed = false;
+              for (const [nid, rec] of Object.entries(hydrated)) {
+                if (rec === filteredRestored[nid]) continue;
+                const cur = next[nid];
+                if (!cur) continue;
+                const curSid = cur?.actual?.session_id || cur?.session_id;
+                const newSid = rec?.actual?.session_id || rec?.session_id;
+                if (!curSid || curSid === newSid) {
+                  next[nid] = rec;
+                  changed = true;
+                }
+              }
+              return changed ? next : prev;
+            });
+          })
+          .catch(() => {});
         const rfNodes: Node<FlowNodeData>[] = (doc.nodes || []).map((n, idx) => {
           const meta = curAtoms.get(n.action);
           return {
@@ -1969,10 +2091,14 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
           outputsByNode[sid] = st;
         }
       });
+      const hydratedOutputs = await hydrateContextOutputs(projectId, outputsByNode, {
+        ...liveNodeOutputs,
+        ...outputsByNode,
+      });
       if (partialSubgraphIds) {
-        setNodeOutputs((prev) => ({ ...prev, ...liveNodeOutputs, ...outputsByNode }));
+        setNodeOutputs((prev) => ({ ...prev, ...liveNodeOutputs, ...hydratedOutputs }));
       } else {
-        setNodeOutputs({ ...liveNodeOutputs, ...outputsByNode });
+        setNodeOutputs({ ...liveNodeOutputs, ...hydratedOutputs });
       }
 
       const wasCancelled = job?.status === "cancelled" || job?.status === "canceled" || cancelRequestedRef.current;

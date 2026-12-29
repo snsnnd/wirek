@@ -9,7 +9,7 @@ description: 使用 Agent Harness v2（图原生能力绑定：顶部 cap/hook �
 
 - **`harness.agent`**：标准一键 Agent Loop，右侧 `out` 输出，顶部提供 `cap`（能力）与 `hook`（钩子）端口。
 - **`harness.model`**：单步模型推理；可单次问答、多模型接力，或配合 `control.while` 自建 Loop。`execute_tools: true` 时自动执行本轮工具调用。
-- **`harness.context`**：独立上下文/记忆盒；按 `session_id` 落盘到 `.harness/sessions/<id>.json`，支持显式压缩（可指定独立小模型）、清空历史，并在顶部挂整条会话共享的能力/钩子。
+- **`harness.context`**：独立上下文/记忆盒；通常放在 Agent/Model **上游**，用于创建/恢复会话、向下游注入历史上下文与共享能力/钩子；按 `session_id` 落盘到 `.harness/sessions/<id>.json`，支持显式压缩与清空历史。Agent 完成后会用最终会话刷新上下文节点输出；放在 Agent 下游只能做最终快照/压缩，不会让 Agent 继承上游上下文。
 - **`harness.kit`**：渐进式能力包入口卡；把大量工具 / Skills / MCP 组织在子 Flow 或画布中，启动时只给模型一句话索引。
 - **`harness.skill` / `harness.mcp`**：内部资产卡，不在「添加节点」列表常驻；通过画布顶部「MCP / Skills」菜单按插件分类点选生成，再连线到 Agent / Context / Kit 的顶部 `cap` 端口。
 

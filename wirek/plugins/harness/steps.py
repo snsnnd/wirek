@@ -357,8 +357,8 @@ class HarnessContextStep(StepPlugin):
     ports = ["out"]
     top_ports = ["cap", "hook"]
     description = (
-        "会话记忆与窗口治理盒：专注按 session_id 读写独立会话 JSON（不污染画布 YAML）、"
-        "显式触发安全压缩（支持独立小模型）与清空历史；顶部可挂整条会话共享的公共能力/钩子"
+        "会话记忆与窗口治理盒：通常放在 Agent/Model 上游，用于创建/恢复会话并向下游注入上下文与共享能力/钩子；"
+        "按 session_id 读写独立会话 JSON、支持安全压缩与清空历史；运行后最终会话状态会从落盘会话刷新显示"
     )
 
     params_schema = {

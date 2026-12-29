@@ -138,3 +138,7 @@ When a flow mutates real hardware, device parameters, or shared state:
 - Pinned below-node output popups render inside the React Flow viewport portal in canvas coordinates: width equals the node width, anchored directly below the node, follows node drag, and scales/translates together with canvas pan/zoom (not fixed to screen pixels).
 - Node right-click also offers「固定实时输出到节点下方 / 取消节点下方固定输出」.
 
+### Harness Context Placement
+- Place `harness.context` upstream of `harness.agent` / `harness.model` when you need session creation/restore, upstream context injection, shared `cap`/`hook` bindings, or persistence for continuation. A context node downstream of Agent only snapshots/compacts the final context and cannot influence that Agent run.
+- Context node output is hydrated from the persisted session (or same-run agent output for non-persisted sessions) after execution so message count / estimated tokens / tools / actual token usage reflect the final state instead of the pre-run zero snapshot.
+

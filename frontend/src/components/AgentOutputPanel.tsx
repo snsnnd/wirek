@@ -538,6 +538,13 @@ export const HarnessContextOutputView: React.FC<{
   const sid = String(data.session_id || "");
   const sessionFile = String(data.session_file || "");
   const compacted = Boolean(data.compacted || data.compaction?.compacted);
+  const usage = (data.usage || data.context?.meta?.usage || {}) as Record<string, any>;
+  const usageIn = Number(usage.input_tokens ?? usage.prompt_tokens ?? 0);
+  const usageOut = Number(usage.output_tokens ?? usage.completion_tokens ?? 0);
+  const usageTotal = Number(
+    usage.total_tokens ?? usageIn + usageOut
+  );
+  const turns = Number(data.turns ?? data.context?.meta?.turns ?? 0);
 
   return (
     <div className="space-y-2">
@@ -593,6 +600,15 @@ export const HarnessContextOutputView: React.FC<{
             <div className="text-sm font-mono font-semibold text-zinc-800">{data.tools_count ?? 0}</div>
           </div>
         </div>
+
+        {(turns > 0 || usageTotal > 0) && (
+          <div className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-white/90 border border-violet-200/70 text-[10.5px] text-zinc-600">
+            <span>轮次 {turns}</span>
+            <span className="font-mono">
+              实际 Token：↑{usageIn} ↓{usageOut} · 总 {usageTotal}
+            </span>
+          </div>
+        )}
 
         {sessionFile && (
           <div className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-white/90 border border-zinc-200/70 text-[10.5px]">
