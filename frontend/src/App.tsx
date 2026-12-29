@@ -317,13 +317,23 @@ export function App() {
 
   // Initial projects fetch (restore last active project if still present)
   useEffect(() => {
-    api.listProjects().then((list) => {
+    api.listProjects().then(async (list) => {
       setProjects(list);
       if (list.length > 0) {
         const savedPid = initialSavedRef.current?.projectId;
         const targetId = savedPid && list.some((p) => p.id === savedPid) ? savedPid : list[0].id;
         setProjectId(targetId);
         loadWorkspace(targetId, true);
+      } else {
+        // 尚无项目时也加载全局插件元数据，保证插件中心能展示动态发现的插件包
+        try {
+          const metaData = await api.getFlowMeta("");
+          setAtoms(metaData.atoms || []);
+          setPacks(metaData.packs || []);
+          setPortLabels(metaData.port_labels || {});
+        } catch {
+          // ignore initial meta load errors
+        }
       }
     });
   }, [loadWorkspace]);
