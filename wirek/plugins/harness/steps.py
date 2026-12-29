@@ -443,7 +443,12 @@ class HarnessContextStep(StepPlugin):
                 hctx = _resolve_context_input(raw_ctx_arg, ctx)
                 hctx["session_id"] = req_sid
         else:
-            hctx = _resolve_context_input(raw_ctx_arg, ctx)
+            # persist=true 且未指定 session_id / 显式 context 时始终创建一个全新会话，
+            # 避免多 Flow/子流程连续执行时误继承上一步残留的上下文
+            if should_persist and not req_sid and not raw_ctx_arg:
+                hctx = normalize_context(None)
+            else:
+                hctx = _resolve_context_input(raw_ctx_arg, ctx)
             if req_sid:
                 hctx["session_id"] = req_sid
 

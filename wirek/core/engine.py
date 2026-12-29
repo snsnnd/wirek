@@ -1660,6 +1660,8 @@ class GenericEngine:
                         if sub_plan.get("vars"):
                             for k, v in sub_plan["vars"].items():
                                 v_ctx.vars.setdefault(k, v)
+                        prev_flow_id = v_ctx.vars.get("flow_id")
+                        v_ctx.vars["flow_id"] = str(sub_plan.get("id") or fid)
                         try:
                             sub_recs, sub_stop, sub_trunc, sub_cancel = self._exec_plan_body(
                                 v_ctx,
@@ -1677,6 +1679,10 @@ class GenericEngine:
                                 extra_out=sub_extra,
                             )
                         finally:
+                            if prev_flow_id is None:
+                                v_ctx.vars.pop("flow_id", None)
+                            else:
+                                v_ctx.vars["flow_id"] = prev_flow_id
                             if saved_vars is not None:
                                 v_ctx.vars.clear()
                                 v_ctx.vars.update(saved_vars)
