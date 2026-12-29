@@ -119,3 +119,9 @@ edges:
 2. **看复用**：有没有和现有 `flows/common/` 重复的步骤？有没有同类用例其实应该合并成 `mode: dataset`？
 3. **看边界**：节点数量适中吗？分支结束或失败时，设备状态是否都有清理/恢复连线（`pass` + `fail` 汇入恢复节点）？
 4. **看白盒**：核心步骤是否都拆成了可见节点，而不是藏在一个 `logic.script` / `shell.exec` 黑盒里？
+## 子流程返回值（`control.call_flow`）
+
+- `control.call_flow` 节点返回结构化结果：`{flow_id, ok, summary, total, ok_count, result, last_node, last_action, last_label}`。
+- 默认 `result` 为子流程主体最后一个执行节点的 `actual`；可在子流程末尾放置 `control.output` 节点，通过 `value` 显式指定返回给父流程的结果（支持对象/数组/`{{var}}`）。
+- 给 `control.call_flow` 设置 `save_as: sub_out` 后，下游可引用 `{{sub_out.result}}`、`{{sub_out.result.text}}` 等。
+

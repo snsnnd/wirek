@@ -33,6 +33,28 @@ class SetVarStep(StepPlugin):
         return StepResult(ok=True, actual=val, output_var=val)
 
 
+
+class FlowOutputStep(StepPlugin):
+    action = "control.output"
+    group = "通用控制流"
+    label = "输出到上层"
+    description = "在子流程中声明返回给父流程的最终结果；父流程 control.call_flow 节点的 result 与 output_var 将取该值"
+    color = "#7c3aed"
+    lane = "control"
+    ports = ["out"]
+    params_schema = {
+        "type": "object",
+        "properties": {
+            "value": {"title": "返回给上层的结果（支持 {{var}} 或任意对象）"},
+        },
+    }
+
+    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        val = params.get("value", "")
+        ctx.vars["__flow_output"] = val
+        return StepResult(ok=True, actual=val, output_var=val)
+
+
 class SleepStep(StepPlugin):
     action = "control.sleep"
     group = "通用控制流"
@@ -195,6 +217,7 @@ PACK_META = {
 def register(registry: PluginRegistry) -> None:
     registry.register_step(SetVarStep())
     registry.register_step(SleepStep())
+    registry.register_step(FlowOutputStep())
     registry.register_step(BranchStep())
     registry.register_step(SnapshotStep())
     registry.register_step(RestoreSnapshotStep())
@@ -204,6 +227,7 @@ def register(registry: PluginRegistry) -> None:
 __all__ = [
     "BranchStep",
     "CollectStep",
+    "FlowOutputStep",
     "PACK_META",
     "RestoreSnapshotStep",
     "SetVarStep",

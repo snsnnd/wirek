@@ -23,7 +23,7 @@ Always call `list_plugins(project_id)` first to get the exact `params_schema` an
 
 | Pack | Purpose | Key Actions |
 | :--- | :--- | :--- |
-| **`control`** | Orchestration, branching, loops, subflows, state snapshots | `control.branch`, `control.loop`, `control.for_each`, `control.while`, `control.call_flow`, `control.set_var`, `control.sleep`, `control.collect`, `control.snapshot`, `control.restore_snapshot` |
+| **`control`** | Orchestration, branching, loops, subflows, state snapshots | `control.branch`, `control.loop`, `control.for_each`, `control.while`, `control.call_flow`, `control.set_var`, `control.output`, `control.sleep`, `control.collect`, `control.snapshot`, `control.restore_snapshot` |
 | **`logic`** | Inline Python compute & multi-language `@action` project scripts | `logic.script` (`ctx` / `result`), `@action` in `scripts/*.py` and polyglot `.sh`/`.ps1`/`.js`/`.bat`/`.cmd` |
 | **`data`** | Read/write CSV, JSON, YAML, XLSX & filter/pluck table rows | `data.load_file`, `data.write_file`, `data.filter_rows` |
 | **`testing`** | Structured assertions, ledger/diff checks, aggregation | `testing.assert`, `testing.all_equal`, `testing.diff_check`, `testing.compare_ledgers`, `testing.aggregate` |
@@ -72,7 +72,11 @@ Returning structured outputs from nodes unlocks native Studio visualizations aut
    - Never bypass Flow orchestration with a monolithic standalone Python script.
 4. **Explicit Graph (`nodes` + `edges`)**:
    - Always supply `edges` whenever `len(nodes) >= 2` (`port: "out"` for normal flow; `"pass"` / `"fail"`, `"true"` / `"false"`, `"body"` / `"done"` for branches/loops).
-5. **Check Warnings**: Inspect `warnings` returned by `write_flow` and `validate_plan`, and refactor any flagged monolithic script or missing edges before finishing.
+5. **Subflow Results (`control.call_flow` + `control.output`)**:
+   - `control.call_flow` now returns a structured result `{flow_id, ok, summary, total, ok_count, result, last_node, last_action, last_label}` and exposes it via `save_as`.
+   - By default `result` is the last executed body node's `actual`; add a `control.output` node in the subflow (params: `value: ...`) to explicitly return a specific value/object to the parent.
+   - Parent can reference `{{call_node.result}}` / `{{call_node.result.text}}` or configure `save_as` for downstream nodes.
+6. **Check Warnings**: Inspect `warnings` returned by `write_flow` and `validate_plan`, and refactor any flagged monolithic script or missing edges before finishing.
 6. **Modularization & Concise Naming** (see `docs/flow-authoring-guide.md`):
    - **Reuse before duplicating**: Extract repeated sequences into `flows/common/*.yaml` via `control.call_flow`; for same-skeleton multi-case tests, use **one** `mode: dataset` flow + CSV instead of cloning flows.
    - **Avoid fragmentation & bloat**: Do not create single-use 1–2 node micro-flows, and split overly dense flows (>12–15 nodes) by logical phase (`prepare -> execute -> verify -> restore`).

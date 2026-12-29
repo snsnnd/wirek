@@ -414,6 +414,37 @@ class KernelRegressionTests(unittest.TestCase):
         })
         self.assertEqual(sum(1 for s in res_jlp["steps"] if s["node_id"] == "lp"), 1)
 
+    def test_call_flow_returns_subflow_result_and_output_node(self) -> None:
+        plan = {
+            "id": "reg_cf_result",
+            "subflows": {
+                "sub_auto": {
+                    "steps": [
+                        {"id": "a1", "action": "control.set_var", "params": {"name": "x", "value": 7}},
+                    ]
+                },
+                "sub_explicit": {
+                    "steps": [
+                        {"id": "b1", "action": "control.set_var", "params": {"name": "v", "value": "ignored"}},
+                        {"id": "b2", "action": "control.output", "params": {"value": {"answer": 42}}},
+                    ]
+                },
+            },
+            "steps": [
+                {"id": "cf_auto", "action": "control.call_flow", "params": {"flow_id": "sub_auto"}, "save_as": "auto_out"},
+                {"id": "cf_exp", "action": "control.call_flow", "params": {"flow_id": "sub_explicit"}, "save_as": "exp_out"},
+                {"id": "use_exp", "action": "control.set_var", "params": {"name": "copied", "value": "{{exp_out.result.answer}}"}},
+            ],
+        }
+        res = self.engine.run(plan)
+        self.assertTrue(res["summary"]["ok"], res)
+        by_id = {s["node_id"]: s for s in res["steps"]}
+        self.assertEqual(by_id["cf_auto"]["actual"]["result"], 7)
+        self.assertEqual(by_id["cf_exp"]["actual"]["result"], {"answer": 42})
+        self.assertEqual(by_id["cf_exp"]["actual"]["last_action"], "control.output")
+        self.assertEqual(by_id["cf_exp"]["actual"]["summary"], "2/2 ok")
+        self.assertEqual(by_id["use_exp"]["actual"], 42)
+
     def test_call_flow_stop_and_subplan_lifecycle(self) -> None:
         # on_error: stop 必须阻断下游
         res_stop = self.engine.run({

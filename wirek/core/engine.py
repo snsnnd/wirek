@@ -1662,6 +1662,8 @@ class GenericEngine:
                                 v_ctx.vars.setdefault(k, v)
                         prev_flow_id = v_ctx.vars.get("flow_id")
                         v_ctx.vars["flow_id"] = str(sub_plan.get("id") or fid)
+                        prev_flow_output = v_ctx.vars.pop("__flow_output", _MISSING)
+                        sub_flow_output: Any = _MISSING
                         try:
                             sub_recs, sub_stop, sub_trunc, sub_cancel = self._exec_plan_body(
                                 v_ctx,
@@ -1678,14 +1680,20 @@ class GenericEngine:
                                 ignore_cancel=ignore_cancel,
                                 extra_out=sub_extra,
                             )
+                            sub_flow_output = v_ctx.vars.pop("__flow_output", _MISSING)
                         finally:
                             if prev_flow_id is None:
                                 v_ctx.vars.pop("flow_id", None)
                             else:
                                 v_ctx.vars["flow_id"] = prev_flow_id
+                            v_ctx.vars.pop("__flow_output", None)
+                            if prev_flow_output is not _MISSING:
+                                v_ctx.vars["__flow_output"] = prev_flow_output
                             if saved_vars is not None:
                                 v_ctx.vars.clear()
                                 v_ctx.vars.update(saved_vars)
+                                if prev_flow_output is not _MISSING:
+                                    v_ctx.vars["__flow_output"] = prev_flow_output
                         with state_lock:
                             records.extend(sub_recs)
                             state["n"] += len(sub_recs)
@@ -1697,12 +1705,41 @@ class GenericEngine:
                             if sub_conflicts:
                                 state["parallel_conflicts"].extend(sub_conflicts)
                         ok_sub = all(record_ok(r) for r in sub_recs) and not sub_stop and not sub_trunc and not sub_cancel
+                        ok_count = sum(1 for r in sub_recs if r.get("ok"))
+                        body_recs = [
+                            r for r in sub_recs
+                            if "teardown" not in str(r.get("branch") or "")
+                            and "setup" not in str(r.get("branch") or "")
+                        ]
+                        last_rec = body_recs[-1] if body_recs else (sub_recs[-1] if sub_recs else {})
+                        result_value = (
+                            sub_flow_output
+                            if sub_flow_output is not _MISSING
+                            else last_rec.get("actual", "")
+                        )
+                        sub_result = {
+                            "flow_id": fid,
+                            "ok": ok_sub,
+                            "summary": f"{ok_count}/{len(sub_recs)} ok",
+                            "total": len(sub_recs),
+                            "ok_count": ok_count,
+                            "result": result_value,
+                            "last_node": str(last_rec.get("node_id") or ""),
+                            "last_action": str(last_rec.get("action") or ""),
+                            "last_label": str(last_rec.get("label") or ""),
+                        }
                         res = StepResult(
                             ok=ok_sub,
-                            actual=f"{sum(1 for r in sub_recs if r['ok'])}/{len(sub_recs)} ok",
+                            actual=sub_result,
+                            output_var=sub_result,
                             next_port="pass" if ok_sub else "fail",
                         )
                 v_ctx.last_ok = res.is_ok
+                if res.output_var is not None:
+                    v_ctx.vars["last"] = res.output_var
+                    save_as = str(node.get("save_as") or params.get("save_as") or "").strip()
+                    if save_as:
+                        v_ctx.vars[save_as] = res.output_var
                 _emit_rec(v_ctx, nid, action, label, params, res, cur_branch)
                 if not res.is_ok and on_error == "stop":
                     with state_lock:
