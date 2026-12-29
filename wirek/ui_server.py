@@ -728,6 +728,35 @@ class CreateFolderReq(BaseModel):
     path: str
 
 
+def _enrich_harness_sessions(project_id: str, sessions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """为缺少 flow_id 的会话通过项目 Flow 节点 session_id 参数反查关联流程。"""
+    try:
+        if all(s.get("flow_id") for s in sessions):
+            return sessions
+        flow_map: dict[str, str] = {}
+        for item in flow_store.list_flows(project_id=project_id):
+            fid = str(item.get("id") or "")
+            if not fid:
+                continue
+            try:
+                fl = flow_store.load_flow(fid, project_id=project_id)
+            except Exception:
+                continue
+            for n in fl.get("nodes") or []:
+                if not isinstance(n, dict):
+                    continue
+                pm = n.get("params") if isinstance(n.get("params"), dict) else {}
+                sid = str(pm.get("session_id") or "").strip()
+                if sid and sid not in flow_map:
+                    flow_map[sid] = fid
+        for s in sessions:
+            if not s.get("flow_id"):
+                s["flow_id"] = flow_map.get(str(s.get("session_id") or ""), "")
+        return sessions
+    except Exception:
+        return sessions
+
+
 @app.get("/api/projects/{project_id}/tree")
 def api_project_tree(project_id: str):
     """返回项目完整目录树（flows 嵌套目录、scripts、environments），供工作台资源管理器渲染。"""
@@ -771,7 +800,7 @@ def api_project_tree(project_id: str):
             proj = load_project(_root(), project_id)
             enabled_plugins = set(proj.get("enabled_plugins") or [])
             if "harness" in enabled_plugins:
-                harness_sessions = list_session_summaries(_root(), project_id)
+                harness_sessions = _enrich_harness_sessions(project_id, list_session_summaries(_root(), project_id))
         except Exception:
             harness_sessions = []
         return {
@@ -794,7 +823,7 @@ def api_harness_sessions_list(project_id: str):
     from .plugins.harness.state import list_session_summaries
 
     try:
-        return list_session_summaries(_root(), project_id)
+        return _enrich_harness_sessions(project_id, list_session_summaries(_root(), project_id))
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -807,6 +836,8 @@ def api_harness_session_get(project_id: str, session_id: str):
     detail = load_session_detail(_root(), project_id, session_id)
     if detail is None:
         raise HTTPException(404, f"会话不存在: {session_id}")
+    if not detail.get("flow_id"):
+        _enrich_harness_sessions(project_id, [detail])
     return detail
 
 

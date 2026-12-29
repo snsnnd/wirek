@@ -532,65 +532,6 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
           )}
         </div>
 
-        {/* Harness 会话记录（仅在启用 harness 插件时显示） */}
-        {harnessEnabled && (
-          <div>
-            <div
-              onClick={() => toggle("root:sessions", true)}
-              className="flex items-center gap-1.5 px-1.5 py-1 text-[11px] font-semibold text-zinc-600 hover:bg-zinc-200/60 rounded cursor-pointer"
-            >
-              {sessionsOpen ? (
-                <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
-              ) : (
-                <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />
-              )}
-              <MessageSquare className="w-3.5 h-3.5 text-violet-500" />
-              <span className="flex-1">会话记录</span>
-              <span className="text-[10px] font-normal text-zinc-400">
-                {harnessSessions.length}
-              </span>
-            </div>
-            {sessionsOpen && (
-              <div className="mt-0.5 space-y-0.5">
-                {harnessSessions.map((s) => {
-                  const sid = s.session_id || s.id;
-                  const tabKey = `session:${sid}`;
-                  const isActive = activeTabKey === tabKey || activeSessionId === sid;
-                  return (
-                    <div
-                      key={sid}
-                      onClick={() => onOpenSession?.(sid)}
-                      title={`${s.title || sid}\n${s.messages_count} 条消息${s.updated_at ? ` · ${s.updated_at}` : ""}`}
-                      style={{ paddingLeft: "26px" }}
-                      className={`group flex items-center gap-1.5 pr-2 py-1 text-[12px] cursor-pointer select-none rounded-sm transition-colors ${
-                        isActive
-                          ? "bg-zinc-200/75 text-zinc-900 font-medium"
-                          : "text-zinc-700 hover:bg-zinc-100"
-                      }`}
-                    >
-                      <MessageSquare
-                        className={`w-3.5 h-3.5 shrink-0 ${isActive ? "text-zinc-900" : "text-violet-500"}`}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate font-mono text-[11.5px]">{sid}</div>
-                        {s.title && s.title !== sid && (
-                          <div className="truncate text-[10px] text-zinc-400">{s.title}</div>
-                        )}
-                      </div>
-                      <span className="px-1.5 py-0 text-[10px] rounded-full bg-violet-50 text-violet-700 border border-violet-200/80 font-mono shrink-0">
-                        {s.messages_count}
-                      </span>
-                    </div>
-                  );
-                })}
-                {harnessSessions.length === 0 && (
-                  <div className="pl-7 py-1 text-[11px] text-zinc-400">暂无会话记录</div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
         {/* scripts/ */}
         <div>
           <div
@@ -690,6 +631,78 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
             </div>
           )}
         </div>
+        {/* Harness 会话记录（仅在启用 harness 插件时显示） */}
+        {harnessEnabled && (
+          <div>
+            <div
+              onClick={() => toggle("root:sessions", true)}
+              className="flex items-center gap-1.5 px-1.5 py-1 text-[11px] font-semibold text-zinc-600 hover:bg-zinc-200/60 rounded cursor-pointer"
+            >
+              {sessionsOpen ? (
+                <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />
+              )}
+              <MessageSquare className="w-3.5 h-3.5 text-violet-500" />
+              <span className="flex-1">会话记录</span>
+              <span className="text-[10px] font-normal text-zinc-400">
+                {harnessSessions.length}
+              </span>
+            </div>
+            {sessionsOpen && (
+              <div className="mt-0.5 space-y-0.5">
+                {harnessSessions.map((s) => {
+                  const sid = s.session_id || s.id;
+                  const tabKey = `session:${sid}`;
+                  const isActive = activeTabKey === tabKey || activeSessionId === sid;
+                  return (
+                    <div
+                      key={sid}
+                      onClick={() => onOpenSession?.(sid)}
+                      title={`${s.title || sid}\n${s.messages_count} 条消息${s.updated_at ? ` · ${s.updated_at}` : ""}`}
+                      style={{ paddingLeft: "36px" }}
+                      className={`group flex items-center gap-1.5 pr-2 py-1 text-[12px] cursor-pointer select-none rounded-sm transition-colors ${
+                        isActive
+                          ? "bg-zinc-200/75 text-zinc-900 font-medium"
+                          : "text-zinc-700 hover:bg-zinc-100"
+                      }`}
+                    >
+                      <MessageSquare
+                        className={`w-3.5 h-3.5 shrink-0 ${isActive ? "text-zinc-900" : "text-violet-500"}`}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-mono text-[11.5px]">{sid}</div>
+                        {s.title && s.title !== sid && (
+                          <div className="truncate text-[10px] text-zinc-400">{s.title}</div>
+                        )}
+                      </div>
+                      {s.flow_id && (
+                        <button
+                          type="button"
+                          title={`打开关联流程 ${s.flow_id}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenFlow(s.flow_id!);
+                          }}
+                          className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-indigo-100 text-indigo-500 hover:text-indigo-700 shrink-0"
+                        >
+                          <GitBranch className="w-3 h-3" />
+                        </button>
+                      )}
+                      <span className="px-1.5 py-0 text-[10px] rounded-full bg-violet-50 text-violet-700 border border-violet-200/80 font-mono shrink-0">
+                        {s.messages_count}
+                      </span>
+                    </div>
+                  );
+                })}
+                {harnessSessions.length === 0 && (
+                  <div className="pl-7 py-1 text-[11px] text-zinc-400">暂无会话记录</div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
       </div>
 
       {/* Subtle hint */}

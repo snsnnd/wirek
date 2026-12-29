@@ -893,6 +893,7 @@ export function App() {
                   projectId={projectId}
                   sessionId={activeTab.id}
                   fsTick={fsTick}
+                  onOpenFlow={openFlowTab}
                 />
               ) : (
                 <div className="flex-1 flex flex-col items-center justify-center text-zinc-400 text-xs gap-2 bg-zinc-50/40">

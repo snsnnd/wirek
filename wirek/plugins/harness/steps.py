@@ -444,6 +444,10 @@ class HarnessContextStep(StepPlugin):
         if bool(params.get("reset_messages")):
             hctx["messages"] = []
 
+        flow_id = str((vars_map or {}).get("flow_id") or "") if isinstance(vars_map, dict) else ""
+        if flow_id:
+            hctx.setdefault("meta", {})["flow_id"] = flow_id
+
         # Context 仅负责会话记忆读写、窗口压缩与共享能力绑定；角色规则与任务输入统一归属下游 Agent / Model
 
         # 绑定挂在 harness.context 顶部的公共能力/钩子，供下游 Agent / Model 继承

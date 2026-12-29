@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Bot, Check, Copy, Database, Loader2, MessageSquare, RefreshCw, Settings, Sparkles, User, Wrench } from "lucide-react";
+import { Bot, Check, Copy, Database, GitBranch, Loader2, MessageSquare, RefreshCw, Settings, Sparkles, User, Wrench } from "lucide-react";
 import { api, type HarnessSessionDetail } from "../api";
 import { MarkdownView } from "./AgentOutputPanel";
 
@@ -7,6 +7,7 @@ interface HarnessSessionPaneProps {
   projectId: string;
   sessionId: string;
   fsTick?: { tick: number; changed: string[] };
+  onOpenFlow?: (flowId: string) => void;
 }
 
 function contentText(m: any): string {
@@ -32,6 +33,7 @@ export const HarnessSessionPane: React.FC<HarnessSessionPaneProps> = ({
   projectId,
   sessionId,
   fsTick,
+  onOpenFlow,
 }) => {
   const [detail, setDetail] = useState<HarnessSessionDetail | null>(null);
   const [loading, setLoading] = useState(false);
@@ -120,6 +122,17 @@ export const HarnessSessionPane: React.FC<HarnessSessionPaneProps> = ({
           )}
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
+          {detail?.flow_id && onOpenFlow && (
+            <button
+              type="button"
+              onClick={() => onOpenFlow(detail.flow_id!)}
+              title={`打开关联流程 ${detail.flow_id}`}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-indigo-50 border border-indigo-200 text-[11px] text-indigo-700 hover:bg-indigo-100"
+            >
+              <GitBranch className="w-3 h-3" />
+              打开关联流程
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setReloadNonce((n) => n + 1)}

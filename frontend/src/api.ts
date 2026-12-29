@@ -215,6 +215,7 @@ export interface HarnessSessionSummary {
   preview?: string;
   messages_count: number;
   turns: number;
+  flow_id?: string;
   usage?: Record<string, any>;
   updated_at?: string;
   mtime?: number;

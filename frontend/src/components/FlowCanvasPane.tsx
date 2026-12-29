@@ -597,6 +597,23 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     });
   }, [nodes, edges, setNodes, setEdges]);
 
+  // Persist/restore last node outputs per flow so page refresh does not clear results
+  useEffect(() => {
+    const key = `wirek_node_outputs:${projectId}:${flowId}`;
+    const timer = window.setTimeout(() => {
+      try {
+        if (Object.keys(nodeOutputs).length === 0) {
+          localStorage.removeItem(key);
+        } else {
+          localStorage.setItem(key, JSON.stringify(nodeOutputs));
+        }
+      } catch {
+        // ignore storage quota / serialization errors
+      }
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [nodeOutputs, projectId, flowId]);
+
   // Load flow document
   useEffect(() => {
     let alive = true;
@@ -604,7 +621,19 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     setSelectedEdgeId(null);
     setInspectedNodeId(null);
     setNodeCtxMenu(null);
-    setNodeOutputs({});
+    let restoredOutputs: Record<string, any> = {};
+    try {
+      const raw = localStorage.getItem(`wirek_node_outputs:${projectId}:${flowId}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          restoredOutputs = parsed as Record<string, any>;
+        }
+      }
+    } catch {
+      restoredOutputs = {};
+    }
+    setNodeOutputs(restoredOutputs);
     api
       .getFlow(projectId, flowId)
       .then((doc) => {
@@ -633,7 +662,11 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               ports: meta?.ports || ["out"],
               top_ports: meta?.top_ports || [],
               portLabels: curPortLabels,
-              status: "idle",
+              status: restoredOutputs[n.id]
+                ? (restoredOutputs[n.id]?.ok ?? true)
+                  ? "ok"
+                  : "error"
+                : "idle",
               scriptName: curScriptMap[n.action],
               onJumpSubflow: onOpenFlowTab,
               onJumpScript: onOpenScriptTab,
