@@ -35,25 +35,14 @@ class AgentControlPluginTests(unittest.TestCase):
 
     def test_register_and_skill_discovery(self):
         reg = get_default_registry(auto_discover=True)
-        self.assertIsNotNone(reg.get_step("agent_control.run"))
-        self.assertIsNotNone(reg.get_step("agent_control.context"))
+        run_step = reg.get_step("agent_control.run")
+        self.assertIsNotNone(run_step)
+        with self.assertRaises(KeyError):
+            reg.get_step("agent_control.context")
+        self.assertNotIn("skills", (run_step.params_schema or {}).get("properties", {}))
+        self.assertEqual(run_step.top_ports, ["cap"])
         skills = reg.list_skills()
         self.assertTrue(any(s["name"] == "agent-control-usage" and s["pack_id"] == "agent_control" for s in skills))
-
-    def test_context_step_loads_skills_and_mcp(self):
-        step = ac_mod.AgentContextStep()
-        res = step.execute(
-            self._make_ctx(),
-            {
-                "skills": ["agent-control-usage", "flow-authoring", "missing-xyz"],
-                "mcp_tools": ["list_plugins", "run_flow"],
-                "extra_rules": "只输出中文结论",
-            },
-        )
-        self.assertTrue(res.ok)
-        self.assertIn("agent-control-usage", res.output_var["skills"])
-        self.assertIn("flow-authoring", res.output_var["skills"])
-        self.assertIn("missing-xyz", res.output_var["missing_skills"])
 
     def test_streaming_progress_and_interleaved_trace(self):
         events_seen: list[dict] = []

@@ -2,10 +2,9 @@
 """
 Agent 控制插件包（agent_control）：
 专门用于编排与控制外部 CLI Agent（Claude Code、Gemini/Antigravity CLI、Codex、自定义 CLI）：
-  - agent_control.context — 装配可复用的 Skills 与 MCP 工具上下文
-  - agent_control.run     — 逐行流式执行 CLI Agent，支持实时思考/动作进度推送、会话续聊、
-                            原生/提示词降级 MCP 注入、旧版 CLI 自动降级、Git Worktree 隔离、
-                            Windows/POSIX 进程树清理以及 Flow 级累计 Token/次数预算保护。
+  - agent_control.run — 逐行流式执行 CLI Agent，统一通过顶部 cap 端口挂载 Skill/MCP/Kit/工具包，
+                        支持实时思考/动作进度推送、会话续聊、harness.context/goal/todo 兼容、
+                        Git Worktree 隔离、Windows/POSIX 进程树清理以及 Flow 级累计预算保护。
 """
 from __future__ import annotations
 
@@ -462,75 +461,11 @@ def _remove_git_worktree(repo_dir: Path, wt_dir: Path) -> None:
         shutil.rmtree(wt_dir, ignore_errors=True)
 
 
-class AgentContextStep(StepPlugin):
-    action = "agent_control.context"
-    group = "Agent 控制"
-    label = "装配 Agent 上下文"
-    description = "勾选核心/插件 Skills 规范与 MCP 工具白名单，输出可复用的上下文对象传给下游 agent_control.run 节点。"
-    color = "#6d28d9"
-    lane = "agent"
-    ports = ["out"]
-    params_schema = {
-        "type": "object",
-        "properties": {
-            "skills": {
-                "type": "array",
-                "title": "要挂载的 Skills（核心与插件 Skill 均可）",
-                "items": {"type": "string"},
-                "x_widget": "skills_multiselect",
-                "default": [],
-            },
-            "mcp_tools": {
-                "type": "array",
-                "title": "推荐/限定使用的 MCP 工具",
-                "items": {"type": "string"},
-                "x_widget": "mcp_tools_multiselect",
-                "default": [],
-            },
-            "inject_mcp": {
-                "type": "boolean",
-                "title": "下游默认开启 wirek MCP 注入",
-                "default": True,
-            },
-            "extra_rules": {
-                "type": "string",
-                "title": "附加角色或输出约束（可选）",
-                "default": "",
-            },
-        },
-        "required": [],
-    }
-
-    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
-        root_dir = _resolve_root_dir(ctx)
-        skill_names = [str(s).strip() for s in (params.get("skills") or []) if str(s).strip()]
-        mcp_tools = [str(t).strip() for t in (params.get("mcp_tools") or []) if str(t).strip()]
-        extra_rules = str(params.get("extra_rules") or "")
-        inject_mcp = bool(params.get("inject_mcp", True))
-
-        loaded, missing = _load_skill_docs(skill_names, root_dir)
-        system_prompt = _assemble_context_prompt(loaded, mcp_tools, extra_rules)
-        out = {
-            "system_prompt": system_prompt,
-            "skills": [s["name"] for s in loaded],
-            "missing_skills": missing,
-            "mcp_tools": mcp_tools,
-            "inject_mcp": inject_mcp,
-        }
-        return StepResult(
-            ok=True,
-            actual=out,
-            output_var=out,
-            metrics={"skills_loaded": len(loaded), "mcp_tools": len(mcp_tools)},
-            meta={"missing_skills": missing},
-        )
-
-
 class AgentControlRunStep(StepPlugin):
     action = "agent_control.run"
     group = "Agent 控制"
     label = "运行外部 CLI Agent"
-    description = "以流式无头模式控制 Claude Code / OpenCode (ACP) / 通用 ACP / Gemini CLI / Codex / 自定义 CLI，支持顶部 cap 端口挂载 Skill/MCP/工具包、兼容上游 harness.context/goal/todo、续聊、Git Worktree 隔离与预算上限。"
+    description = "以流式无头模式控制 Claude Code / OpenCode (ACP) / 通用 ACP / Gemini CLI / Codex / 自定义 CLI，统一通过顶部 cap 端口挂载 Skill/MCP/工具包，支持上游 harness.context/goal/todo、续聊、Git Worktree 隔离与预算上限。"
     color = "#7c3aed"
     lane = "agent"
     ports = ["pass", "fail"]
@@ -559,15 +494,8 @@ class AgentControlRunStep(StepPlugin):
                 "default": "",
             },
             "context": {
-                "title": "上游上下文对象（支持 agent_control.context 或 harness.context，可选）",
+                "title": "上游上下文变量（harness.context，可选）",
                 "default": None,
-            },
-            "skills": {
-                "type": "array",
-                "title": "直接附加的 Skills（可选）",
-                "items": {"type": "string"},
-                "x_widget": "skills_multiselect",
-                "default": [],
             },
             "system_prompt": {
                 "type": "string",
@@ -869,12 +797,11 @@ class AgentControlRunStep(StepPlugin):
 
         resume_session_id = str(params.get("resume_session_id") or "").strip()
         context_obj = params.get("context") if isinstance(params.get("context"), dict) else {}
-        direct_skills = [str(s).strip() for s in (params.get("skills") or []) if str(s).strip()]
         root_dir = _resolve_root_dir(ctx)
         project_id = str((vars_map or {}).get("project_id") or "")
         reg = getattr(ctx, "registry", None) or get_default_registry(auto_discover=True, root_dir=root_dir)
 
-        inject_mcp = bool(params.get("inject_mcp", False)) or bool(context_obj.get("inject_mcp", False))
+        inject_mcp = bool(params.get("inject_mcp", False))
         mcp_injection_mode = "none"
 
         # 扫描顶部 cap 端口挂载的 Skill / MCP / Kit / 工具包子流程
@@ -884,9 +811,7 @@ class AgentControlRunStep(StepPlugin):
         cap_mcp_servers: dict[str, dict[str, Any]] = cap_bundle["mcp_servers"]
 
         system_parts: list[str] = []
-        if context_obj.get("system_prompt"):
-            system_parts.append(str(context_obj["system_prompt"]).strip())
-        # 兼容上游 harness.context 输出的 system blocks 与近期对话摘要
+        # 读取上游 harness.context 输出的 system blocks 与近期对话摘要
         hctx_blocks = _extract_harness_context_blocks(context_obj, include_messages=not bool(resume_session_id))
         if hctx_blocks:
             system_parts.extend(hctx_blocks)
@@ -904,11 +829,6 @@ class AgentControlRunStep(StepPlugin):
         # 注入顶部 cap 端口编译出的 Skills / MCP / 工具提示
         if cap_bundle["system_blocks"]:
             system_parts.extend(cap_bundle["system_blocks"])
-        if direct_skills:
-            loaded_sk, _ = _load_skill_docs(direct_skills, root_dir)
-            sk_prompt = _assemble_context_prompt(loaded_sk, [], "")
-            if sk_prompt:
-                system_parts.append(sk_prompt)
         if inject_mcp and harness not in ("claude", "custom"):
             system_parts.append(_build_prompt_mcp_fallback(root_dir, project_id))
             mcp_injection_mode = "prompt_fallback"
@@ -1329,8 +1249,7 @@ class AgentControlRunStep(StepPlugin):
 
 
 def register(registry: PluginRegistry) -> None:
-    registry.register_step(AgentContextStep())
     registry.register_step(AgentControlRunStep())
 
 
-__all__ = ["AgentContextStep", "AgentControlRunStep", "PACK_META", "register"]
+__all__ = ["AgentControlRunStep", "PACK_META", "register"]

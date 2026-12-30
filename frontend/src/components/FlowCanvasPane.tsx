@@ -3250,15 +3250,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                 });
                 return;
               }
-              const targetAtom = atoms.find((a) => a.enabled && a.action === "agent_control.context");
-              if (!targetAtom) {
-                showToast("请先启用 harness 或 agent_control 插件");
-                return;
-              }
-              addActionNode(targetAtom, paletteInsertFlowPos || undefined, {
-                label: `Skill: ${sk.name}`,
-                params: { skills: [sk.name] },
-              });
+              showToast("请先启用 harness 插件以添加 Skill 节点");
             }}
             onSelectMcpTool={(tool) => {
               const harnessMcpAtom = atoms.find((a) => a.enabled && a.action === "harness.mcp");
@@ -3269,15 +3261,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                 });
                 return;
               }
-              const targetAtom = atoms.find((a) => a.enabled && a.action === "agent_control.context");
-              if (!targetAtom) {
-                showToast("请先启用 harness 或 agent_control 插件");
-                return;
-              }
-              addActionNode(targetAtom, paletteInsertFlowPos || undefined, {
-                label: `MCP: ${tool.name}`,
-                params: { mcp_tools: [tool.name] },
-              });
+              showToast("请先启用 harness 插件以添加 MCP 节点");
             }}
             flowMode={String(flowDoc?.mode || "once")}
             flowSettingsShortcut={formatShortcut(shortcuts.flowSettings)}

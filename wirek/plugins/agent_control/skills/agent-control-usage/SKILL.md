@@ -1,14 +1,15 @@
 ---
 name: agent-control-usage
-description: Use when building or editing Flows that control external CLI Agents (Claude Code, Gemini/Antigravity CLI, Codex, or custom CLIs) via agent_control.context and agent_control.run steps.
+description: Use when building or editing Flows that control external CLI Agents (Claude Code, OpenCode/ACP, Gemini/Antigravity CLI, Codex, or custom CLIs) via agent_control.run with top cap port capability mounting.
 ---
 
 # Agent 控制插件使用规范
 
-`agent_control` 插件用于编排外部 CLI Agent，提供两个积木：
+`agent_control` 插件用于编排外部 CLI Agent，统一提供单个节点：
 
-1. **`agent_control.context`（装配 Agent 上下文）**：可视化勾选核心/插件 Skills 与 MCP 工具，输出可复用上下文对象给下游多个 `agent_control.run` 节点。
-2. **`agent_control.run`（运行外部 CLI Agent）**：流式无头运行 `claude` / `gemini` / `codex` / `custom`，自动提取按真实时序交错的 `trace`（思考 ↔ 动作）和最终 Markdown 回复 `text`。
+- **`agent_control.run`（运行外部 CLI Agent）**：流式无头运行 `claude` / `opencode` / `acp` / `gemini` / `codex` / `custom`，自动提取按真实时序交错的 `trace`（思考 ↔ 动作）和最终 Markdown 回复 `text`。
+  - **能力挂载**：统一通过顶部 **`cap`** 端口挂载 `harness.skill` / `harness.mcp` / `harness.kit` / `control.call_flow` 工具包节点（不再提供独立 `agent_control.context` 或属性级 `skills` 字段）。
+  - **上下文复用**：上游可直接接入 `harness.context`，并自动注入共享 `harness.goal` 与 `harness.todo`。
 
 ## 关键特性
 
