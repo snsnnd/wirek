@@ -64,12 +64,20 @@ export const FlowSettingsPopover: React.FC<FlowSettingsPopoverProps> = ({
       </button>
     </div>
     {sessionModeId && (
-      <div className="px-2.5 py-1.5 rounded-lg bg-violet-50/70 border border-violet-200/80 text-[10.5px] text-violet-800 leading-relaxed">
-        当前处于会话模式：变量修改仅保存到 <span className="font-mono">{sessionModeId}</span>，不会改动 Flow 模板。如需修改共享流程，请直接点击左侧 <span className="font-mono">flows/</span>。
+      <div className="px-2.5 py-1.5 rounded-lg bg-violet-50/70 border border-violet-200/80 text-[10.5px] text-violet-800">
+        仅保存到本会话，不改动原 Flow。
       </div>
     )}
-    <div className="space-y-1.5">
-      <label className="text-[11px] text-zinc-500">启动节点并发上限 (max_workers)</label>
+    <div className="space-y-1">
+      <div className="flex items-center justify-between">
+        <label
+          title="右键节点可「设为启动节点」；多个启动节点并行，超出上限排队。"
+          className="text-[11px] text-zinc-500 cursor-help"
+        >
+          并发上限
+        </label>
+        <span className="text-[10px] text-zinc-400">启动节点 {startNodeCount} 个</span>
+      </div>
       <div className="flex items-center gap-2">
         <input
           type="number"
@@ -83,20 +91,17 @@ export const FlowSettingsPopover: React.FC<FlowSettingsPopoverProps> = ({
           }}
           className="w-20 px-2.5 py-1.5 text-xs font-mono border border-zinc-200 bg-white rounded-lg focus:outline-none focus:ring-1 focus:ring-indigo-500"
         />
-        <span className="text-[10px] text-zinc-400">范围 1~16 · 已标记启动节点 {startNodeCount} 个</span>
-      </div>
-      <div className="text-[10px] text-zinc-400 leading-relaxed">
-        右键节点选择「设为启动节点」，节点上会显示启动标记；未标记时默认从无上游连线的入口节点顺序执行。多个启动节点会自动并行，超出并发上限会弹窗提示并排队执行。
+        <span className="text-[10px] text-zinc-400 font-mono">1~16</span>
       </div>
     </div>
     <div className="space-y-1.5">
-      <label className="text-[11px] text-zinc-500">运行模式 (mode)</label>
+      <label className="text-[11px] text-zinc-500">运行模式</label>
       <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-zinc-100 border border-zinc-200/80">
         {(
           [
-            { id: "once", label: "单次 once" },
-            { id: "dataset", label: "数据表 dataset" },
-            { id: "repeat", label: "重复 repeat" },
+            { id: "once", label: "单次" },
+            { id: "dataset", label: "数据表" },
+            { id: "repeat", label: "重复" },
           ] as const
         ).map((opt) => {
           const active = (flowDoc?.mode || "once") === opt.id;
@@ -273,7 +278,7 @@ export const FlowSettingsPopover: React.FC<FlowSettingsPopoverProps> = ({
     <div className="space-y-1">
       <div className="flex items-center justify-between">
         <label className="text-[11px] text-zinc-500">
-          {sessionModeId ? "会话变量 (vars JSON · 仅存本会话)" : "初始变量 (vars JSON)"}
+          {sessionModeId ? "会话变量 (JSON)" : "初始变量 (JSON)"}
         </label>
         {varsError && <span className="text-[10px] text-rose-500">{varsError}</span>}
       </div>

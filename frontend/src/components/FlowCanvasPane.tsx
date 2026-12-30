@@ -32,6 +32,7 @@ import {
   FlipVertical2,
   Folder,
   GitBranch,
+  HelpCircle,
   LayoutGrid,
   Loader2,
   Maximize2,
@@ -3786,12 +3787,26 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                         const isMcpSelect = xWidget === "mcp_tool_select";
                         const isActionSelect = xWidget === "action_select";
                         const isDirPicker = xWidget === "dir_picker";
+                        const rawTitle = String(schema?.title || k);
+                        const shortTitle = rawTitle.replace(/\s*[（(][^）)]*[）)]\s*$/, "").trim() || k;
+                        const hintLines = [
+                          shortTitle !== rawTitle ? rawTitle : "",
+                          schema?.description ? String(schema.description) : "",
+                        ].filter(Boolean);
+                        const fieldTooltip = hintLines.join("\n");
                         return (
                           <div key={k} className="space-y-1">
-                            <label className="text-[11px] text-zinc-600 flex items-start justify-between gap-2">
-                              <span className="leading-snug break-words">
-                                {schema?.title || k}
-                                {isReq && <span className="text-rose-500 ml-0.5">*</span>}
+                            <label className="text-[11px] text-zinc-600 flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1 min-w-0">
+                                <span className="leading-snug truncate">
+                                  {shortTitle}
+                                  {isReq && <span className="text-rose-500 ml-0.5">*</span>}
+                                </span>
+                                {fieldTooltip && (
+                                  <span title={fieldTooltip} className="text-zinc-300 hover:text-zinc-500 cursor-help shrink-0">
+                                    <HelpCircle className="w-3 h-3" />
+                                  </span>
+                                )}
                               </span>
                               <span className="inline-flex items-center gap-1.5 shrink-0">
                                 {k === "prompt" &&
@@ -3799,7 +3814,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                                     inspectedNode.data.action === "harness.model") && (
                                     <button
                                       type="button"
-                                      title="放大为完整 Agent 对话工作台（查看完整上下文、思考与调用）"
+                                      title="全屏打开 Agent 对话工作台"
                                       onClick={() => setWorkbenchNodeId(inspectedNode.id)}
                                       className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-violet-50 border border-violet-200 text-violet-700 hover:bg-violet-100 text-[10px] font-medium whitespace-nowrap"
                                     >
@@ -4136,11 +4151,6 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                               />
                             )}
                             {renderTemplateVarHints(val)}
-                            {schema?.description && (
-                              <div className="text-[10px] text-zinc-400 leading-snug">
-                                {schema.description}
-                              </div>
-                            )}
                           </div>
                         );
                       };
@@ -4158,7 +4168,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                                 className="w-full flex items-center justify-between px-2 py-1.5 rounded-md bg-zinc-50 hover:bg-zinc-100 border border-zinc-200/80 text-[11px] text-zinc-600 transition-colors"
                               >
                                 <span className="font-medium">
-                                  {showAdvancedParams ? "▾" : "▸"} 高级 / 覆盖环境配置 ({advancedProps.length})
+                                  {showAdvancedParams ? "▾" : "▸"} 高级配置 ({advancedProps.length})
                                 </span>
                                 {overriddenCount > 0 ? (
                                   <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[10px] font-medium">
