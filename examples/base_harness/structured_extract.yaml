@@ -1,5 +1,5 @@
-id: starter/03_structured_extract
-name: 入门 03 · 结构化提取与门禁
+id: base_harness/structured_extract
+name: 结构化提取与门禁
 description: 从非结构化文本提取严格符合 JSON Schema 的结构化字段，并通过 testing.schema_check 契约门禁校验。
 mode: once
 vars:

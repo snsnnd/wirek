@@ -159,18 +159,70 @@ class TestBundleAndPluginInstall(unittest.TestCase):
             self.assertFalse((root / "plugins_installed" / "demo_ext").exists())
 
     def test_starter_harness_flows_validate_cleanly(self):
-        starter_dir = Path(__file__).resolve().parent.parent / "examples" / "harness_starter"
+        from wirek.plugins import shell as shell_plugin
+
+        starter_dir = Path(__file__).resolve().parent.parent / "examples" / "base_harness"
         reg = PluginRegistry()
-        for p in (control, workspace, logic, testing, harness):
+        for p in (control, workspace, logic, shell_plugin, testing, harness):
             p.register(reg)
         eng = GenericEngine(reg)
         files = sorted(starter_dir.glob("*.yaml"))
-        self.assertEqual(len(files), 4)
+        self.assertEqual(len(files), 5)
         for fp in files:
             doc = yaml.safe_load(fp.read_text(encoding="utf-8"))
             chk = eng.validate_plan(doc)
             self.assertTrue(chk["ok"], f"{fp.name}: {chk}")
             self.assertEqual(chk.get("errors") or [], [], fp.name)
+
+    def test_workspace_coding_mvp_upgrades(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / ".gitignore").write_text("*.log\nsecret_dir/\n", encoding="utf-8")
+            (root / "AGENTS.md").write_text("Always keep functions concise.\n", encoding="utf-8")
+            (root / "node_modules").mkdir()
+            (root / "node_modules" / "junk.py").write_text("needle = 1\n", encoding="utf-8")
+            (root / "secret_dir").mkdir()
+            (root / "secret_dir" / "hid.py").write_text("needle = 2\n", encoding="utf-8")
+            (root / "app.py").write_text("def add(a, b):\r\n    return a - b\r\n", encoding="utf-8")
+            (root / "debug.log").write_text("needle = 3\n", encoding="utf-8")
+
+            reg = PluginRegistry()
+            workspace.register(reg)
+            eng = GenericEngine(reg)
+
+            # 1. workspace.open injects OS/shell/top_level/AGENTS.md; fs.list & fs.grep ignore junk
+            r1 = eng.run({
+                "id": "ws_chk",
+                "vars": {"root_dir": str(root)},
+                "nodes": [
+                    {"id": "ws", "action": "workspace.open", "params": {"path": str(root)}},
+                    {"id": "ls", "action": "fs.list", "params": {"path": ".", "glob": "*.py"}},
+                    {"id": "gr", "action": "fs.grep", "params": {"pattern": "needle"}},
+                    {"id": "rd1", "action": "fs.read", "params": {"path": "app.py"}},
+                    {"id": "rd2", "action": "fs.read", "params": {"path": "app.py"}},  # should dedup!
+                    # Tolerant edit with LF & slightly different leading spaces
+                    {"id": "ed", "action": "fs.edit", "params": {"path": "app.py", "old_text": "def add(a, b):\n  return a - b", "new_text": "def add(a, b):\n    return a + b"}},
+                    {"id": "rd3", "action": "fs.read", "params": {"path": "app.py"}},  # invalidated after edit!
+                ],
+                "edges": [
+                    {"from": "ws", "to": "ls", "port": "out"},
+                    {"from": "ls", "to": "gr", "port": "out"},
+                    {"from": "gr", "to": "rd1", "port": "out"},
+                    {"from": "rd1", "to": "rd2", "port": "out"},
+                    {"from": "rd2", "to": "ed", "port": "out"},
+                    {"from": "ed", "to": "rd3", "port": "out"},
+                ],
+            })
+            self.assertTrue(r1["summary"]["ok"], r1)
+            by_id = {s["node_id"]: s["actual"] for s in r1["steps"]}
+            self.assertIn("AGENTS.md", by_id["ws"]["project_context"]["conventions"])
+            self.assertEqual([e["path"] for e in by_id["ls"]["entries"]], ["app.py"])
+            self.assertEqual(by_id["gr"]["count"], 0)
+            self.assertFalse(by_id["rd1"].get("unchanged", False))
+            self.assertTrue(by_id["rd2"].get("unchanged", False))
+            self.assertEqual(by_id["ed"]["match_mode"], "whitespace_tolerant")
+            self.assertFalse(by_id["rd3"].get("unchanged", False))
+            self.assertIn("a + b", by_id["rd3"]["content"])
 
 
 if __name__ == "__main__":

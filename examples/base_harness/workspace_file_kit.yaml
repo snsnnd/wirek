@@ -1,5 +1,5 @@
-id: starter/02_workspace_file_kit
-name: 入门 02 · 渐进式文件助手
+id: base_harness/workspace_file_kit
+name: 渐进式文件助手
 description: 演示图原生能力绑定：workspace.open 声明工作区，harness.kit 渐进式展开能力包，fs.read 执行成功后才自动解锁串联的 fs.write，且路径参数锁定。
 mode: once
 vars:

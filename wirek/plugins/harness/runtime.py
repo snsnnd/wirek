@@ -86,6 +86,13 @@ class AgentRuntime:
             / "artifacts"
             / str(hctx.get("session_id") or "default")
         )
+        vars_map = getattr(ctx, "vars", None) if ctx is not None else None
+        ws_ctx = str((vars_map or {}).get("_workspace_context") or "").strip() if isinstance(vars_map, dict) else ""
+        self._workspace_sys_block: dict[str, Any] | None = (
+            {"text": f"## 当前工作区环境与项目约定\n{ws_ctx}", "source": "workspace:context", "cache": True}
+            if ws_ctx
+            else None
+        )
 
     def _cfg(self, param_key: str, env_key: str, default: Any = None) -> Any:
         val = self.params.get(param_key)
@@ -243,9 +250,13 @@ class AgentRuntime:
             turn_hooks_before = len(hooks_log)
             eff_tools = self.cap_runtime.get_effective_tools()
             dir_prompt = self.cap_runtime.build_directory_prompt()
-            extra_sys = [{"text": dir_prompt, "source": "harness:directory", "cache": False}] if dir_prompt else None
+            extra_sys_list: list[dict[str, Any]] = []
+            if self._workspace_sys_block:
+                extra_sys_list.append(self._workspace_sys_block)
+            if dir_prompt:
+                extra_sys_list.append({"text": dir_prompt, "source": "harness:directory", "cache": False})
             call_ctx, eff_tools = prepare_cache_friendly_context(
-                self.hctx, extra_system=extra_sys, tools=eff_tools
+                self.hctx, extra_system=extra_sys_list or None, tools=eff_tools
             )
 
             temp_raw = self._cfg("temperature", "llm_temperature", None)
@@ -642,8 +653,13 @@ class AgentRuntime:
         max_schema_attempts = 3 if output_schema is not None else 1
         for attempt_idx in range(max_schema_attempts):
             attempt_t0 = time.monotonic()
+            eff_extra_sys: list[dict[str, Any]] = []
+            if self._workspace_sys_block:
+                eff_extra_sys.append(self._workspace_sys_block)
+            if extra_sys:
+                eff_extra_sys.extend(extra_sys)
             call_ctx, ordered_tools = prepare_cache_friendly_context(
-                self.hctx, extra_system=extra_sys, tools=eff_tools
+                self.hctx, extra_system=eff_extra_sys or None, tools=eff_tools
             )
             script_idx = (turn_idx - 1) + attempt_idx
             turn_mock = (

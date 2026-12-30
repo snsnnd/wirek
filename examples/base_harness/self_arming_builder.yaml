@@ -1,5 +1,5 @@
-id: starter/04_self_arming_builder
-name: 入门 04 · 自武装工具构建者
+id: base_harness/self_arming_builder
+name: 自武装工具构建者
 description: 开箱即用挂载 Wirek 内置 25 个 MCP 工具，Agent 可自行查积木摘要、创建新子流程、热挂载为原生工具并立即调用验证。
 mode: once
 vars:

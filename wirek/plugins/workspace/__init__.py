@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 import fnmatch
+import os
+import platform
 import re
 import shutil
 import subprocess
@@ -22,6 +24,109 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
+
+_DEFAULT_IGNORE_DIRS = frozenset({
+    ".git",
+    "__pycache__",
+    "node_modules",
+    ".venv",
+    "venv",
+    "dist",
+    "build",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".harness",
+})
+
+
+def _load_gitignore_patterns(root: Path) -> list[str]:
+    gi = root / ".gitignore"
+    if not gi.is_file():
+        return []
+    pats: list[str] = []
+    try:
+        for line in gi.read_text(encoding="utf-8", errors="ignore").splitlines():
+            s = line.strip()
+            if not s or s.startswith("#") or s.startswith("!"):
+                continue
+            pats.append(s)
+    except Exception:
+        pass
+    return pats
+
+
+def _is_ignored(rel_posix: str, name: str, is_dir: bool, gi_patterns: list[str]) -> bool:
+    if is_dir and name in _DEFAULT_IGNORE_DIRS:
+        return True
+    parts = rel_posix.split("/")
+    if any(p in _DEFAULT_IGNORE_DIRS for p in parts[:-1]):
+        return True
+    for raw in gi_patterns:
+        pat = raw.rstrip("/")
+        if raw.endswith("/") and not is_dir:
+            continue
+        if "/" in pat.lstrip("/"):
+            clean_pat = pat.lstrip("/")
+            if fnmatch.fnmatch(rel_posix, clean_pat) or rel_posix.startswith(clean_pat + "/"):
+                return True
+        else:
+            if fnmatch.fnmatch(name, pat):
+                return True
+    return False
+
+
+def _collect_project_context(root: Path) -> dict[str, Any]:
+    gi = _load_gitignore_patterns(root)
+    top_items: list[str] = []
+    try:
+        for p in sorted(root.iterdir()):
+            if _is_ignored(p.name, p.name, p.is_dir(), gi):
+                continue
+            top_items.append(p.name + ("/" if p.is_dir() else ""))
+            if len(top_items) >= 40:
+                break
+    except Exception:
+        pass
+
+    conventions: dict[str, str] = {}
+    for fname in ("AGENTS.md", "CLAUDE.md"):
+        fp = root / fname
+        if fp.is_file():
+            try:
+                conventions[fname] = fp.read_text(encoding="utf-8", errors="ignore")[:1800]
+            except Exception:
+                pass
+
+    shell_name = "PowerShell" if os.name == "nt" else Path(os.environ.get("SHELL", "/bin/sh")).name
+    summary_lines = [
+        f"工作区根目录: {root}",
+        f"运行环境: {platform.system()} {platform.release()} · Shell: {shell_name}",
+    ]
+    if top_items:
+        summary_lines.append("顶层结构: " + ", ".join(top_items))
+    for fname, body in conventions.items():
+        summary_lines.append(f"\n### 项目约定 ({fname})\n{body}")
+
+    return {
+        "os": platform.system(),
+        "shell": shell_name,
+        "top_level": top_items,
+        "conventions": list(conventions.keys()),
+        "summary": "\n".join(summary_lines),
+    }
+
+
+def _invalidate_read_cache(ctx: Any, target: Path) -> None:
+    vars_map = getattr(ctx, "vars", None)
+    if not isinstance(vars_map, dict):
+        return
+    cache = vars_map.get("_fs_read_cache")
+    if not isinstance(cache, dict):
+        return
+    key_prefix = str(target.resolve())
+    for k in [k for k in cache.keys() if isinstance(k, tuple) and k and k[0] == key_prefix]:
+        cache.pop(k, None)
 
 from ...core.contracts import StepPlugin, StepResult
 from ...core.registry import PluginRegistry
@@ -180,6 +285,7 @@ class WorkspaceOpenStep(StepPlugin):
             branch = br_out.strip()
 
         alias = str(params.get("alias") or "default").strip() or "default"
+        proj_ctx = _collect_project_context(effective_root) if bool(params.get("inject_context", True)) else None
         vars_map = getattr(ctx, "vars", None)
         if isinstance(vars_map, dict):
             ws_map = vars_map.get("_workspaces")
@@ -195,18 +301,24 @@ class WorkspaceOpenStep(StepPlugin):
                     "base_repo": base_repo,
                     "branch": branch,
                 }
+                if proj_ctx is not None:
+                    vars_map["_workspace_context"] = proj_ctx["summary"]
+
+        actual: dict[str, Any] = {
+            "alias": alias,
+            "root": str(effective_root),
+            "is_worktree": is_worktree,
+            "base_repo": base_repo,
+            "branch": branch,
+        }
+        if proj_ctx is not None:
+            actual["project_context"] = proj_ctx
 
         return StepResult(
             ok=True,
             duration_ms=int((time.monotonic() - t0) * 1000),
             next_port="out",
-            actual={
-                "alias": alias,
-                "root": str(effective_root),
-                "is_worktree": is_worktree,
-                "base_repo": base_repo,
-                "branch": branch,
-            },
+            actual=actual,
         )
 
 
@@ -334,20 +446,40 @@ class FsListStep(StepPlugin):
 
         pattern = str(params.get("glob") or "").strip()
         max_entries = max(1, int(params.get("max_entries") or 200))
+        gi_patterns = _load_gitignore_patterns(root)
         items: list[dict[str, Any]] = []
-        iterator = sorted(target.glob(pattern)) if pattern else sorted(target.iterdir())
-        for p in iterator:
-            if ".git" in p.parts or "__pycache__" in p.parts or "node_modules" in p.parts:
-                continue
-            rel = p.relative_to(root).as_posix()
-            items.append({
-                "path": rel,
-                "name": p.name,
-                "type": "dir" if p.is_dir() else "file",
-                "size": p.stat().st_size if p.is_file() else 0,
-            })
-            if len(items) >= max_entries:
-                break
+        if pattern:
+            for dirpath, dirnames, filenames in os.walk(target):
+                dp = Path(dirpath)
+                dirnames[:] = sorted(
+                    d for d in dirnames
+                    if not _is_ignored((dp / d).relative_to(root).as_posix(), d, True, gi_patterns)
+                )
+                for fn in sorted(filenames):
+                    fp = dp / fn
+                    rel = fp.relative_to(root).as_posix()
+                    if _is_ignored(rel, fn, False, gi_patterns):
+                        continue
+                    rel_from_target = fp.relative_to(target).as_posix()
+                    if fnmatch.fnmatch(rel_from_target, pattern) or fnmatch.fnmatch(fn, pattern):
+                        items.append({"path": rel, "name": fn, "type": "file", "size": fp.stat().st_size})
+                        if len(items) >= max_entries:
+                            break
+                if len(items) >= max_entries:
+                    break
+        else:
+            for p in sorted(target.iterdir()):
+                rel = p.relative_to(root).as_posix()
+                if _is_ignored(rel, p.name, p.is_dir(), gi_patterns):
+                    continue
+                items.append({
+                    "path": rel,
+                    "name": p.name,
+                    "type": "dir" if p.is_dir() else "file",
+                    "size": p.stat().st_size if p.is_file() else 0,
+                })
+                if len(items) >= max_entries:
+                    break
 
         return StepResult(
             ok=True,
@@ -392,6 +524,11 @@ class FsReadStep(StepPlugin):
                 "title": "最大返回字符数",
                 "default": 12000,
             },
+            "force": {
+                "type": "boolean",
+                "title": "强制重读（忽略未变更去重）",
+                "default": False,
+            },
             "workspace": {
                 "type": "string",
                 "title": "目标工作区别名 (可选，默认 default)",
@@ -413,17 +550,45 @@ class FsReadStep(StepPlugin):
         if not target.is_file():
             return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error=f"文件不存在: {rel_path}")
 
+        start_line = max(1, int(params.get("start_line") or 1))
+        end_line_raw = int(params.get("end_line") or 0)
+        force = bool(params.get("force", False))
+        st = target.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+        cache_key = (str(target.resolve()), start_line, end_line_raw)
+        vars_map = getattr(ctx, "vars", None)
+        if not force and isinstance(vars_map, dict):
+            rc = vars_map.get("_fs_read_cache")
+            if isinstance(rc, dict) and rc.get(cache_key) == sig:
+                return StepResult(
+                    ok=True,
+                    duration_ms=int((time.monotonic() - t0) * 1000),
+                    next_port="out",
+                    actual={
+                        "path": target.relative_to(root).as_posix(),
+                        "unchanged": True,
+                        "start_line": start_line,
+                        "end_line": end_line_raw,
+                        "note": "文件自上次读取后未变更（内容已在当前上下文中），如需强制重读请传 force=true。",
+                    },
+                )
+
         text = target.read_text(encoding="utf-8", errors="replace")
         lines = text.splitlines()
         total_lines = len(lines)
-        start_line = max(1, int(params.get("start_line") or 1))
-        end_line_raw = int(params.get("end_line") or 0)
         end_line = total_lines if end_line_raw <= 0 else min(total_lines, end_line_raw)
         sliced = "\n".join(lines[start_line - 1 : end_line])
 
         max_chars = max(100, int(params.get("max_chars") or 12000))
         truncated = len(sliced) > max_chars
         content = sliced[:max_chars]
+
+        if isinstance(vars_map, dict) and not truncated:
+            rc = vars_map.get("_fs_read_cache")
+            if not isinstance(rc, dict):
+                rc = {}
+                vars_map["_fs_read_cache"] = rc
+            rc[cache_key] = sig
 
         return StepResult(
             ok=True,
@@ -494,6 +659,7 @@ class FsWriteStep(StepPlugin):
                 f.write(content)
         else:
             target.write_text(content, encoding="utf-8")
+        _invalidate_read_cache(ctx, target)
 
         return StepResult(
             ok=True,
@@ -565,21 +731,76 @@ class FsEditStep(StepPlugin):
         if not old_text:
             return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error="old_text 不能为空")
 
-        raw = target.read_text(encoding="utf-8", errors="replace")
-        count = raw.count(old_text)
-        if count == 0:
-            return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error=f"在 {rel_path} 中未找到匹配片段")
+        raw_bytes = target.read_bytes()
+        had_crlf = b"\r\n" in raw_bytes
+        raw = raw_bytes.decode("utf-8", errors="replace")
         replace_all = bool(params.get("replace_all"))
-        if count > 1 and not replace_all:
-            return StepResult(
-                ok=False,
-                duration_ms=int((time.monotonic() - t0) * 1000),
-                next_port="fail",
-                error=f"在 {rel_path} 中找到 {count} 处匹配，请提供更多上下文确保唯一性，或设置 replace_all=true",
-            )
+        match_mode = "exact"
 
-        updated = raw.replace(old_text, new_text) if replace_all else raw.replace(old_text, new_text, 1)
-        target.write_text(updated, encoding="utf-8")
+        count = raw.count(old_text)
+        if count > 0:
+            if count > 1 and not replace_all:
+                return StepResult(
+                    ok=False,
+                    duration_ms=int((time.monotonic() - t0) * 1000),
+                    next_port="fail",
+                    error=f"在 {rel_path} 中找到 {count} 处匹配，请提供更多上下文确保唯一性，或设置 replace_all=true",
+                )
+            updated = raw.replace(old_text, new_text) if replace_all else raw.replace(old_text, new_text, 1)
+            replacements = count if replace_all else 1
+        else:
+            # Fallback 1: EOL-normalized match (\r\n -> \n)
+            norm_raw = raw.replace("\r\n", "\n")
+            norm_old = old_text.replace("\r\n", "\n")
+            norm_new = new_text.replace("\r\n", "\n")
+            ec = norm_raw.count(norm_old)
+            if ec > 0:
+                if ec > 1 and not replace_all:
+                    return StepResult(
+                        ok=False,
+                        duration_ms=int((time.monotonic() - t0) * 1000),
+                        next_port="fail",
+                        error=f"在 {rel_path} 中找到 {ec} 处匹配（换行归一化后），请提供更多上下文或设 replace_all=true",
+                    )
+                updated_norm = norm_raw.replace(norm_old, norm_new) if replace_all else norm_raw.replace(norm_old, norm_new, 1)
+                updated = updated_norm.replace("\n", "\r\n") if had_crlf else updated_norm
+                replacements = ec if replace_all else 1
+                match_mode = "eol_normalized"
+            else:
+                # Fallback 2: whitespace-tolerant line-sequence match (ignoring trailing/leading whitespace per line)
+                src_lines = norm_raw.split("\n")
+                old_lines = [ln.strip() for ln in norm_old.split("\n")]
+                while old_lines and old_lines[0] == "":
+                    old_lines.pop(0)
+                while old_lines and old_lines[-1] == "":
+                    old_lines.pop()
+                m = len(old_lines)
+                hit_indices: list[int] = []
+                if m > 0:
+                    for i in range(len(src_lines) - m + 1):
+                        if all(src_lines[i + j].strip() == old_lines[j] for j in range(m)):
+                            hit_indices.append(i)
+                if not hit_indices:
+                    return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error=f"在 {rel_path} 中未找到匹配片段（已尝试换行与空白容错）")
+                if len(hit_indices) > 1 and not replace_all:
+                    return StepResult(
+                        ok=False,
+                        duration_ms=int((time.monotonic() - t0) * 1000),
+                        next_port="fail",
+                        error=f"在 {rel_path} 中找到 {len(hit_indices)} 处空白容错匹配，请提供更多上下文或设 replace_all=true",
+                    )
+                chosen = hit_indices if replace_all else [hit_indices[0]]
+                new_lines_list = norm_new.split("\n")
+                out_lines = list(src_lines)
+                for idx in reversed(chosen):
+                    out_lines[idx : idx + m] = new_lines_list
+                updated_norm = "\n".join(out_lines)
+                updated = updated_norm.replace("\n", "\r\n") if had_crlf else updated_norm
+                replacements = len(chosen)
+                match_mode = "whitespace_tolerant"
+
+        target.write_text(updated, encoding="utf-8", newline="")
+        _invalidate_read_cache(ctx, target)
 
         return StepResult(
             ok=True,
@@ -587,7 +808,8 @@ class FsEditStep(StepPlugin):
             next_port="out",
             actual={
                 "path": target.relative_to(root).as_posix(),
-                "replacements": count if replace_all else 1,
+                "replacements": replacements,
+                "match_mode": match_mode,
             },
         )
 
@@ -659,12 +881,25 @@ class FsGrepStep(StepPlugin):
         max_matches = max(1, int(params.get("max_matches") or 50))
         matches: list[dict[str, Any]] = []
 
-        files = [target] if target.is_file() else sorted(target.rglob("*"))
+        gi_patterns = _load_gitignore_patterns(root)
+        files: list[Path] = []
+        if target.is_file():
+            files.append(target)
+        else:
+            for dirpath, dirnames, filenames in os.walk(target):
+                dp = Path(dirpath)
+                dirnames[:] = sorted(
+                    d for d in dirnames
+                    if not _is_ignored((dp / d).relative_to(root).as_posix(), d, True, gi_patterns)
+                )
+                for fn in sorted(filenames):
+                    fp = dp / fn
+                    rel_f = fp.relative_to(root).as_posix()
+                    if _is_ignored(rel_f, fn, False, gi_patterns):
+                        continue
+                    files.append(fp)
+
         for fp in files:
-            if not fp.is_file():
-                continue
-            if ".git" in fp.parts or "__pycache__" in fp.parts or "node_modules" in fp.parts:
-                continue
             if include_glob and not fnmatch.fnmatch(fp.name, include_glob):
                 continue
             try:

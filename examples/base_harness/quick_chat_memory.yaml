@@ -1,5 +1,5 @@
-id: starter/01_quick_chat_memory
-name: 入门 01 · 对话与长期记忆
+id: base_harness/quick_chat_memory
+name: 对话与长期记忆
 description: 极简白盒对话流：先从项目长期记忆检索相关背景并注入上下文，再交由 Agent 回复，会话自动持久化到 .harness/sessions/。
 mode: once
 vars:
