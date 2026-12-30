@@ -6,6 +6,8 @@ from __future__ import annotations
 import copy
 import json
 import math
+import os
+import tempfile
 import uuid
 from pathlib import Path
 from typing import Any
@@ -251,17 +253,38 @@ def resolve_harness_storage_dir(root_dir: Path, project_id: str = "") -> Path:
     return base / ".harness"
 
 
+def _atomic_write_json(fp: Path, data: dict[str, Any]) -> None:
+    """原子写入 JSON（临时文件 + os.replace），防止并发或中断导致会话文件半写损坏。"""
+    fp.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(data, ensure_ascii=False, indent=2)
+    fd, tmp_path = tempfile.mkstemp(prefix=f".{fp.stem}_", suffix=".tmp", dir=str(fp.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        os.replace(tmp_path, fp)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
 def save_session_context(hctx: dict[str, Any], storage_dir: Path) -> Path:
-    """将运行时上下文序列化到独立 JSON 文件（不写入画布 YAML）。"""
+    """将运行时上下文原子序列化到独立 JSON 文件（不写入画布 YAML）。"""
     sid = _safe_session_name(str(hctx.get("session_id") or ""))
     sessions_dir = Path(storage_dir) / "sessions"
-    sessions_dir.mkdir(parents=True, exist_ok=True)
     snap = copy.deepcopy(hctx)
     # 图拓扑绑定属于画布静态信息，无需持久化到会话 JSON
     if isinstance(snap.get("capabilities"), dict):
         snap["capabilities"]["graph_bindings"] = []
     fp = sessions_dir / f"{sid}.json"
-    fp.write_text(json.dumps(snap, ensure_ascii=False, indent=2), encoding="utf-8")
+    _atomic_write_json(fp, snap)
     return fp
 
 
@@ -471,7 +494,7 @@ def rename_session(root_dir: Path, project_id: str, old_id: str, new_id: str) ->
     if isinstance(raw.get("context"), dict):
         raw["context"]["session_id"] = new_sid
     new_fp = base / f"{new_sid}.json"
-    new_fp.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+    _atomic_write_json(new_fp, raw)
     if new_fp != old_fp:
         old_fp.unlink(missing_ok=True)
     return {"old_id": old_sid, "new_id": new_sid, "session_id": new_sid}
@@ -548,7 +571,7 @@ def update_session_overrides(
                     cmeta.pop("flow_override", None)
                 elif isinstance(flow_override, dict):
                     cmeta["flow_override"] = dict(flow_override)
-    target.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+    _atomic_write_json(target, raw)
     return {
         "session_id": str(raw.get("session_id") or sid),
         "env_override": str(meta.get("env_override") or ""),

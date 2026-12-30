@@ -59,6 +59,7 @@ export interface AgentOutputData {
   context?: {
     messages?: Array<Record<string, any>>;
     system?: Array<Record<string, any>>;
+    meta?: Record<string, any>;
   };
 }
 
@@ -856,21 +857,32 @@ export const AgentWorkbenchModal: React.FC<{
   const usage = data?.usage && typeof data.usage === "object" ? data.usage : null;
   const inTok = usage ? Number(usage.input_tokens ?? usage.prompt_tokens ?? 0) : 0;
   const outTok = usage ? Number(usage.output_tokens ?? usage.completion_tokens ?? 0) : 0;
+  const cachedTok = usage ? Number(usage.cached_tokens ?? 0) : 0;
+  const cacheHitPct = inTok > 0 && cachedTok > 0 ? Math.min(100, Math.round((cachedTok / inTok) * 100)) : 0;
   const totalTok = usage ? Number(usage.total_tokens ?? (inTok + outTok)) : 0;
+  const compactions = Number(data?.context?.meta?.compactions ?? 0);
   const hasUsage = Boolean(usage && (inTok > 0 || outTok > 0 || totalTok > 0));
   const effSystem = (data?.system_prompt || systemPrompt || "").trim();
   const hasSessionContext = Boolean(data?.context && typeof data.context === "object");
 
   // Split context.messages into earlier chronological history + latest real user turn
-  // Internal "[系统提示]" wrap-up/loop-guard nudges are NOT real user prompts.
+  // Internal "[系统提示]" nudges and "[历史对话压缩摘要]" are NOT real user prompts.
   const isSystemNoticeMsg = (m: any): boolean =>
     Boolean(m && m.role === "user" && /^\s*\[系统提示\]/.test(String(m.content || "")));
+  const isCompactionSummaryMsg = (m: any): boolean =>
+    Boolean(m && m.role === "user" && /^\s*\[历史对话压缩摘要\]/.test(String(m.content || "")));
 
   let lastUserIdx = -1;
   if (!pendingUserMsg) {
     for (let i = contextMessages.length - 1; i >= 0; i--) {
       const m = contextMessages[i];
-      if (m && m.role === "user" && String(m.content || "").trim() && !isSystemNoticeMsg(m)) {
+      if (
+        m &&
+        m.role === "user" &&
+        String(m.content || "").trim() &&
+        !isSystemNoticeMsg(m) &&
+        !isCompactionSummaryMsg(m)
+      ) {
         lastUserIdx = i;
         break;
       }
@@ -885,6 +897,7 @@ export const AgentWorkbenchModal: React.FC<{
   type TimelineEntry =
     | { kind: "user"; content: string }
     | { kind: "notice"; content: string }
+    | { kind: "compaction"; content: string }
     | { kind: "assistant"; content: string }
     | { kind: "tool_group"; rounds: number; calls: Array<{ name: string; args: string; result?: string }> };
 
@@ -906,7 +919,9 @@ export const AgentWorkbenchModal: React.FC<{
       if (role === "user") {
         if (!txt) continue;
         flushGroup();
-        if (isSystemNoticeMsg(m)) {
+        if (isCompactionSummaryMsg(m)) {
+          out.push({ kind: "compaction", content: txt });
+        } else if (isSystemNoticeMsg(m)) {
           out.push({ kind: "notice", content: txt });
         } else {
           out.push({ kind: "user", content: txt });
@@ -1011,6 +1026,22 @@ export const AgentWorkbenchModal: React.FC<{
                 ↑{inTok} ↓{outTok} · {totalTok} tok
               </span>
             )}
+            {cacheHitPct > 0 && (
+              <span
+                title={`Prompt 缓存命中 ${cachedTok} / ${inTok} tokens`}
+                className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200/80 text-emerald-700 font-mono text-[10.5px] whitespace-nowrap"
+              >
+                缓存 {cacheHitPct}%
+              </span>
+            )}
+            {compactions > 0 && (
+              <span
+                title="长对话已自动触发安全压缩以保护上下文窗口"
+                className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200/80 text-amber-800 text-[10.5px] font-medium whitespace-nowrap"
+              >
+                已压缩 {compactions} 次
+              </span>
+            )}
             {activeStreaming && (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-blue-700 text-[10.5px] font-medium whitespace-nowrap">
                 <Loader2 className="w-3 h-3 animate-spin" />
@@ -1083,6 +1114,19 @@ export const AgentWorkbenchModal: React.FC<{
                   <User className="w-3.5 h-3.5 text-zinc-600" />
                 </div>
               </div>
+            ) : entry.kind === "compaction" ? (
+              <details
+                key={`hist_cmp_${idx}`}
+                className="rounded-xl border border-amber-200/80 bg-amber-50/50 px-3 py-2 text-[11.5px] text-amber-900"
+              >
+                <summary className="cursor-pointer select-none font-medium text-[11px] flex items-center gap-1.5">
+                  <Database className="w-3 h-3 text-amber-600 shrink-0" />
+                  历史对话压缩摘要 · 点击展开查看保留内容
+                </summary>
+                <div className="mt-2 pt-2 border-t border-amber-200/70 whitespace-pre-wrap leading-relaxed text-[11px] text-zinc-700">
+                  {entry.content.replace(/^\s*\[历史对话压缩摘要\]\s*/, "")}
+                </div>
+              </details>
             ) : entry.kind === "notice" ? (
               <div key={`hist_n_${idx}`} className="flex justify-center">
                 <div className="max-w-[90%] rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-[11px] text-amber-800">
@@ -1338,7 +1382,10 @@ export const AgentReplyView: React.FC<{
   const usage = data.usage && typeof data.usage === "object" ? data.usage : null;
   const inTok = usage ? Number(usage.input_tokens ?? usage.prompt_tokens ?? 0) : 0;
   const outTok = usage ? Number(usage.output_tokens ?? usage.completion_tokens ?? 0) : 0;
+  const cachedTok = usage ? Number(usage.cached_tokens ?? 0) : 0;
+  const cacheHitPct = inTok > 0 && cachedTok > 0 ? Math.min(100, Math.round((cachedTok / inTok) * 100)) : 0;
   const totalTok = usage ? Number(usage.total_tokens ?? (inTok + outTok)) : 0;
+  const compactions = Number(data.context?.meta?.compactions ?? 0);
   const hasUsage = Boolean(usage && (inTok > 0 || outTok > 0 || totalTok > 0));
   const stopInfo = data.stop_reason ? STOP_REASON_LABELS[data.stop_reason] : null;
 
@@ -1416,6 +1463,22 @@ export const AgentReplyView: React.FC<{
               <span>
                 总计 <strong className="text-violet-700">{totalTok}</strong> tok
               </span>
+              {cacheHitPct > 0 && (
+                <span
+                  title={`Prompt 缓存命中 ${cachedTok} / ${inTok} tokens`}
+                  className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200/80 text-emerald-700 text-[10px]"
+                >
+                  缓存 {cacheHitPct}%
+                </span>
+              )}
+              {compactions > 0 && (
+                <span
+                  title="长对话已自动触发安全压缩"
+                  className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200/80 text-amber-800 text-[10px] font-sans font-medium"
+                >
+                  已压缩 {compactions} 次
+                </span>
+              )}
             </div>
             {onTogglePinToken && (
               <button

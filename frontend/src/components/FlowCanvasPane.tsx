@@ -13,6 +13,7 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useEdgesState,
+  useNodesInitialized,
   useNodesState,
   useReactFlow,
   useStore,
@@ -474,6 +475,33 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   const lastLoadedHarnessSessionRef = useRef<string>("");
   const lastHandledNewSessionSeqRef = useRef<number>(0);
   const lastFittedFlowRef = useRef<string>("");
+  const nodesInitialized = useNodesInitialized();
+
+  // 等节点真实尺寸完成测量且画布容器宽/高稳定后执行一次 fitView（彻底解决整页硬刷新恢复旧 Tab 时偏移）
+  useEffect(() => {
+    const targetKey = `${projectId}:${flowId}:${activeSessionId || "flow"}`;
+    if (!nodesInitialized || nodes.length === 0) return;
+    if (lastFittedFlowRef.current === targetKey) return;
+    const el = canvasWrapRef.current;
+    if (!el) return;
+    const runFitIfReady = () => {
+      if (lastFittedFlowRef.current === targetKey) return;
+      if (el.clientWidth > 60 && el.clientHeight > 60) {
+        lastFittedFlowRef.current = targetKey;
+        window.requestAnimationFrame(() => {
+          fitView({ padding: 0.22, duration: 0 });
+        });
+      }
+    };
+    runFitIfReady();
+    if (lastFittedFlowRef.current === targetKey || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      runFitIfReady();
+      if (lastFittedFlowRef.current === targetKey) ro.disconnect();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [nodesInitialized, nodes.length, projectId, flowId, activeSessionId, fitView]);
 
   const atomMap = useMemo(() => {
     const m = new Map<string, StepMeta>();
@@ -981,22 +1009,6 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         setExternalDiskChanged(false);
         setPast([]);
         setFuture([]);
-        if (rfNodes.length > 0 && lastFittedFlowRef.current !== `${projectId}:${flowId}:${activeSessionId || "flow"}`) {
-          const targetKey = `${projectId}:${flowId}:${activeSessionId || "flow"}`;
-          let tries = 0;
-          const tryFit = () => {
-            if (!alive) return;
-            const w = canvasWrapRef.current?.clientWidth || 0;
-            const h = canvasWrapRef.current?.clientHeight || 0;
-            if (w > 60 && h > 60) {
-              fitView({ padding: 0.22, duration: 0 });
-              lastFittedFlowRef.current = targetKey;
-              return;
-            }
-            if (tries++ < 12) window.setTimeout(tryFit, 60);
-          };
-          window.setTimeout(tryFit, 60);
-        }
       })
       .catch((err) => {
         if (alive) showToast(`加载失败: ${err.message}`);
