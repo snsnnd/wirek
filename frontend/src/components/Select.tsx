@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown } from "lucide-react";
 
@@ -43,7 +43,7 @@ export const Select: React.FC<SelectProps> = ({
     top: number;
     width: number;
     maxHeight: number;
-  }>({ left: 0, top: 0, width: 180, maxHeight: 280 });
+  } | null>(null);
 
   const selectedIdx = useMemo(
     () => options.findIndex((o) => o.value === value),
@@ -97,7 +97,7 @@ export const Select: React.FC<SelectProps> = ({
     };
   }, [open]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     updatePos();
     if (selectedIdx >= 0) {
@@ -140,6 +140,7 @@ export const Select: React.FC<SelectProps> = ({
     if (!open) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter" || e.key === " ") {
         e.preventDefault();
+        updatePos();
         setOpen(true);
       }
       return;
@@ -202,6 +203,7 @@ export const Select: React.FC<SelectProps> = ({
         disabled={disabled}
         onClick={() => {
           if (disabled) return;
+          if (!open) updatePos();
           setOpen((v) => !v);
         }}
         onKeyDown={onButtonKeyDown}
@@ -216,6 +218,7 @@ export const Select: React.FC<SelectProps> = ({
         />
       </button>
       {open &&
+        pos &&
         createPortal(
           <div
             ref={menuRef}
