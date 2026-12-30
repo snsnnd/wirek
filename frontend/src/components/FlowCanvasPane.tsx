@@ -2514,6 +2514,39 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     [nodes, inspectedNodeId]
   );
 
+  // 单击选中节点时计算上下游连通集合，其余无关节点/连线/浮窗自动虚化
+  const focusConnectedIds = useMemo<Set<string> | null>(() => {
+    if (!selectedNodeId) return null;
+    const upAdj = new Map<string, string[]>();
+    const downAdj = new Map<string, string[]>();
+    for (const e of edges) {
+      const d = downAdj.get(e.source) || [];
+      d.push(e.target);
+      downAdj.set(e.source, d);
+      const u = upAdj.get(e.target) || [];
+      u.push(e.source);
+      upAdj.set(e.target, u);
+    }
+    const connected = new Set<string>([selectedNodeId]);
+    const walk = (adj: Map<string, string[]>) => {
+      const q = [selectedNodeId];
+      const seen = new Set<string>([selectedNodeId]);
+      while (q.length > 0) {
+        const cur = q.shift()!;
+        for (const nxt of adj.get(cur) || []) {
+          if (!seen.has(nxt)) {
+            seen.add(nxt);
+            connected.add(nxt);
+            q.push(nxt);
+          }
+        }
+      }
+    };
+    walk(upAdj);
+    walk(downAdj);
+    return connected;
+  }, [selectedNodeId, edges]);
+
   const ctxMenuNode = useMemo(
     () => (nodeCtxMenu ? nodes.find((n) => n.id === nodeCtxMenu.nodeId) || null : null),
     [nodes, nodeCtxMenu]
@@ -4526,29 +4559,18 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         <ReactFlow
           nodes={nodes.map((n) => {
             const st = nodeOutputs[n.id];
-            const effProv = resolveEffectiveProvider(n.data?.params, flowDoc?.vars, st?.actual);
-            const decorations = resolveNodeDecorations({
-              nodeId: n.id,
-              action: String(n.data?.action || ""),
-              params: n.data?.params || {},
-              status: String(n.data?.status || "idle"),
-              effectiveProvider: effProv,
-              latestOutput: st?.actual && typeof st.actual === "object" ? st.actual : null,
-              durationMs: typeof st?.duration_ms === "number" ? st.duration_ms : undefined,
-              isQuotaHidden: hiddenQuotaNodeIds.includes(n.id),
-              siwcQuota,
-              onOpenSiwcQuota: () => {
-                setSiwcQuotaOpen(true);
-                void refreshSiwcQuota();
-              },
-            });
+            const isDimmed = Boolean(focusConnectedIds && !focusConnectedIds.has(n.id));
             return {
               ...n,
+              style: {
+                ...(n.style || {}),
+                opacity: isDimmed ? 0.22 : 1,
+                transition: "opacity 160ms ease",
+              },
               data: {
                 ...n.data,
                 hasOutput: Boolean(st),
                 liveActivity: nodeLiveActivity[n.id] || "",
-                decorations,
                 onOpenContextMenu: (ev: React.MouseEvent) => {
                   const nodeEl = (ev.target as HTMLElement | null)?.closest?.(
                     ".react-flow__node"
@@ -4593,7 +4615,11 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                   : e.label;
               const activeStroke = isHook ? "#d97706" : "#7c3aed";
               const baseStyle = e.style || { stroke: "#94a3b8", strokeWidth: 1.75 };
-              const computedStyle = isLiveActive
+              const edgeDimmed = Boolean(
+                focusConnectedIds &&
+                  (!focusConnectedIds.has(e.source) || !focusConnectedIds.has(e.target))
+              );
+              const computedStyleRaw = isLiveActive
                 ? {
                     ...baseStyle,
                     stroke: activeStroke,
@@ -4606,6 +4632,11 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                 : isSel
                   ? { ...baseStyle, stroke: "#4f46e5", strokeWidth: 2.5 }
                   : baseStyle;
+              const computedStyle = {
+                ...computedStyleRaw,
+                opacity: edgeDimmed ? 0.14 : 1,
+                transition: "opacity 160ms ease",
+              };
               const computedMarkerEnd = isLiveActive
                 ? { type: MarkerType.ArrowClosed, color: activeStroke }
                 : isSel
@@ -4624,6 +4655,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                   siblingCount: group.length,
                   isLiveActive,
                   callCount,
+                  isDimmed: edgeDimmed,
                 },
                 style: computedStyle,
                 markerEnd: computedMarkerEnd,
@@ -4715,10 +4747,12 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
             {nodes.map((n) => {
               const nid = n.id;
               const internal = nodeLookup?.get?.(nid) as any;
+              // 顶层节点在自动布局/撤销/翻转后会立刻更新 n.position，
+              // 而 nodeLookup.positionAbsolute 可能滞后一拍；仅拖拽中或有 parentId 时优先用 positionAbsolute。
               const pos =
-                internal?.internals?.positionAbsolute ||
-                internal?.position ||
-                n.position;
+                internal?.dragging || n.parentId
+                  ? internal?.internals?.positionAbsolute || internal?.position || n.position
+                  : n.position;
               const nodeW = Math.max(
                 220,
                 internal?.measured?.width || n.measured?.width || 240
@@ -4801,6 +4835,82 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                         <span>Token · 待运行</span>
                       </button>
                     ),
+                });
+              }
+              // 动态/扩展装饰徽章统一外置到 NodeBottomStack（卡片本体保持干净定高）
+              const effProv = resolveEffectiveProvider(n.data?.params, flowDoc?.vars, st?.actual);
+              const nodeDecorations = resolveNodeDecorations({
+                nodeId: nid,
+                action: String(n.data?.action || ""),
+                params: n.data?.params || {},
+                status: String(n.data?.status || "idle"),
+                effectiveProvider: effProv,
+                latestOutput: st?.actual && typeof st.actual === "object" ? st.actual : null,
+                durationMs: typeof st?.duration_ms === "number" ? st.duration_ms : undefined,
+                isQuotaHidden: hiddenQuotaNodeIds.includes(nid),
+                siwcQuota,
+                onOpenSiwcQuota: () => {
+                  setSiwcQuotaOpen(true);
+                  void refreshSiwcQuota();
+                },
+              });
+              if (nodeDecorations.length > 0) {
+                stackItems.push({
+                  key: "decorations",
+                  order: NODE_BOTTOM_ORDER.DECORATIONS,
+                  content: (
+                    <div
+                      data-node-bottom-slot="true"
+                      className="flex flex-wrap items-center justify-center gap-1 max-w-full"
+                    >
+                      {nodeDecorations.map((dec) => (
+                        <button
+                          key={dec.id}
+                          type="button"
+                          title={dec.title || dec.label}
+                          onPointerDown={(e) => {
+                            if (dec.onClick) e.stopPropagation();
+                          }}
+                          onMouseDown={(e) => {
+                            if (dec.onClick) e.stopPropagation();
+                          }}
+                          onClick={(e) => {
+                            if (!dec.onClick) return;
+                            e.stopPropagation();
+                            dec.onClick();
+                          }}
+                          className={`nodrag nopan inline-flex items-center gap-1 px-2 py-0.5 rounded-full border shadow-xs text-[10px] font-mono leading-none max-w-full transition-colors ${
+                            dec.onClick ? "cursor-pointer" : "cursor-default"
+                          } ${
+                            dec.tone === "danger"
+                              ? "bg-rose-50/95 border-rose-200 text-rose-700 hover:bg-rose-100"
+                              : dec.tone === "warn"
+                              ? "bg-amber-50/95 border-amber-200 text-amber-800 hover:bg-amber-100"
+                              : dec.tone === "info"
+                              ? "bg-sky-50/95 border-sky-200 text-sky-700 hover:bg-sky-100"
+                              : dec.tone === "ok"
+                              ? "bg-emerald-50/95 border-emerald-200 text-emerald-700 hover:bg-emerald-100"
+                              : "bg-slate-50/95 border-slate-200 text-slate-600 hover:bg-slate-100"
+                          }`}
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                              dec.tone === "danger"
+                                ? "bg-rose-500"
+                                : dec.tone === "warn"
+                                ? "bg-amber-500"
+                                : dec.tone === "info"
+                                ? "bg-sky-500"
+                                : dec.tone === "ok"
+                                ? "bg-emerald-500"
+                                : "bg-slate-400"
+                            }`}
+                          />
+                          <span className="truncate">{dec.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  ),
                 });
               }
               if (pinnedBelowNodeIds.includes(nid)) {
@@ -4894,6 +5004,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                   width={nodeW}
                   height={nodeH}
                   placement={n.data.flipY ? "top" : "bottom"}
+                  dimmed={Boolean(focusConnectedIds && !focusConnectedIds.has(nid))}
                   items={stackItems}
                 />
               );

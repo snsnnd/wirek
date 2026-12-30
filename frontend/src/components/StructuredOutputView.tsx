@@ -1537,11 +1537,12 @@ export const StructuredOutputView: React.FC<StructuredOutputViewProps> = ({
   const metricEntries = Object.entries(metrics || {}).filter(([mk]) =>
     agentOutput ? mk !== "duration_ms" && mk !== "total_tokens" : true
   );
+  const isCompactViewMode = Boolean(compact && (agentOutput || hasExplicitViews));
 
   return (
     <div className="space-y-2">
       {/* Toolbar: clean domain tabs (no redundant 结构化 / JSON tabs) + copy */}
-      {!isCompactAgentMode && (hasExplicitViews || agentOutput || images.length > 0 || charts.length > 0 || branch) && (
+      {!isCompactViewMode && (hasExplicitViews || agentOutput || images.length > 0 || charts.length > 0 || branch) && (
         <div className="flex items-center justify-between gap-2 flex-nowrap">
           <div className="inline-flex items-center rounded-md bg-zinc-200/70 p-0.5 text-[10.5px] shrink-0">
             {hasExplicitViews && (
@@ -1643,7 +1644,7 @@ export const StructuredOutputView: React.FC<StructuredOutputViewProps> = ({
       )}
 
       {/* Metrics Chips */}
-      {!isCompactAgentMode && metricEntries.length > 0 && (
+      {!isCompactViewMode && metricEntries.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
           {metricEntries.map(([mk, mv]) => (
             <span
@@ -1662,7 +1663,7 @@ export const StructuredOutputView: React.FC<StructuredOutputViewProps> = ({
 
       {/* Output Body */}
       {mode === "views" && hasExplicitViews && !isCompactAgentMode ? (
-        <OutputViewsRenderer views={explicitViews!} ctx={{ onCopied }} />
+        <OutputViewsRenderer views={explicitViews!} ctx={{ onCopied, compact }} />
       ) : mode === "agent" && agentOutput ? (
         <AgentReplyView
           data={agentOutput}

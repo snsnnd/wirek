@@ -32,6 +32,7 @@ export function PortSmoothStepEdge(props: EdgeProps) {
     siblingCount?: number;
     isLiveActive?: boolean;
     callCount?: number;
+    isDimmed?: boolean;
   };
   const siblingCount = Number(meta.siblingCount || 1);
   const siblingIndex = Number(meta.siblingIndex || 0);
@@ -71,6 +72,8 @@ export function PortSmoothStepEdge(props: EdgeProps) {
               position: "absolute",
               transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
               pointerEvents: "none",
+              opacity: meta.isDimmed ? 0.14 : 1,
+              transition: "opacity 160ms ease",
             }}
             className={`px-1.5 py-0.5 rounded text-[10px] font-medium leading-none border shadow-xs whitespace-nowrap transition-colors ${portBadgeClasses(
               port,

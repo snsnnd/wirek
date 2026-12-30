@@ -11,20 +11,33 @@ export interface OutputViewSpec {
 
 export interface ViewRenderContext {
   onCopied?: (text: string) => void;
+  /** Compact popup mode (below-node popup / detached output / pinned dock). */
+  compact?: boolean;
 }
 
 export type ViewRenderer = React.FC<{ view: OutputViewSpec; ctx: ViewRenderContext }>;
 
-const _viewRegistry = new Map<string, ViewRenderer>();
-
-export function registerViewRenderer(kind: string, renderer: ViewRenderer): void {
-  const k = String(kind || "").trim();
-  if (!k) return;
-  _viewRegistry.set(k, renderer);
+interface RegisteredViewEntry {
+  renderer: ViewRenderer;
+  compactRenderer?: ViewRenderer;
 }
 
-export function getViewRenderer(kind: string): ViewRenderer | undefined {
-  return _viewRegistry.get(String(kind || "").trim());
+const _viewRegistry = new Map<string, RegisteredViewEntry>();
+
+export function registerViewRenderer(
+  kind: string,
+  renderer: ViewRenderer,
+  options?: { compactRenderer?: ViewRenderer }
+): void {
+  const k = String(kind || "").trim();
+  if (!k) return;
+  _viewRegistry.set(k, { renderer, compactRenderer: options?.compactRenderer });
+}
+
+export function getViewRenderer(kind: string, compact = false): ViewRenderer | undefined {
+  const entry = _viewRegistry.get(String(kind || "").trim());
+  if (!entry) return undefined;
+  return compact && entry.compactRenderer ? entry.compactRenderer : entry.renderer;
 }
 
 export function listRegisteredViewKinds(): string[] {
@@ -446,11 +459,135 @@ const HarnessTodoViewRenderer: ViewRenderer = ({ view }) => {
   );
 };
 
+// --- Compact Popup Renderers（固定输出浮窗 / 独立输出窗 / 看板精简核心视图） ---
+
+const NotifyMailboxCompactRenderer: ViewRenderer = ({ view }) => {
+  const messages: Array<Record<string, any>> = Array.isArray(view.data?.messages) ? view.data.messages : [];
+  if (messages.length === 0) {
+    return <div className="text-[10.5px] text-zinc-400 italic">暂无新消息</div>;
+  }
+  return (
+    <div className="space-y-1.5">
+      {messages.slice(0, 3).map((m, idx) => (
+        <div key={String(m.message_id || idx)} className="bg-white border border-zinc-200/80 rounded-lg px-2.5 py-1.5 space-y-0.5">
+          <div className="text-[11px] font-semibold text-zinc-800 truncate">
+            {String(m.subject || "(无主题)")}
+          </div>
+          {m.body && (
+            <div className="text-[10.5px] text-zinc-600 whitespace-pre-wrap break-words leading-snug line-clamp-4">
+              {String(m.body)}
+            </div>
+          )}
+        </div>
+      ))}
+      {messages.length > 3 && (
+        <div className="text-[10px] text-zinc-400 text-right">还有 {messages.length - 3} 条…</div>
+      )}
+    </div>
+  );
+};
+
+const HarnessArbitrateCompactRenderer: ViewRenderer = ({ view }) => {
+  const d = view.data || {};
+  const isPass = d.decision === "pass";
+  const conflicts: Array<{ file: string; branches: string[] }> = Array.isArray(d.conflicts) ? d.conflicts : [];
+  return (
+    <div className="bg-white border border-zinc-200/80 rounded-lg px-2.5 py-1.5 space-y-1 text-[11px]">
+      <div className="flex items-center justify-between gap-2">
+        <span className={`inline-flex items-center gap-1 font-semibold ${isPass ? "text-emerald-700" : "text-rose-700"}`}>
+          <span className={`w-1.5 h-1.5 rounded-full ${isPass ? "bg-emerald-500" : "bg-rose-500"}`} />
+          {isPass ? "通过" : "未通过"}
+        </span>
+        <span className="font-mono text-[10px] text-zinc-500">
+          {Number(d.passed_count ?? 0)}/{Number(d.total_count ?? 0)} · {String(d.strategy || "all_pass")}
+        </span>
+      </div>
+      {conflicts.length > 0 && (
+        <div className="space-y-0.5 pt-0.5 border-t border-zinc-100">
+          {conflicts.slice(0, 3).map((c, i) => (
+            <div key={`${c.file}_${i}`} className="text-[10px] font-mono text-amber-800 truncate" title={c.file}>
+              冲突: {c.file}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const HarnessGoalCompactRenderer: ViewRenderer = ({ view }) => {
+  const raw = view.data || {};
+  const g = raw.goal !== undefined ? raw.goal : raw;
+  if (!g || typeof g !== "object" || !g.objective) {
+    return <div className="text-[10.5px] text-zinc-400 italic">（未设定目标）</div>;
+  }
+  const criteria: string[] = Array.isArray(g.acceptance_criteria) ? g.acceptance_criteria : [];
+  return (
+    <div className="bg-white border border-zinc-200/80 rounded-lg px-2.5 py-2 space-y-1">
+      <div className="text-[11px] font-medium text-zinc-900 leading-snug">
+        {String(g.objective)}
+      </div>
+      {criteria.length > 0 && (
+        <ul className="space-y-0.5 pt-0.5">
+          {criteria.slice(0, 3).map((c, idx) => (
+            <li key={idx} className="text-[10px] text-zinc-600 flex items-start gap-1.5 leading-snug">
+              <span className="mt-1.5 w-1 h-1 rounded-full bg-emerald-500 shrink-0" />
+              <span>{String(c)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+};
+
+const HarnessTodoCompactRenderer: ViewRenderer = ({ view }) => {
+  const d = view.data || {};
+  const items: Array<Record<string, any>> = Array.isArray(d.items) ? d.items : [];
+  const dotOf = (st: string) =>
+    st === "done"
+      ? "bg-emerald-500"
+      : st === "in_progress"
+        ? "bg-indigo-500"
+        : st === "blocked"
+          ? "bg-amber-500"
+          : "bg-zinc-400";
+  if (items.length === 0) {
+    return <div className="text-[10.5px] text-zinc-400 italic">（暂无任务）</div>;
+  }
+  return (
+    <div className="bg-white border border-zinc-200/80 rounded-lg px-2.5 py-1.5 space-y-1">
+      {items.map((it, idx) => {
+        const st = String(it.status || "pending");
+        return (
+          <div key={String(it.id || idx)} className="flex items-center gap-1.5 text-[10.5px] min-w-0">
+            <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotOf(st)}`} />
+            <span
+              className={`truncate ${st === "done" ? "text-zinc-400 line-through" : "text-zinc-800"}`}
+              title={String(it.title || it.id || "")}
+            >
+              {String(it.title || it.id || `task_${idx + 1}`)}
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+
 registerViewRenderer("kv", KvViewRenderer);
-registerViewRenderer("notify_mailbox", NotifyMailboxViewRenderer);
-registerViewRenderer("harness_arbitrate", HarnessArbitrateViewRenderer);
-registerViewRenderer("harness_goal", HarnessGoalViewRenderer);
-registerViewRenderer("harness_todo", HarnessTodoViewRenderer);
+registerViewRenderer("notify_mailbox", NotifyMailboxViewRenderer, {
+  compactRenderer: NotifyMailboxCompactRenderer,
+});
+registerViewRenderer("harness_arbitrate", HarnessArbitrateViewRenderer, {
+  compactRenderer: HarnessArbitrateCompactRenderer,
+});
+registerViewRenderer("harness_goal", HarnessGoalViewRenderer, {
+  compactRenderer: HarnessGoalCompactRenderer,
+});
+registerViewRenderer("harness_todo", HarnessTodoViewRenderer, {
+  compactRenderer: HarnessTodoCompactRenderer,
+});
 registerViewRenderer("table", TableViewRenderer);
 registerViewRenderer("code", CodeViewRenderer);
 registerViewRenderer("markdown", MarkdownViewRenderer);
@@ -460,28 +597,32 @@ registerViewRenderer("json", JsonViewRenderer);
 export const OutputViewsRenderer: React.FC<{
   views: OutputViewSpec[];
   ctx?: ViewRenderContext;
-}> = ({ views, ctx = {} }) => (
-  <div className="space-y-2.5">
-    {views.map((v, idx) => {
-      const Renderer = getViewRenderer(v.kind) || JsonViewRenderer;
-      const effectiveView = getViewRenderer(v.kind)
-        ? v
-        : { ...v, data: v.fallback !== undefined ? v.fallback : v.data };
-      return (
-        <div key={`${v.kind}_${idx}`} className="space-y-1">
-          {v.title && (
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[10.5px] font-semibold text-zinc-600">{v.title}</span>
-              <span className="text-[9.5px] font-mono px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-400">
-                {v.kind}
-              </span>
-            </div>
-          )}
-          <ViewErrorBoundary view={v}>
-            <Renderer view={effectiveView} ctx={ctx} />
-          </ViewErrorBoundary>
-        </div>
-      );
-    })}
-  </div>
-);
+}> = ({ views, ctx = {} }) => {
+  const isCompact = Boolean(ctx.compact);
+  return (
+    <div className={isCompact ? "space-y-1.5" : "space-y-2.5"}>
+      {views.map((v, idx) => {
+        const resolved = getViewRenderer(v.kind, isCompact);
+        const Renderer = resolved || JsonViewRenderer;
+        const effectiveView = resolved
+          ? v
+          : { ...v, data: v.fallback !== undefined ? v.fallback : v.data };
+        return (
+          <div key={`${v.kind}_${idx}`} className={isCompact ? "" : "space-y-1"}>
+            {!isCompact && v.title && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10.5px] font-semibold text-zinc-600">{v.title}</span>
+                <span className="text-[9.5px] font-mono px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-400">
+                  {v.kind}
+                </span>
+              </div>
+            )}
+            <ViewErrorBoundary view={v}>
+              <Renderer view={effectiveView} ctx={ctx} />
+            </ViewErrorBoundary>
+          </div>
+        );
+      })}
+    </div>
+  );
+};

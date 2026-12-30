@@ -19,6 +19,8 @@ export interface NodeBottomStackProps {
   gap?: number;
   /** "bottom" (default) mounts below the node; "top" mounts above (used when flipY flips top ports downward). */
   placement?: "bottom" | "top";
+  /** Dim stack in lockstep with parent node when focus highlighting an unrelated node. */
+  dimmed?: boolean;
 }
 
 /**
@@ -30,6 +32,7 @@ export interface NodeBottomStackProps {
  */
 export const NODE_BOTTOM_ORDER = {
   STATUS: 10,
+  DECORATIONS: 15,
   PINNED_OUTPUT: 20,
   // 预留：30 ~ 90 可用于后续节点级浮层/提示
 } as const;
@@ -43,6 +46,7 @@ export const NodeBottomStack: React.FC<NodeBottomStackProps> = ({
   items,
   gap = 4,
   placement = "bottom",
+  dimmed = false,
 }) => {
   const ordered = items
     .filter((it) => it.content !== null && it.content !== undefined)
@@ -61,7 +65,9 @@ export const NodeBottomStack: React.FC<NodeBottomStackProps> = ({
           ? `translate(${x}px, ${y - 8}px) translateY(-100%)`
           : `translate(${x}px, ${y + height + 8}px)`,
         width: `${width}px`,
-        pointerEvents: "all",
+        pointerEvents: dimmed ? "none" : "all",
+        opacity: dimmed ? 0.22 : 1,
+        transition: "opacity 160ms ease",
       }}
       className="nodrag nopan z-10 flex flex-col items-center"
     >

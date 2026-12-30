@@ -126,6 +126,222 @@ def _assemble_context_prompt(
     return "\n\n---\n\n".join(sections)
 
 
+def _extract_harness_context_blocks(context_obj: dict[str, Any], *, include_messages: bool) -> list[str]:
+    """兼容读取上游 harness.context 输出（或直接传入的 hctx dict）中的系统规则与近期对话摘要。"""
+    hctx = context_obj.get("context") if isinstance(context_obj.get("context"), dict) else context_obj
+    if not isinstance(hctx, dict):
+        return []
+    blocks: list[str] = []
+    raw_sys = hctx.get("system")
+    if isinstance(raw_sys, list):
+        for item in raw_sys:
+            if isinstance(item, str) and item.strip():
+                blocks.append(item.strip())
+            elif isinstance(item, dict):
+                txt = str(item.get("text") or item.get("content") or "").strip()
+                if txt:
+                    blocks.append(txt)
+    if include_messages and isinstance(hctx.get("messages"), list):
+        lines: list[str] = []
+        total_len = 0
+        for msg in reversed(hctx["messages"]):
+            if not isinstance(msg, dict):
+                continue
+            role = str(msg.get("role") or "").strip().lower()
+            if role not in ("user", "assistant"):
+                continue
+            raw_c = msg.get("content")
+            if isinstance(raw_c, list):
+                txt = " ".join(
+                    str(p.get("text") or "") for p in raw_c if isinstance(p, dict) and p.get("text")
+                ).strip()
+            else:
+                txt = str(raw_c or "").strip()
+            if not txt:
+                continue
+            if len(txt) > 500:
+                txt = txt[:500] + "…"
+            line = f"- **{role}**: {txt}"
+            if total_len + len(line) > 2400 or len(lines) >= 6:
+                break
+            lines.append(line)
+            total_len += len(line)
+        if lines:
+            lines.reverse()
+            blocks.append("## 上游会话摘要（来自 harness.context）\n" + "\n".join(lines))
+    return blocks
+
+
+def _collect_cap_attachments(
+    owner_nid: str,
+    graph: dict[str, Any] | None,
+    root_dir: Path,
+    reg: PluginRegistry,
+    *,
+    project_id: str = "",
+) -> dict[str, Any]:
+    """扫描挂在 agent_control.run 顶部 `cap` 端口的 Skill / MCP / Kit / 工具包子流程 / 原子工具，编译为提示词块与 MCP Server 配置。"""
+    result: dict[str, Any] = {
+        "system_blocks": [],
+        "mcp_servers": {},
+        "skills": [],
+        "tools": [],
+        "kits": [],
+    }
+    if not owner_nid or not isinstance(graph, dict):
+        return result
+
+    raw_nodes = graph.get("nodes") or {}
+    if isinstance(raw_nodes, list):
+        node_map: dict[str, dict[str, Any]] = {
+            str(n.get("id") or ""): n for n in raw_nodes if isinstance(n, dict) and n.get("id")
+        }
+    elif isinstance(raw_nodes, dict):
+        node_map = {str(k): v for k, v in raw_nodes.items() if isinstance(v, dict)}
+    else:
+        return result
+    raw_edges = [e for e in (graph.get("edges") or []) if isinstance(e, dict)]
+
+    # 收集从 owner_nid 的 cap 口出发的直接目标
+    start_targets: list[str] = []
+    for e in raw_edges:
+        if str(e.get("from") or "") == owner_nid and str(e.get("port") or "") == "cap":
+            tid = str(e.get("to") or "").strip()
+            if tid and tid in node_map and tid not in start_targets:
+                start_targets.append(tid)
+    if not start_targets:
+        return result
+
+    visited_flows: set[str] = set()
+    skill_names: list[str] = []
+    inline_skill_docs: list[dict[str, str]] = []
+    tool_hints: list[str] = []
+    kit_labels: list[str] = []
+    mcp_servers: dict[str, dict[str, Any]] = {}
+
+    def _walk_graph(cur_nodes: dict[str, dict[str, Any]], cur_edges: list[dict[str, Any]], roots: list[str], prefix: str = "") -> None:
+        out_adj: dict[str, list[str]] = {}
+        for e in cur_edges:
+            port = str(e.get("port") or "out")
+            if port in ("out", "pass", "cap"):
+                src = str(e.get("from") or "")
+                dst = str(e.get("to") or "")
+                if src and dst and dst in cur_nodes:
+                    out_adj.setdefault(src, []).append(dst)
+
+        queue = list(roots)
+        seen: set[str] = set()
+        while queue:
+            nid = queue.pop(0)
+            if nid in seen:
+                continue
+            seen.add(nid)
+            nd = cur_nodes.get(nid) or {}
+            action = str(nd.get("action") or "").strip()
+            params = nd.get("params") if isinstance(nd.get("params"), dict) else {}
+            label = str(nd.get("label") or action or nid).strip()
+
+            if action == "harness.skill":
+                sk_single = str(params.get("skill") or params.get("skill_name") or params.get("name") or "").strip()
+                sk_list = params.get("skills") if isinstance(params.get("skills"), list) else []
+                names_here = [sk_single] if sk_single else []
+                names_here.extend(str(s).strip() for s in sk_list if str(s).strip())
+                inline_content = str(params.get("content") or "").strip()
+                if inline_content:
+                    inline_skill_docs.append({
+                        "name": sk_single or label,
+                        "source": f"node:{prefix}{nid}",
+                        "content": inline_content,
+                    })
+                for nm in names_here:
+                    if nm and nm not in skill_names:
+                        skill_names.append(nm)
+            elif action == "harness.mcp":
+                srv_name = str(params.get("name") or params.get("server_name") or nid).strip()
+                cmd = str(params.get("command") or "").strip()
+                url = str(params.get("url") or "").strip()
+                if cmd:
+                    srv_cfg: dict[str, Any] = {
+                        "command": cmd,
+                        "args": [str(a) for a in (params.get("args") or []) if str(a) != ""],
+                    }
+                    if isinstance(params.get("env"), dict) and params["env"]:
+                        srv_cfg["env"] = {str(k): str(v) for k, v in params["env"].items()}
+                    mcp_servers[srv_name] = srv_cfg
+                elif url:
+                    mcp_servers[srv_name] = {"url": url}
+                mcp_tools_param = params.get("tools")
+                if isinstance(mcp_tools_param, list) and mcp_tools_param:
+                    for t in mcp_tools_param:
+                        ts = str(t).strip()
+                        if ts and ts not in tool_hints:
+                            tool_hints.append(ts)
+                else:
+                    desc = str(params.get("description") or label).strip()
+                    hint = f"MCP:{srv_name}" + (f" ({desc})" if desc and desc != srv_name else "")
+                    if hint not in tool_hints:
+                        tool_hints.append(hint)
+            elif action == "harness.kit":
+                if label and label not in kit_labels:
+                    kit_labels.append(label)
+                desc = str(params.get("description") or "").strip()
+                if desc:
+                    inline_skill_docs.append({
+                        "name": f"Kit: {label}",
+                        "source": f"kit:{prefix}{nid}",
+                        "content": desc,
+                    })
+            elif action == "control.call_flow":
+                flow_id = str(params.get("flow_id") or "").strip()
+                if flow_id and flow_id not in visited_flows:
+                    visited_flows.add(flow_id)
+                    try:
+                        from ..harness.flow_runner import _load_plan
+                        sub_plan = _load_plan(flow_id, root_dir=root_dir, project_id=project_id)
+                    except Exception:
+                        sub_plan = None
+                    if isinstance(sub_plan, dict):
+                        sub_raw_nodes = sub_plan.get("nodes") or []
+                        sub_nodes = {
+                            str(sn.get("id") or ""): sn
+                            for sn in sub_raw_nodes
+                            if isinstance(sn, dict) and sn.get("id")
+                        }
+                        sub_edges = [se for se in (sub_plan.get("edges") or []) if isinstance(se, dict)]
+                        in_deg: dict[str, int] = {k: 0 for k in sub_nodes}
+                        for se in sub_edges:
+                            dst = str(se.get("to") or "")
+                            if dst in in_deg:
+                                in_deg[dst] += 1
+                        sub_roots = [k for k, d in in_deg.items() if d == 0] or list(sub_nodes.keys())
+                        _walk_graph(sub_nodes, sub_edges, sub_roots, prefix=f"{flow_id}/")
+            elif action:
+                step_spec = reg.get_step(action) if reg is not None else None
+                desc = str(getattr(step_spec, "description", "") or "").strip()
+                if len(desc) > 80:
+                    desc = desc[:80] + "…"
+                hint = f"{action} ({label})" + (f": {desc}" if desc else "")
+                if hint not in tool_hints:
+                    tool_hints.append(hint)
+
+            for nxt in out_adj.get(nid, []):
+                if nxt not in seen:
+                    queue.append(nxt)
+
+    _walk_graph(node_map, raw_edges, start_targets)
+
+    loaded_skills, _ = _load_skill_docs(skill_names, root_dir)
+    all_skills = [*loaded_skills, *inline_skill_docs]
+    prompt_block = _assemble_context_prompt(all_skills, tool_hints, "")
+    if prompt_block:
+        result["system_blocks"].append(prompt_block)
+    result["mcp_servers"] = mcp_servers
+    result["skills"] = list(dict.fromkeys([*skill_names, *(d["name"] for d in inline_skill_docs)]))
+    result["tools"] = tool_hints
+    result["kits"] = kit_labels
+    return result
+
+
 def _build_prompt_mcp_fallback(root_dir: Path, project_id: str) -> str:
     """对不支持 --mcp-config 的 CLI（如 gemini / codex），把可用 MCP 工具清单以提示词方式注入。"""
     reg = get_default_registry(auto_discover=True, root_dir=root_dir)
@@ -314,10 +530,11 @@ class AgentControlRunStep(StepPlugin):
     action = "agent_control.run"
     group = "Agent 控制"
     label = "运行外部 CLI Agent"
-    description = "以流式无头模式控制 Claude Code / OpenCode (ACP) / 通用 ACP / Gemini CLI / Codex / 自定义 CLI，支持续聊、Skills 多选、Git Worktree 隔离与预算上限。"
+    description = "以流式无头模式控制 Claude Code / OpenCode (ACP) / 通用 ACP / Gemini CLI / Codex / 自定义 CLI，支持顶部 cap 端口挂载 Skill/MCP/工具包、兼容上游 harness.context/goal/todo、续聊、Git Worktree 隔离与预算上限。"
     color = "#7c3aed"
     lane = "agent"
     ports = ["pass", "fail"]
+    top_ports = ["cap"]
     params_schema = {
         "type": "object",
         "properties": {
@@ -342,7 +559,7 @@ class AgentControlRunStep(StepPlugin):
                 "default": "",
             },
             "context": {
-                "title": "上游 agent_control.context 上下文对象（如 {{agent_ctx}}，可选）",
+                "title": "上游上下文对象（支持 agent_control.context 或 harness.context，可选）",
                 "default": None,
             },
             "skills": {
@@ -655,13 +872,38 @@ class AgentControlRunStep(StepPlugin):
         direct_skills = [str(s).strip() for s in (params.get("skills") or []) if str(s).strip()]
         root_dir = _resolve_root_dir(ctx)
         project_id = str((vars_map or {}).get("project_id") or "")
+        reg = getattr(ctx, "registry", None) or get_default_registry(auto_discover=True, root_dir=root_dir)
 
         inject_mcp = bool(params.get("inject_mcp", False)) or bool(context_obj.get("inject_mcp", False))
         mcp_injection_mode = "none"
 
+        # 扫描顶部 cap 端口挂载的 Skill / MCP / Kit / 工具包子流程
+        owner_nid = str(getattr(ctx, "current_node_id", "") or "").strip()
+        graph = getattr(ctx, "graph", None)
+        cap_bundle = _collect_cap_attachments(owner_nid, graph, root_dir, reg, project_id=project_id)
+        cap_mcp_servers: dict[str, dict[str, Any]] = cap_bundle["mcp_servers"]
+
         system_parts: list[str] = []
         if context_obj.get("system_prompt"):
             system_parts.append(str(context_obj["system_prompt"]).strip())
+        # 兼容上游 harness.context 输出的 system blocks 与近期对话摘要
+        hctx_blocks = _extract_harness_context_blocks(context_obj, include_messages=not bool(resume_session_id))
+        if hctx_blocks:
+            system_parts.extend(hctx_blocks)
+        # 注入共享目标（harness.goal）与可认领任务板（harness.todo）
+        try:
+            from ..harness.coordination import format_goal_markdown, format_todo_markdown
+            goal_md = format_goal_markdown(vmap.get("_harness_goal"))
+            todo_md = format_todo_markdown(vmap.get("_harness_todo"))
+            if goal_md:
+                system_parts.append(goal_md)
+            if todo_md:
+                system_parts.append(todo_md)
+        except Exception:
+            pass
+        # 注入顶部 cap 端口编译出的 Skills / MCP / 工具提示
+        if cap_bundle["system_blocks"]:
+            system_parts.extend(cap_bundle["system_blocks"])
         if direct_skills:
             loaded_sk, _ = _load_skill_docs(direct_skills, root_dir)
             sk_prompt = _assemble_context_prompt(loaded_sk, [], "")
@@ -674,6 +916,17 @@ class AgentControlRunStep(StepPlugin):
         if raw_sys:
             system_parts.append(raw_sys)
         system_prompt = "\n\n---\n\n".join(p for p in system_parts if p)
+
+        cap_summary = (
+            {
+                "skills": cap_bundle["skills"],
+                "tools": cap_bundle["tools"],
+                "kits": cap_bundle["kits"],
+                "mcp_servers": list(cap_mcp_servers.keys()),
+            }
+            if (cap_bundle["skills"] or cap_bundle["tools"] or cap_bundle["kits"] or cap_mcp_servers)
+            else None
+        )
 
         model = str(params.get("model") or vmap.get("agent_control_default_model") or "").strip()
         output_format = str(params.get("output_format") or "text").strip().lower()
@@ -784,6 +1037,16 @@ class AgentControlRunStep(StepPlugin):
                         ],
                     })
                     mcp_injection_mode = "acp_native"
+                if cap_mcp_servers and not via_wsl:
+                    for sname, scfg in cap_mcp_servers.items():
+                        if scfg.get("command"):
+                            acp_mcp_servers.append({
+                                "name": sname,
+                                "command": scfg["command"],
+                                "args": list(scfg.get("args") or []),
+                                "env": [{"name": k, "value": v} for k, v in (scfg.get("env") or {}).items()],
+                            })
+                            mcp_injection_mode = "acp_native"
                 acp_res = run_acp_agent(
                     argv=acp_argv,
                     prompt=prompt,
@@ -824,6 +1087,9 @@ class AgentControlRunStep(StepPlugin):
                 }
                 if wt_info is not None:
                     out_payload["worktree"] = wt_info
+                acp_meta: dict[str, Any] = {"harness": harness, "mcp_injection_mode": mcp_injection_mode}
+                if cap_summary:
+                    acp_meta["cap_summary"] = cap_summary
                 if acp_res.ok:
                     return StepResult(
                         ok=True,
@@ -832,6 +1098,7 @@ class AgentControlRunStep(StepPlugin):
                         actual=out_payload,
                         output_var=out_payload,
                         metrics={"duration_ms": acp_res.duration_ms, "total_tokens": extract_total_tokens(acp_res.usage)},
+                        meta=acp_meta,
                     )
                 return StepResult(
                     ok=False,
@@ -841,11 +1108,16 @@ class AgentControlRunStep(StepPlugin):
                     actual=out_payload,
                     output_var=out_payload,
                     metrics={"duration_ms": acp_res.duration_ms},
+                    meta=acp_meta,
                 )
 
             mcp_config_path = ""
-            if inject_mcp and harness in ("claude", "custom"):
-                cfg = build_wirek_mcp_config(root_dir=root_dir, project_id=project_id)
+            if (inject_mcp or cap_mcp_servers) and harness in ("claude", "custom"):
+                cfg: dict[str, Any] = {"mcpServers": {}}
+                if inject_mcp:
+                    cfg = build_wirek_mcp_config(root_dir=root_dir, project_id=project_id)
+                if cap_mcp_servers:
+                    cfg.setdefault("mcpServers", {}).update(cap_mcp_servers)
                 fd, tmp_name = tempfile.mkstemp(prefix="wirek_mcp_", suffix=".json")
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
                     json.dump(cfg, f, ensure_ascii=False, indent=2)
@@ -1011,6 +1283,8 @@ class AgentControlRunStep(StepPlugin):
                 "mcp_injection_mode": mcp_injection_mode,
                 "plain_fallback": fallback_used,
             }
+            if cap_summary:
+                meta["cap_summary"] = cap_summary
 
             if exit_code != 0:
                 return StepResult(

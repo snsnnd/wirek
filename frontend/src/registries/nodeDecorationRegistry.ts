@@ -111,22 +111,15 @@ registerNodeDecoration({
   id: "notify.mailbox_badge",
   order: 25,
   resolve: (ctx) => {
-    if (ctx.action !== "notify.read") return null;
+    if (ctx.action !== "notify.read" || !ctx.latestOutput) return null;
     const recipient = String(ctx.params?.recipient || ctx.latestOutput?.recipient || "*").trim() || "*";
     const count = ctx.latestOutput?.count;
-    if (typeof count === "number") {
-      return {
-        id: "notify.mailbox_badge",
-        label: `收件箱 @${recipient} · ${count} 条`,
-        tone: count > 0 ? "info" : "muted",
-        title: `收件人: ${recipient}，本次拉取 ${count} 条消息`,
-      };
-    }
+    if (typeof count !== "number") return null;
     return {
       id: "notify.mailbox_badge",
-      label: `收件箱 @${recipient}`,
-      tone: "info",
-      title: `等待读取 @${recipient} 的异步邮箱消息`,
+      label: `收件箱 @${recipient} · ${count} 条`,
+      tone: count > 0 ? "info" : "muted",
+      title: `收件人: ${recipient}，本次拉取 ${count} 条消息`,
     };
   },
 });
@@ -137,27 +130,20 @@ registerNodeDecoration({
   resolve: (ctx) => {
     if (ctx.action !== "harness.arbitrate") return null;
     const out = ctx.latestOutput;
+    if (!out || typeof out.total_count !== "number") return null;
     const strategy = String(out?.strategy || ctx.params?.strategy || "all_pass");
-    if (out && typeof out.total_count === "number") {
-      const conflicts = Array.isArray(out.conflicts) ? out.conflicts.length : 0;
-      const passed = Number(out.passed_count ?? 0);
-      const total = Number(out.total_count ?? 0);
-      const ok = out.decision === "pass";
-      return {
-        id: "harness.arbitrate_badge",
-        label:
-          conflicts > 0
-            ? `${strategy} · ${passed}/${total} · ${conflicts} 冲突`
-            : `${strategy} · ${passed}/${total} 通过`,
-        tone: !ok ? "danger" : conflicts > 0 ? "warn" : "ok",
-        title: String(out.summary || out.reason || "多分支仲裁结果"),
-      };
-    }
+    const conflicts = Array.isArray(out.conflicts) ? out.conflicts.length : 0;
+    const passed = Number(out.passed_count ?? 0);
+    const total = Number(out.total_count ?? 0);
+    const ok = out.decision === "pass";
     return {
       id: "harness.arbitrate_badge",
-      label: `仲裁: ${strategy}`,
-      tone: "muted",
-      title: `多分支汇总仲裁策略: ${strategy}`,
+      label:
+        conflicts > 0
+          ? `${strategy} · ${passed}/${total} · ${conflicts} 冲突`
+          : `${strategy} · ${passed}/${total} 通过`,
+      tone: !ok ? "danger" : conflicts > 0 ? "warn" : "ok",
+      title: String(out.summary || out.reason || "多分支仲裁结果"),
     };
   },
 });
@@ -168,23 +154,15 @@ registerNodeDecoration({
   resolve: (ctx) => {
     if (ctx.action !== "harness.todo") return null;
     const out = ctx.latestOutput;
-    if (out && typeof out.count === "number") {
-      const done = Number(out.summary?.done ?? 0);
-      const ready = Number(out.ready_count ?? 0);
-      const blocked = Number(out.summary?.blocked ?? 0);
-      return {
-        id: "harness.todo_board_badge",
-        label: `Todo ${done}/${out.count}${ready > 0 ? ` · ${ready} 可认领` : ""}${blocked > 0 ? ` · ${blocked} 阻塞` : ""}`,
-        tone: done === out.count && out.count > 0 ? "ok" : blocked > 0 ? "warn" : "info",
-        title: `完成 ${done} / 总计 ${out.count}，可认领 ${ready}，阻塞 ${blocked}`,
-      };
-    }
-    const mode = String(ctx.params?.mode || "list");
+    if (!out || typeof out.count !== "number") return null;
+    const done = Number(out.summary?.done ?? 0);
+    const ready = Number(out.ready_count ?? 0);
+    const blocked = Number(out.summary?.blocked ?? 0);
     return {
       id: "harness.todo_board_badge",
-      label: `任务板: ${mode}`,
-      tone: "muted",
-      title: `可认领任务板模式: ${mode}`,
+      label: `Todo ${done}/${out.count}${ready > 0 ? ` · ${ready} 可认领` : ""}${blocked > 0 ? ` · ${blocked} 阻塞` : ""}`,
+      tone: done === out.count && out.count > 0 ? "ok" : blocked > 0 ? "warn" : "info",
+      title: `完成 ${done} / 总计 ${out.count}，可认领 ${ready}，阻塞 ${blocked}`,
     };
   },
 });
