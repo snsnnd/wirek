@@ -1123,6 +1123,7 @@ export function App() {
         <div className="flex-1 min-w-0 flex overflow-hidden bg-white">
           <InterfacesView
             projectId={projectId}
+            projectName={projects.find((p) => p.id === projectId)?.name}
             activeEnv={activeEnv}
             environments={tree?.environments || []}
           />
@@ -1140,6 +1141,8 @@ export function App() {
           project={projects.find((p) => p.id === projectId) || null}
           projects={projects}
           environments={tree?.environments || []}
+          flowCount={tree?.flows?.length}
+          scriptCount={tree?.scripts?.length}
           onProjectSaved={(updated) => {
             setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
             if (updated.default_env) setActiveEnv(updated.default_env);
@@ -1226,7 +1229,7 @@ export function App() {
               onChange={(e) => setCreateInput(e.target.value)}
               placeholder={
                 createModal.kind === "flow"
-                  ? "例如 common/auth 或 main_pipeline"
+                  ? "例如 common/auth 或 main_pipeline（自动补全 .yaml）"
                   : createModal.kind === "script"
                   ? "例如 utils/pid_ops、notes/readme.md 或 data.json"
                   : createModal.kind === "script_folder"

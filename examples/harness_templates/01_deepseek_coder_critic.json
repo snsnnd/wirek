@@ -88,6 +88,7 @@
       "params": {
         "provider": "openai_compatible",
         "model": "deepseek-reasoner",
+        "max_tokens": 4096,
         "context": "{{critic_ctx}}",
         "system_prompt": "你是严格的独立评审员。基于上方完整工具调用与对话记录审查执行质量，必须严格按 output_schema 返回 JSON（score 为 0 到 100 的整数）。",
         "prompt": "请审查上述执行结果是否完整、证据充分、无遗漏风险，并给出 0~100 评分与修复建议。",

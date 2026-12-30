@@ -1,0 +1,398 @@
+{
+  "heavy": {
+    "variant": "v0_heavy_7nodes",
+    "node_count": 7,
+    "llm_nodes": 4,
+    "pass_rate": 100.0,
+    "total_tokens": 9583,
+    "avg_ms": 4127.5
+  },
+  "winner": {
+    "variant": "v4_drop_reasoner",
+    "node_count": 3,
+    "llm_nodes": 1,
+    "pass_rate": 100.0,
+    "total_tokens": 1121,
+    "avg_ms": 716.2
+  },
+  "gains": {
+    "node_reduction_pct": 57.1,
+    "token_reduction_pct": 88.3,
+    "latency_reduction_pct": 82.6,
+    "pass_rate_delta": 0.0
+  },
+  "rounds": [
+    {
+      "variant": "v0_heavy_7nodes",
+      "node_count": 7,
+      "llm_nodes": 4,
+      "pass_rate": 100.0,
+      "passed": "6/6",
+      "total_tokens": 9583,
+      "avg_tokens_per_case": 1597.2,
+      "total_llm_calls": 24,
+      "avg_ms": 4127.5,
+      "details": [
+        {
+          "id": "c1",
+          "expected": "incident",
+          "got": "incident",
+          "ok": true,
+          "tokens": 1828,
+          "ms": 6125.0
+        },
+        {
+          "id": "c2",
+          "expected": "billing",
+          "got": "billing",
+          "ok": true,
+          "tokens": 1566,
+          "ms": 4125.0
+        },
+        {
+          "id": "c3",
+          "expected": "feature",
+          "got": "feature",
+          "ok": true,
+          "tokens": 1255,
+          "ms": 3515.0
+        },
+        {
+          "id": "c4",
+          "expected": "security",
+          "got": "security",
+          "ok": true,
+          "tokens": 1496,
+          "ms": 3781.0
+        },
+        {
+          "id": "c5",
+          "expected": "account",
+          "got": "account",
+          "ok": true,
+          "tokens": 1700,
+          "ms": 4047.0
+        },
+        {
+          "id": "c6",
+          "expected": "incident",
+          "got": "incident",
+          "ok": true,
+          "tokens": 1738,
+          "ms": 3172.0
+        }
+      ],
+      "decision": "BASELINE"
+    },
+    {
+      "variant": "v1_drop_memory",
+      "node_count": 6,
+      "llm_nodes": 4,
+      "pass_rate": 100.0,
+      "passed": "6/6",
+      "total_tokens": 9675,
+      "avg_tokens_per_case": 1612.5,
+      "total_llm_calls": 24,
+      "avg_ms": 3487.0,
+      "details": [
+        {
+          "id": "c1",
+          "expected": "incident",
+          "got": "incident",
+          "ok": true,
+          "tokens": 1750,
+          "ms": 3500.0
+        },
+        {
+          "id": "c2",
+          "expected": "billing",
+          "got": "billing",
+          "ok": true,
+          "tokens": 1739,
+          "ms": 4047.0
+        },
+        {
+          "id": "c3",
+          "expected": "feature",
+          "got": "feature",
+          "ok": true,
+          "tokens": 1576,
+          "ms": 3172.0
+        },
+        {
+          "id": "c4",
+          "expected": "security",
+          "got": "security",
+          "ok": true,
+          "tokens": 1503,
+          "ms": 4359.0
+        },
+        {
+          "id": "c5",
+          "expected": "account",
+          "got": "account",
+          "ok": true,
+          "tokens": 1383,
+          "ms": 3141.0
+        },
+        {
+          "id": "c6",
+          "expected": "incident",
+          "got": "incident",
+          "ok": true,
+          "tokens": 1724,
+          "ms": 2703.0
+        }
+      ],
+      "decision": "REJECT & ROLLBACK (ok=True)"
+    },
+    {
+      "variant": "v2_drop_reflect",
+      "node_count": 5,
+      "llm_nodes": 3,
+      "pass_rate": 100.0,
+      "passed": "6/6",
+      "total_tokens": 6300,
+      "avg_tokens_per_case": 1050.0,
+      "total_llm_calls": 18,
+      "avg_ms": 3453.2,
+      "details": [
+        {
+          "id": "c1",
+          "expected": "incident",
+          "got": "incident",
+          "ok": true,
+          "tokens": 948,
+          "ms": 3610.0
+        },
+        {
+          "id": "c2",
+          "expected": "billing",
+          "got": "billing",
+          "ok": true,
+          "tokens": 1394,
+          "ms": 4281.0
+        },
+        {
+          "id": "c3",
+          "expected": "feature",
+          "got": "feature",
+          "ok": true,
+          "tokens": 954,
+          "ms": 3500.0
+        },
+        {
+          "id": "c4",
+          "expected": "security",
+          "got": "security",
+          "ok": true,
+          "tokens": 961,
+          "ms": 4109.0
+        },
+        {
+          "id": "c5",
+          "expected": "account",
+          "got": "account",
+          "ok": true,
+          "tokens": 949,
+          "ms": 2547.0
+        },
+        {
+          "id": "c6",
+          "expected": "incident",
+          "got": "incident",
+          "ok": true,
+          "tokens": 1094,
+          "ms": 2672.0
+        }
+      ],
+      "decision": "PROMOTE (PRUNED)"
+    },
+    {
+      "variant": "v3_drop_rewrite",
+      "node_count": 4,
+      "llm_nodes": 2,
+      "pass_rate": 100.0,
+      "passed": "6/6",
+      "total_tokens": 4054,
+      "avg_tokens_per_case": 675.7,
+      "total_llm_calls": 12,
+      "avg_ms": 2812.5,
+      "details": [
+        {
+          "id": "c1",
+          "expected": "incident",
+          "got": "incident",
+          "ok": true,
+          "tokens": 573,
+          "ms": 2750.0
+        },
+        {
+          "id": "c2",
+          "expected": "billing",
+          "got": "billing",
+          "ok": true,
+          "tokens": 728,
+          "ms": 2547.0
+        },
+        {
+          "id": "c3",
+          "expected": "feature",
+          "got": "feature",
+          "ok": true,
+          "tokens": 482,
+          "ms": 1188.0
+        },
+        {
+          "id": "c4",
+          "expected": "security",
+          "got": "security",
+          "ok": true,
+          "tokens": 567,
+          "ms": 2219.0
+        },
+        {
+          "id": "c5",
+          "expected": "account",
+          "got": "account",
+          "ok": true,
+          "tokens": 874,
+          "ms": 4968.0
+        },
+        {
+          "id": "c6",
+          "expected": "incident",
+          "got": "incident",
+          "ok": true,
+          "tokens": 830,
+          "ms": 3203.0
+        }
+      ],
+      "decision": "PROMOTE (PRUNED)"
+    },
+    {
+      "variant": "v4_drop_reasoner",
+      "node_count": 3,
+      "llm_nodes": 1,
+      "pass_rate": 100.0,
+      "passed": "6/6",
+      "total_tokens": 1121,
+      "avg_tokens_per_case": 186.8,
+      "total_llm_calls": 6,
+      "avg_ms": 716.2,
+      "details": [
+        {
+          "id": "c1",
+          "expected": "incident",
+          "got": "incident",
+          "ok": true,
+          "tokens": 188,
+          "ms": 734.0
+        },
+        {
+          "id": "c2",
+          "expected": "billing",
+          "got": "billing",
+          "ok": true,
+          "tokens": 191,
+          "ms": 578.0
+        },
+        {
+          "id": "c3",
+          "expected": "feature",
+          "got": "feature",
+          "ok": true,
+          "tokens": 175,
+          "ms": 860.0
+        },
+        {
+          "id": "c4",
+          "expected": "security",
+          "got": "security",
+          "ok": true,
+          "tokens": 172,
+          "ms": 640.0
+        },
+        {
+          "id": "c5",
+          "expected": "account",
+          "got": "account",
+          "ok": true,
+          "tokens": 185,
+          "ms": 781.0
+        },
+        {
+          "id": "c6",
+          "expected": "incident",
+          "got": "incident",
+          "ok": true,
+          "tokens": 210,
+          "ms": 704.0
+        }
+      ],
+      "decision": "PROMOTE (PRUNED)"
+    },
+    {
+      "variant": "v5_over_pruned_bad",
+      "node_count": 2,
+      "llm_nodes": 1,
+      "pass_rate": 0.0,
+      "passed": "0/6",
+      "total_tokens": 1564,
+      "avg_tokens_per_case": 260.7,
+      "total_llm_calls": 6,
+      "avg_ms": 2138.0,
+      "details": [
+        {
+          "id": "c1",
+          "expected": "incident",
+          "got": null,
+          "ok": false,
+          "tokens": 412,
+          "ms": 2703.0
+        },
+        {
+          "id": "c2",
+          "expected": "billing",
+          "got": null,
+          "ok": false,
+          "tokens": 146,
+          "ms": 1109.0
+        },
+        {
+          "id": "c3",
+          "expected": "feature",
+          "got": null,
+          "ok": false,
+          "tokens": 234,
+          "ms": 1797.0
+        },
+        {
+          "id": "c4",
+          "expected": "security",
+          "got": null,
+          "ok": false,
+          "tokens": 75,
+          "ms": 875.0
+        },
+        {
+          "id": "c5",
+          "expected": "account",
+          "got": null,
+          "ok": false,
+          "tokens": 188,
+          "ms": 1375.0
+        },
+        {
+          "id": "c6",
+          "expected": "incident",
+          "got": null,
+          "ok": false,
+          "tokens": 509,
+          "ms": 4969.0
+        }
+      ],
+      "decision": "REJECT & ROLLBACK (ok=True)"
+    }
+  ]
+}

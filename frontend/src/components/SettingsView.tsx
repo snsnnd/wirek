@@ -16,6 +16,8 @@ export interface SettingsViewProps {
   project: ProjectSummary | null;
   projects: ProjectSummary[];
   environments: Array<{ name: string; description?: string }>;
+  flowCount?: number;
+  scriptCount?: number;
   shortcuts: ShortcutConfig;
   onChangeShortcuts: (next: ShortcutConfig) => void;
   onProjectSaved: (updated: ProjectSummary) => void;
@@ -27,6 +29,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   project,
   projects,
   environments,
+  flowCount,
+  scriptCount,
   shortcuts,
   onChangeShortcuts,
   onProjectSaved,
@@ -176,9 +180,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             key={ps.id}
             type="button"
             onClick={() => setSection(ps.id)}
-            className={`w-full text-left px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+            className={`w-full text-left px-3 py-2 rounded-lg text-xs font-medium whitespace-nowrap truncate transition-colors ${
               section === ps.id
-                ? "bg-zinc-900 text-white"
+                ? "bg-zinc-900 !text-white"
                 : "text-zinc-600 hover:bg-zinc-200/60"
             }`}
           >
@@ -205,7 +209,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   ? "管理当前项目配置与工作区项目"
                   : section === "shortcuts"
                   ? "点击任意按键即可重新录制快捷键，按 Esc 取消录制（已启用同作用域冲突检测）"
-                  : "由插件通过 settingsSectionRegistry 动态注册的扩展设置"}
+                  : "管理插件提供的扩展配置与账号授权"}
               </p>
             </div>
             {toast && (
@@ -325,8 +329,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                     <div className="pt-2 flex items-center justify-between border-t border-zinc-200/70">
                       <div className="text-[11px] text-zinc-400">
-                        已启用 {project.enabled_plugins?.length || 0} 个插件 · {project.flow_count || 0}{" "}
-                        个流程 · {project.script_count || 0} 个脚本
+                        已启用 {project.enabled_plugins?.length || 0} 个插件 ·{" "}
+                        {flowCount ?? project.flow_count ?? 0} 个流程 ·{" "}
+                        {scriptCount ?? project.script_count ?? 0} 个脚本
                       </div>
                       <button
                         type="submit"

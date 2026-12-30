@@ -19,6 +19,7 @@ import { Select } from "./Select";
 
 interface InterfacesViewProps {
   projectId: string;
+  projectName?: string;
   activeEnv?: string;
   environments?: Array<{ name: string; description?: string }>;
 }
@@ -70,6 +71,7 @@ const METHOD_STYLES: Record<string, string> = {
 
 export const InterfacesView: React.FC<InterfacesViewProps> = ({
   projectId,
+  projectName,
   activeEnv = "",
   environments = [],
 }) => {
@@ -373,7 +375,7 @@ export const InterfacesView: React.FC<InterfacesViewProps> = ({
             <div className="flex items-center gap-2">
               <Database className="w-4 h-4 text-zinc-500" />
               <h1 className="text-sm font-semibold text-zinc-900">接口库</h1>
-              <span className="text-[11px] font-mono text-zinc-400">{projectId}</span>
+              <span className="text-[11px] text-zinc-500">{projectName || projectId}</span>
             </div>
             <div className="text-[11px] text-zinc-500 mt-0.5">
               按项目归档 OpenAPI / 探测 / 自定义协议等接口定义，可在环境或流程中复用

@@ -141,6 +141,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   const { screenToFlowPosition, fitView } = useReactFlow();
   const nodeLookup = useStore((s: any) => s?.nodeLookup);
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
+  const inspectorRef = useRef<HTMLDivElement | null>(null);
   const lastMouseRef = useRef<{ clientX: number; clientY: number } | null>(null);
 
   const [flowDoc, setFlowDoc] = useState<FlowDoc | null>(null);
@@ -2283,8 +2284,9 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         onDragOver={onDragOver}
         onDrop={onDrop}
       >
-        {/* Floating Top-Left Toolbar */}
-        <div className="absolute top-3 left-3 z-10 flex items-center gap-2">
+        {/* Floating Top Toolbar (single flex row to prevent overlap at any width) */}
+        <div className="pointer-events-none absolute top-3 inset-x-3 z-10 flex items-center justify-between gap-2 min-w-0">
+          <div className="pointer-events-auto flex items-center gap-2 min-w-0 shrink">
           <button
             type="button"
             onClick={() => {
@@ -2299,15 +2301,15 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                 setFlowSettingsOpen(false);
               }
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-zinc-200 shadow-sm text-xs font-medium text-zinc-700 hover:bg-zinc-50"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-zinc-200 shadow-sm text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap shrink-0"
           >
             <Plus className="w-3.5 h-3.5 text-indigo-600" />
-            添加积木 / 子流程
-            <kbd className="ml-1 px-1.5 py-0.5 rounded bg-zinc-100 border border-zinc-200/80 text-[10px] font-mono text-zinc-500">
+            添加积木
+            <kbd className="ml-0.5 px-1.5 py-0.5 rounded bg-zinc-100 border border-zinc-200/80 text-[10px] font-mono text-zinc-500">
               {formatShortcut(shortcuts.quickAdd)}
             </kbd>
           </button>
-          <div className="inline-flex items-center rounded-lg bg-white border border-zinc-200 shadow-sm overflow-hidden">
+          <div className="inline-flex items-center rounded-lg bg-white border border-zinc-200 shadow-sm overflow-hidden shrink-0">
             <button
               type="button"
               disabled={past.length === 0}
@@ -2399,7 +2401,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                     ? `运行模式: dataset (${dsPath}) · 点击修改流程设置`
                     : `运行模式: ${curMode} · 点击编辑流程模式、数据表、默认环境与初始变量`
                 }
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border shadow-sm text-[11px] font-mono transition-colors max-w-[420px] ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border shadow-sm text-[11px] font-mono transition-colors min-w-0 max-w-[360px] ${
                   flowSettingsOpen
                     ? "bg-zinc-900 text-white border-zinc-900"
                     : "bg-white/95 border-zinc-200/90 text-zinc-600 hover:bg-zinc-50"
@@ -2407,7 +2409,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               >
                 <SlidersHorizontal className="w-3 h-3 opacity-75 shrink-0" />
                 <span className="truncate">flows/{flowId}.yaml</span>
-                <span className={`px-1.5 py-0.5 rounded text-[10px] shrink-0 max-w-[180px] truncate ${modeBadge.cls}`}>
+                <span className={`px-1.5 py-0.5 rounded text-[10px] shrink-0 max-w-[140px] truncate ${modeBadge.cls}`}>
                   {modeBadge.text}
                 </span>
                 {flowDoc?.default_env && (
@@ -2418,15 +2420,9 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               </button>
             );
           })()}
-        </div>
+          </div>
 
-        {/* Floating Top-Right Actions */}
-        <div className="absolute top-3 right-3 z-10 flex items-center gap-2">
-          {toast && (
-            <span className="px-2.5 py-1 rounded-lg bg-zinc-900 text-white text-xs shadow">
-              {toast}
-            </span>
-          )}
+          <div className="pointer-events-auto flex items-center gap-2 shrink-0">
           {environments.length > 0 && (
             <Select
               value={activeEnv}
@@ -2506,17 +2502,25 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               type="button"
               onClick={handleRun}
               title={`运行 (${formatShortcut(shortcuts.runFlow)})`}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-zinc-900 text-white shadow-sm text-xs font-medium hover:bg-zinc-800"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-zinc-900 text-white shadow-sm text-xs font-medium hover:bg-zinc-800 whitespace-nowrap"
             >
               <Play className="w-3.5 h-3.5 fill-current" />
               运行
             </button>
           )}
+          </div>
         </div>
+
+        {/* Toast positioned cleanly below toolbar so it never occludes pills/buttons */}
+        {toast && (
+          <div className="pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 z-40 px-3 py-1.5 rounded-lg bg-zinc-900/95 text-white text-xs shadow-lg whitespace-nowrap">
+            {toast}
+          </div>
+        )}
 
         {/* Subtle bottom-center hint */}
         {!inspectedNode && !paletteOpen && !flowSettingsOpen && !nodeCtxMenu && (
-          <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 z-10 px-3 py-1 rounded-full bg-white/85 backdrop-blur border border-zinc-200/80 text-[11px] text-zinc-400 shadow-sm">
+          <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 z-10 px-3 py-1 rounded-full bg-white/85 backdrop-blur border border-zinc-200/80 text-[11px] text-zinc-400 shadow-sm whitespace-nowrap">
             双击节点打开属性与输出 · 右键节点更多操作 · 按{" "}
             <span className="font-mono text-zinc-600">{formatShortcut(shortcuts.quickAdd)}</span>{" "}
             或双击空白处添加节点
@@ -2838,8 +2842,15 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                 </div>
               ) : (
                 <div className="p-2.5 rounded-lg bg-zinc-50 border border-zinc-200/80 text-[11px] text-zinc-600 leading-relaxed">
-                  {siwcQuota?.warning ||
-                    "尚未获取 5h/7d 窗口数据。请先运行 `wirek harness auth login` 完成 ChatGPT 授权。"}
+                  {siwcQuota?.warning || (
+                    <>
+                      尚未获取 5h/7d 窗口数据。请先运行{" "}
+                      <code className="px-1 py-0.5 rounded bg-white border border-zinc-200 font-mono text-[10px]">
+                        wirek harness auth login
+                      </code>{" "}
+                      完成 ChatGPT 授权。
+                    </>
+                  )}
                 </div>
               )}
 
@@ -2861,6 +2872,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         {/* In-Place Floating Node Popover (Parameters + Structured Live Output) */}
         {inspectedNode && (
           <div
+            ref={inspectorRef}
             style={{
               left: `${popoverPos.x}px`,
               top: `${popoverPos.y}px`,
@@ -2923,6 +2935,26 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                     } else {
                       setDetachedOutputNodeId(inspectedNode.id);
                       setShowOutputCol(false);
+                      setPopoverExpanded(false);
+                      const wrap = canvasWrapRef.current?.getBoundingClientRect();
+                      const inspW = 328;
+                      const gap = 12;
+                      if (wrap) {
+                        const targetY = 56;
+                        const maxDetW = Math.min(440, Math.max(280, wrap.width - inspW - gap - 24));
+                        const inspX =
+                          wrap.width >= inspW + maxDetW + gap + 24
+                            ? 12
+                            : 12;
+                        const detX =
+                          wrap.width >= inspW + maxDetW + gap + 24
+                            ? Math.max(inspX + inspW + gap, wrap.width - maxDetW - 16)
+                            : Math.min(wrap.width - maxDetW - 12, inspX + inspW + gap);
+                        setPopoverPos({ x: inspX, y: targetY });
+                        setDetachedOutputPos({ x: Math.max(inspX + inspW + gap, detX), y: targetY });
+                      } else {
+                        setDetachedOutputPos(null);
+                      }
                     }
                   }}
                   className={`px-2 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
@@ -3099,9 +3131,11 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                       const visibleProps = allProps.filter(([, s]) => isFieldVisible(s));
                       const primaryProps = visibleProps.filter(([, s]) => !s?.x_advanced);
                       const advancedProps = visibleProps.filter(([, s]) => Boolean(s?.x_advanced));
-                      const overriddenCount = advancedProps.filter(([k]) => {
+                      const overriddenCount = advancedProps.filter(([k, s]) => {
                         const v = nodeParams[k];
-                        return v !== undefined && v !== null && v !== "";
+                        if (v === undefined || v === null || v === "") return false;
+                        if (s && "default" in s && v === s.default) return false;
+                        return true;
                       }).length;
                       const renderParamField = ([k, schema]: [string, any]) => {
                         const val = inspectedNode.data.params?.[k];
@@ -3118,8 +3152,8 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                         const isActionSelect = xWidget === "action_select";
                         return (
                           <div key={k} className="space-y-1">
-                            <label className="text-[11px] text-zinc-600 flex items-center justify-between gap-2">
-                              <span className="truncate">
+                            <label className="text-[11px] text-zinc-600 flex items-start justify-between gap-2">
+                              <span className="leading-snug break-words">
                                 {schema?.title || k}
                                 {isReq && <span className="text-rose-500 ml-0.5">*</span>}
                               </span>
@@ -3147,10 +3181,12 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                                 ariaLabel={k}
                                 options={[
                                   { value: "", label: "-- 请选择 --" },
-                                  ...schema.enum.map((opt: any) => ({
-                                    value: String(opt),
-                                    label: String(opt),
-                                  })),
+                                  ...schema.enum
+                                    .filter((opt: any) => String(opt) !== "")
+                                    .map((opt: any) => ({
+                                      value: String(opt),
+                                      label: String(opt),
+                                    })),
                                 ]}
                                 className="w-full px-2 py-1.5 text-xs font-mono text-zinc-700 border border-zinc-200 rounded-lg bg-white transition-colors hover:border-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400"
                               />

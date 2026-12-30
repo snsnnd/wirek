@@ -42,3 +42,4 @@ projects/*/.harness/
 
 # Local runtime SQLite state
 .wirek_runtime.db*
+.wirek_triggers.sqlite3*

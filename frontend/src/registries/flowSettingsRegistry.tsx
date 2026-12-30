@@ -72,11 +72,12 @@ const HarnessFlowDefaultsSection: React.FC<{ ctx: FlowSettingsSectionContext }> 
             className="w-full px-2 py-1 text-[11px] border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
           >
             <option value="">继承环境</option>
-            <option value="openai">openai / DeepSeek</option>
-            <option value="openai_siwc">openai_siwc (ChatGPT)</option>
+            <option value="openai">openai</option>
+            <option value="openai_compatible">openai_compatible（兼容 OpenAI / DeepSeek）</option>
+            <option value="openai_siwc">openai_siwc（ChatGPT 订阅）</option>
             <option value="anthropic">anthropic</option>
             <option value="gemini">gemini</option>
-            <option value="mock">mock</option>
+            <option value="mock">mock（离线测试）</option>
           </select>
         </div>
         <div className="space-y-1">
@@ -140,7 +141,7 @@ const FlowTriggersSection: React.FC<{ ctx: FlowSettingsSectionContext }> = ({ ct
 
   const cancelTrigger = async (tid: string) => {
     try {
-      await fetch(`/api/triggers/${encodeURIComponent(tid)}`, { method: "DELETE" });
+      await fetch(`/api/triggers/${encodeURIComponent(tid)}/cancel`, { method: "POST" });
       void load();
     } catch {
       // ignore
@@ -161,7 +162,15 @@ const FlowTriggersSection: React.FC<{ ctx: FlowSettingsSectionContext }> = ({ ct
       </div>
       {items.length === 0 ? (
         <div className="text-[10.5px] text-zinc-400">
-          当前流程无活动调度（可通过 MCP `schedule_flow` 或 `/api/triggers` 创建）。
+          当前流程无活动调度（可通过 MCP{" "}
+          <code className="px-1 py-0.5 rounded bg-zinc-100 font-mono text-[10px] text-zinc-600">
+            schedule_flow
+          </code>{" "}
+          或{" "}
+          <code className="px-1 py-0.5 rounded bg-zinc-100 font-mono text-[10px] text-zinc-600">
+            /api/triggers
+          </code>{" "}
+          创建）。
         </div>
       ) : (
         <div className="space-y-1">

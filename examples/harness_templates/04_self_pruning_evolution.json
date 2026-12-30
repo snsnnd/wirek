@@ -1,0 +1,143 @@
+{
+  "id": "harness_self_pruning_evolution",
+  "name": "DeepSeek 自我做减法：重脚手架 → 消融剪枝 → 帕累托瘦身",
+  "description": "面向“LLM 变强后固定 Harness 反而拖累模型”的演化实验室：先以基准题库锁定重型流程成绩，再由剪枝 Agent 逐个尝试拆除冗余节点并热挂载复测；通过率不掉且 Token/耗时下降则晋升保留，退化则自动回滚。",
+  "mode": "once",
+  "vars": {
+    "target_flow_id": "triage_heavy",
+    "dataset_path": "datasets/triage_cases.csv",
+    "llm_provider": "openai_compatible",
+    "llm_base_url": "https://api.deepseek.com/v1"
+  },
+  "nodes": [
+    {
+      "id": "eval_before",
+      "action": "testing.eval_suite",
+      "label": "评测剪枝前基线",
+      "save_as": "before_eval",
+      "params": {
+        "flow_id": "{{target_flow_id}}",
+        "dataset": "{{dataset_path}}",
+        "actual_path": "category",
+        "op": "eq",
+        "min_pass_rate": 80.0
+      }
+    },
+    {
+      "id": "lock_baseline",
+      "action": "testing.baseline",
+      "label": "锁定黄金基线",
+      "params": {
+        "mode": "record",
+        "name": "{{target_flow_id}}_prune_base",
+        "metrics": {
+          "pass_rate": "{{before_eval.pass_rate}}",
+          "avg_ms": "{{before_eval.avg_ms}}"
+        },
+        "rules": {
+          "pass_rate": {
+            "direction": "higher_is_better",
+            "max_delta": 0.0
+          },
+          "avg_ms": {
+            "direction": "lower_is_better",
+            "max_pct": 0.0
+          }
+        }
+      }
+    },
+    {
+      "id": "ctx_pruner",
+      "action": "harness.context",
+      "label": "剪枝演化上下文",
+      "save_as": "pruner_ctx",
+      "params": {
+        "session_id": "self_pruning_lab",
+        "persist": true,
+        "compact": true
+      }
+    },
+    {
+      "id": "mcp_wirek",
+      "action": "harness.mcp",
+      "label": "挂载 Wirek 自身 MCP",
+      "params": {
+        "include_all": true
+      }
+    },
+    {
+      "id": "pruner_agent",
+      "action": "harness.agent",
+      "label": "消融剪枝 Agent",
+      "save_as": "prune_out",
+      "params": {
+        "provider": "openai_compatible",
+        "model": "deepseek-chat",
+        "max_tokens": 2048,
+        "context": "{{pruner_ctx}}",
+        "system_prompt": "你是 Harness 消融剪枝架构师。核心信念：当模型足够强时，多余的中间 LLM 反思、重复格式化与无效上下文节点只是『脚手架税』。\n操作规范：\n1) 调用 read_flow 读取目标流程拓扑；\n2) 找出可合并或可删除的冗余节点（保留核心推理节点与确定性 schema_check 护栏）；\n3) 调用 write_flow 写入精简版拓扑（系统会自动保留快照供回滚）；\n4) 调用 run_flow 抽查一条样本确认输出结构合法且包含 category 字段；\n5) 若失败立即调用 rollback_flow 回滚并尝试更保守的剪枝。\n完成后用简短清单说明删掉了哪些节点及原因。",
+        "prompt": "目标流程：{{target_flow_id}}\n剪枝前通过率：{{before_eval.pass_rate}}%\n剪枝前平均耗时：{{before_eval.avg_ms}}ms\n请执行一次保守但有效的消融瘦身。",
+        "max_turns": 12,
+        "temperature": 0.1
+      }
+    },
+    {
+      "id": "eval_after",
+      "action": "testing.eval_suite",
+      "label": "全量回归复测",
+      "save_as": "after_eval",
+      "params": {
+        "flow_id": "{{target_flow_id}}",
+        "dataset": "{{dataset_path}}",
+        "actual_path": "category",
+        "op": "eq",
+        "min_pass_rate": 100.0
+      }
+    },
+    {
+      "id": "pareto_gate",
+      "action": "testing.baseline",
+      "label": "帕累托防退化门禁",
+      "params": {
+        "mode": "compare",
+        "name": "{{target_flow_id}}_prune_base",
+        "metrics": {
+          "pass_rate": "{{after_eval.pass_rate}}",
+          "avg_ms": "{{after_eval.avg_ms}}"
+        },
+        "rules": {
+          "pass_rate": {
+            "direction": "higher_is_better",
+            "max_delta": 0.0
+          },
+          "avg_ms": {
+            "direction": "lower_is_better",
+            "max_pct": 0.0
+          }
+        },
+        "update_on_pass": true
+      }
+    },
+    {
+      "id": "mem_promote",
+      "action": "harness.memory",
+      "label": "沉淀剪枝进化经验",
+      "params": {
+        "mode": "store",
+        "namespace": "self_pruning",
+        "key": "{{target_flow_id}}_pruned",
+        "content": "流程 {{target_flow_id}} 完成消融剪枝：通过率 {{before_eval.pass_rate}}% -> {{after_eval.pass_rate}}%，平均耗时 {{before_eval.avg_ms}}ms -> {{after_eval.avg_ms}}ms。摘要：{{prune_out.text}}",
+        "tags": "self_pruning,ablation,pareto"
+      }
+    }
+  ],
+  "edges": [
+    { "from": "eval_before", "to": "lock_baseline", "port": "pass" },
+    { "from": "lock_baseline", "to": "ctx_pruner", "port": "pass" },
+    { "from": "ctx_pruner", "to": "pruner_agent", "port": "out" },
+    { "from": "pruner_agent", "to": "mcp_wirek", "port": "cap" },
+    { "from": "pruner_agent", "to": "eval_after", "port": "out" },
+    { "from": "eval_after", "to": "pareto_gate", "port": "pass" },
+    { "from": "pareto_gate", "to": "mem_promote", "port": "pass" }
+  ]
+}

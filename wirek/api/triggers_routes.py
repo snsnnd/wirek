@@ -26,7 +26,7 @@ class CreateTriggerReq(BaseModel):
 
 
 def _store() -> TriggerStore:
-    return TriggerStore(deps.root_dir / ".wirek_triggers.sqlite3")
+    return TriggerStore(deps.get_root() / ".wirek_triggers.sqlite3")
 
 
 @router.get("/api/triggers")

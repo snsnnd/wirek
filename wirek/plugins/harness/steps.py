@@ -142,7 +142,7 @@ class HarnessAgentStep(StepPlugin):
             },
             "system_prompt": {
                 "type": "string",
-                "title": "角色 / System 规则 (仅本节点生效，留空继承环境)",
+                "title": "System 规则（留空继承环境）",
                 "x_widget": "textarea",
                 "default": "",
             },
@@ -167,7 +167,7 @@ class HarnessAgentStep(StepPlugin):
             },
             "context": {
                 "type": "string",
-                "title": "显式指定上游上下文变量 (留空自动继承上一步)",
+                "title": "上游上下文变量（留空自动继承）",
                 "x_advanced": True,
                 "default": "",
             },
@@ -180,7 +180,7 @@ class HarnessAgentStep(StepPlugin):
             "max_tokens": {"type": "integer", "title": "覆盖单次最大输出 Token", "x_advanced": True},
             "fail_on_max_turns": {
                 "type": "boolean",
-                "title": "达到最大轮数仍未收敛时判为失败",
+                "title": "超最大轮数未收敛时判失败",
                 "x_advanced": True,
                 "default": True,
             },
@@ -244,7 +244,7 @@ class HarnessModelStep(StepPlugin):
             },
             "system_prompt": {
                 "type": "string",
-                "title": "角色 / System 规则 (仅本节点生效，留空继承环境)",
+                "title": "System 规则（留空继承环境）",
                 "x_widget": "textarea",
                 "default": "",
             },
@@ -269,7 +269,7 @@ class HarnessModelStep(StepPlugin):
             },
             "context": {
                 "type": "string",
-                "title": "显式指定上游上下文变量 (留空自动继承上一步)",
+                "title": "上游上下文变量（留空自动继承）",
                 "x_advanced": True,
                 "default": "",
             },
@@ -362,7 +362,7 @@ class HarnessContextStep(StepPlugin):
             # ── 高级 ──
             "context": {
                 "type": "string",
-                "title": "显式指定上游上下文变量 (留空自动继承上一步)",
+                "title": "上游上下文变量（留空自动继承）",
                 "x_advanced": True,
                 "default": "",
             },

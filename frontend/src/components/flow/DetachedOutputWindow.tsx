@@ -43,7 +43,8 @@ export const DetachedOutputWindow: React.FC<DetachedOutputWindowProps> = ({
     data-detached-output="true"
     onClick={(e) => e.stopPropagation()}
     style={{
-      width: "440px",
+      width: "min(440px, calc(100% - 364px))",
+      minWidth: "260px",
       maxHeight: "calc(100% - 76px)",
       ...(pos
         ? { left: `${pos.x}px`, top: `${pos.y}px` }

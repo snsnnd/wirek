@@ -17,6 +17,7 @@
       "params": {
         "provider": "openai_compatible",
         "model": "deepseek-chat",
+        "max_tokens": 2048,
         "system_prompt": "你只负责分析技术可行性、收益与实施路径。必须严格按 output_schema 仅输出纯 JSON 对象（含 benefits、effort_level、key_steps 字段），不要输出任何额外说明或 Markdown 代码块。",
         "prompt": "调研议题：{{topic}}",
         "execute_tools": false,
@@ -60,6 +61,7 @@
       "params": {
         "provider": "openai_compatible",
         "model": "deepseek-chat",
+        "max_tokens": 2048,
         "system_prompt": "你是红队评审，只负责找出故障模式、运维成本与回滚风险。必须严格按 output_schema 仅输出纯 JSON 对象（含 risks、mitigations 字段），不要输出任何额外说明或 Markdown 代码块。",
         "prompt": "请对以下议题做风险红队审查：{{topic}}",
         "execute_tools": false,
@@ -116,6 +118,7 @@
       "params": {
         "provider": "openai_compatible",
         "model": "deepseek-reasoner",
+        "max_tokens": 4096,
         "system_prompt": "综合正方收益、反方风险和历史约束，做出可落地决策并严格按 JSON Schema 输出。",
         "prompt": "议题：{{topic}}\n\n三方合流证据：\n{{merged_evidence}}",
         "execute_tools": false,

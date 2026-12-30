@@ -303,7 +303,7 @@ export const EnvEditorPane: React.FC<EnvEditorPaneProps> = ({
                 setDescription(e.target.value);
                 setDirty(true);
               }}
-              placeholder="例如：研发联调环境 / 2号测试台架"
+              placeholder="例如：研发联调环境 / DeepSeek 生产配置"
               className="w-full px-3 py-2 text-xs border border-zinc-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-zinc-400"
             />
           </div>
@@ -316,7 +316,7 @@ export const EnvEditorPane: React.FC<EnvEditorPaneProps> = ({
                 <div>
                   <div className="text-xs font-semibold text-indigo-950">AI 模型与上下文默认配置</div>
                   <div className="text-[11px] text-indigo-700/80">
-                    Agent / Model / Context 节点默认继承此处配置；若在节点内显式填写参数，则节点参数优先覆盖
+                    Agent / Model / Context 节点默认继承此处配置，节点内填写时优先覆盖
                   </div>
                 </div>
               </div>
@@ -343,13 +343,13 @@ export const EnvEditorPane: React.FC<EnvEditorPaneProps> = ({
                       onChange={(v) => updateAiField("llm_provider", v)}
                       ariaLabel="模型厂商"
                       options={[
-                        { value: "", label: "-- 默认 (openai) --" },
-                        { value: "openai", label: "openai (兼容 OpenAI 协议)" },
+                        { value: "", label: "默认 (openai)" },
+                        { value: "openai", label: "openai" },
+                        { value: "openai_compatible", label: "openai_compatible（兼容 OpenAI / DeepSeek）" },
+                        { value: "openai_siwc", label: "openai_siwc（ChatGPT 订阅）" },
                         { value: "anthropic", label: "anthropic" },
-                        { value: "deepseek", label: "deepseek" },
-                        { value: "openrouter", label: "openrouter" },
-                        { value: "ollama", label: "ollama" },
-                        { value: "mock", label: "mock (离线测试)" },
+                        { value: "gemini", label: "gemini" },
+                        { value: "mock", label: "mock（离线测试）" },
                       ]}
                       className="w-full px-2.5 py-1.5 text-xs font-mono text-zinc-700 border border-zinc-200 rounded-lg bg-white transition-colors hover:border-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400"
                     />

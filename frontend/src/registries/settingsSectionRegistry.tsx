@@ -114,8 +114,8 @@ const SiwcAuthSettingsPanel: React.FC = () => {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <div>
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
           <h2 className="text-base font-semibold text-zinc-900">ChatGPT / SIWC 本地 OAuth 授权</h2>
           <p className="text-xs text-zinc-500 mt-0.5">
             使用 OpenAI 官方 Sign in with ChatGPT（PKCE）在本机安全授权，节点选择 <code className="font-mono">provider: openai_siwc</code> 即可消耗个人 Plus / Pro 订阅额度。
@@ -125,7 +125,7 @@ const SiwcAuthSettingsPanel: React.FC = () => {
           type="button"
           onClick={() => void refresh()}
           disabled={loading}
-          className="px-3 py-1.5 rounded-lg border border-zinc-200 text-xs text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"
+          className="px-3 py-1.5 rounded-lg border border-zinc-200 text-xs text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 whitespace-nowrap shrink-0"
         >
           {loading ? "刷新中..." : "刷新状态"}
         </button>
