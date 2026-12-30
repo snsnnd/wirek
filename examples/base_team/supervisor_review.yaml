@@ -1,0 +1,252 @@
+id: base_team/supervisor_review
+name: supervisor_review
+description: Supervisor 协作模板：共享目标、任务依赖自动解锁（depends_on + claim_next）、顶部 cap 端口挂载 Skill、异构三路真并行（Claude Code json_schema + 续聊、OpenCode WSL ACP、内置 harness.model）、majority_pass 仲裁、门禁分流与异步邮箱闭环，通过 control.output 输出结构化结果供上层 call_flow 复用。
+mode: once
+max_workers: 4
+default_env: deepseek
+vars:
+  review_file: scripts/validate_flows.py
+  objective: 对指定文件进行异构三路只读评审并汇总交付
+  score_threshold: 60
+  notify_to: lead
+nodes:
+- id: goal
+  action: harness.goal
+  label: 设定评审目标
+  params:
+    mode: set
+    objective: '{{objective}}'
+    acceptance_criteria:
+    - Claude 输出结构化评分并完成续聊复核
+    - 三路并行完成 majority_pass 仲裁无冲突
+    - 任务板依赖解锁并投递/读取异步邮箱
+    constraints:
+    - 严格只读，不修改任何源文件
+  start_node: true
+  parallel: true
+  max_workers: 4
+- id: board
+  action: harness.todo
+  label: 初始化任务板
+  params:
+    mode: set
+    items:
+    - id: cc_review
+      title: Claude 结构化规范评审
+      owner: claude
+      status: pending
+    - id: oc_review
+      title: OpenCode 测试策略评审
+      owner: opencode
+      status: pending
+    - id: ds_synth
+      title: 汇总仲裁结论并投递报告
+      owner: lead
+      status: blocked
+      depends_on:
+      - cc_review
+      - oc_review
+- id: sk_review
+  action: harness.skill
+  label: 评审规范Skill
+  params:
+    name: agent-control-usage
+    progressive: true
+- id: read_target
+  action: fs.read
+  label: 读取待审脚本
+  params:
+    path: '{{review_file}}'
+    line_numbers: true
+    max_chars: 6000
+  save_as: target_src
+- id: dispatch
+  action: control.set_var
+  label: 并行派发门
+  params:
+    name: dispatch_ready
+    value: true
+  parallel: true
+  max_workers: 4
+  join: true
+  join_mode: all
+- id: cc_agent
+  action: agent_control.run
+  label: Claude结构评审
+  params:
+    harness: claude
+    system_prompt: 严禁修改文件或调用外部工具，仅基于传入代码片段作答；所有回复使用简洁中文。
+    prompt: |
+      请只读评审以下脚本（{{review_file}}），给出结构化 JSON 评分（0-100）、不超过25字的一句话摘要、最重要问题（不超过25字）与结论（pass/warn）。
+
+      ```python
+      {{target_src.content}}
+      ```
+    effort: low
+    disallowed_tools: [Bash, Read, Write, Edit, Glob, Grep]
+    json_schema:
+      type: object
+      properties:
+        score: { type: integer }
+        summary: { type: string }
+        top_issue: { type: string }
+        verdict: { type: string, enum: [pass, warn] }
+      required: [score, summary, top_issue, verdict]
+    timeout_s: 90
+  save_as: cc_out
+- id: cc_resume
+  action: agent_control.run
+  label: Claude续聊复核
+  params:
+    harness: claude
+    resume_session_id: '{{cc_out.session_id}}'
+    prompt: 用一句话（中文不超过30字）复述你刚才给出的分数，并补充一条最值得先做的加固建议。
+    effort: low
+    disallowed_tools: [Bash, Read, Write, Edit, Glob, Grep]
+    timeout_s: 90
+  save_as: cc_resume_out
+- id: oc_agent
+  action: agent_control.run
+  label: OpenCode测试评审
+  params:
+    harness: opencode
+    prompt: |
+      你是测试工程师，请只读评审以下校验脚本（{{review_file}}）。用中文给出 2 条简短测试改进建议（总计不超过70字）：
+
+      ```python
+      {{target_src.content}}
+      ```
+    timeout_s: 90
+  save_as: oc_out
+- id: ds_model
+  action: harness.model
+  label: 内置模型快评
+  params:
+    prompt: |
+      你是代码质量评审员。严格基于以下实际代码（不要臆测未出现的命令执行或网络逻辑），用一句话（中文不超过35字）指出真实存在的边界问题：
+
+      ```python
+      {{target_src.content}}
+      ```
+    execute_tools: false
+  save_as: ds_out
+- id: arb
+  action: harness.arbitrate
+  label: 三路汇总仲裁
+  params:
+    strategy: majority_pass
+    min_pass: 2
+    check_conflicts: true
+    on_conflict: warn
+    candidates:
+    - '{{cc_out}}'
+    - '{{oc_out}}'
+    - '{{ds_out}}'
+  join: true
+  join_mode: all
+  save_as: arb_out
+- id: todo_cc
+  action: harness.todo
+  label: 标记CC完成
+  params:
+    mode: update
+    id: cc_review
+    status: done
+    note: '{{cc_out.data.summary}}'
+- id: todo_oc
+  action: harness.todo
+  label: 标记OC完成
+  params:
+    mode: update
+    id: oc_review
+    status: done
+    note: '{{oc_out.text}}'
+  save_as: todo_unlocked
+- id: claim_synth
+  action: harness.todo
+  label: 认领汇总任务
+  params:
+    mode: claim_next
+    owner: '{{notify_to}}'
+  save_as: claimed_task
+- id: gate_score
+  action: control.branch
+  label: 评分门禁分流
+  params:
+    actual: '{{cc_out.data.score}}'
+    op: gte
+    expected: '{{score_threshold}}'
+- id: mail_send
+  action: notify.send
+  label: 投递评审报告
+  params:
+    channel: mailbox
+    to: '{{notify_to}}'
+    subject: Team 三路评审通过 ({{cc_out.data.score}}分)
+    body: |
+      裁决：{{arb_out.decision}}（任务认领：{{claimed_task.claimed.id}}）
+      Claude 评分：{{cc_out.data.score}} | {{cc_out.data.summary}} | 问题：{{cc_out.data.top_issue}}
+      Claude 续聊：{{cc_resume_out.text}}
+      OpenCode：{{oc_out.text}}
+      内置模型：{{ds_out.text}}
+    source: base_team/supervisor_review
+- id: mail_alert
+  action: notify.send
+  label: 投递低分告警
+  params:
+    channel: mailbox
+    to: '{{notify_to}}'
+    level: warn
+    subject: Team 评审低分告警 ({{cc_out.data.score}}分)
+    body: |
+      裁决：{{arb_out.decision}}，Claude 评分低于阈值 {{score_threshold}}。
+      问题：{{cc_out.data.top_issue}}
+      OpenCode：{{oc_out.text}}
+    source: base_team/supervisor_review
+- id: mail_read
+  action: notify.read
+  label: 读取收件箱
+  params:
+    recipient: '{{notify_to}}'
+    unread_only: true
+    mark_read: true
+  join: true
+  join_mode: any
+  save_as: inbox
+- id: output
+  action: control.output
+  label: 输出Team结论
+  params:
+    value:
+      pattern: supervisor_review
+      decision: '{{arb_out.decision}}'
+      score: '{{cc_out.data.score}}'
+      summary: '{{cc_out.data.summary}}'
+      cc_resume: '{{cc_resume_out.text}}'
+      oc_review: '{{oc_out.text}}'
+      model_note: '{{ds_out.text}}'
+      claimed_task: '{{claimed_task.claimed.id}}'
+      arbitrate: '{{arb_out.summary}}'
+edges:
+- { from: goal, to: board, port: out }
+- { from: goal, to: read_target, port: out }
+- { from: board, to: dispatch, port: out }
+- { from: read_target, to: dispatch, port: out }
+- { from: cc_agent, to: sk_review, port: cap }
+- { from: dispatch, to: cc_agent, port: out }
+- { from: dispatch, to: oc_agent, port: out }
+- { from: dispatch, to: ds_model, port: out }
+- { from: cc_agent, to: cc_resume, port: pass }
+- { from: cc_resume, to: arb, port: pass }
+- { from: oc_agent, to: arb, port: pass }
+- { from: ds_model, to: arb, port: out }
+- { from: arb, to: todo_cc, port: pass }
+- { from: todo_cc, to: todo_oc, port: out }
+- { from: todo_oc, to: claim_synth, port: out }
+- { from: claim_synth, to: gate_score, port: out }
+- { from: gate_score, to: mail_send, port: 'true' }
+- { from: gate_score, to: mail_alert, port: 'false' }
+- { from: mail_send, to: mail_read, port: out }
+- { from: mail_alert, to: mail_read, port: out }
+- { from: mail_read, to: output, port: out }
+project_id: default

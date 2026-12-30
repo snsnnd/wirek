@@ -1,0 +1,152 @@
+id: base_team/debate_review
+name: debate_review
+description: 辩论互评收敛模板（Debate / GroupChat）：Claude Code 与 OpenCode (WSL ACP) 进行两轮真交叉质询（双端各自通过 resume_session_id 保留会话），最终由 DeepSeek 裁判收敛共识并经 control.output 返回给上层 Flow。
+mode: once
+max_workers: 4
+default_env: deepseek
+vars:
+  review_file: scripts/validate_flows.py
+  objective: 通过两轮异构交叉辩论，收敛最关键的 2 项加固结论
+  notify_to: debate_lead
+nodes:
+- id: goal
+  action: harness.goal
+  label: 设定辩论目标
+  params:
+    mode: set
+    objective: '{{objective}}'
+    acceptance_criteria:
+    - 双方完成 Round 1 独立立场
+    - 双方完成 Round 2 交叉质询（续聊保留记忆）
+    - 裁判收敛共识并存档信箱
+    constraints:
+    - 严格只读，不修改源码
+  start_node: true
+- id: read_src
+  action: fs.read
+  label: 读取待审脚本
+  params:
+    path: '{{review_file}}'
+    line_numbers: true
+    max_chars: 6000
+  save_as: src
+  parallel: true
+  max_workers: 2
+- id: cc_r1
+  action: agent_control.run
+  label: CC第一轮立场
+  params:
+    harness: claude
+    prompt: |
+      你扮演「稳定性工程师」，只读评审以下脚本，用中文列出最多 2 条最严重缺陷（总计不超过 70 字，不调用任何工具）：
+      ```python
+      {{src.content}}
+      ```
+    effort: low
+    disallowed_tools: [Bash, Read, Write, Edit, Glob, Grep]
+    timeout_s: 90
+  save_as: cc1
+- id: oc_r1
+  action: agent_control.run
+  label: OC第一轮立场
+  params:
+    harness: opencode
+    prompt: |
+      你扮演「测试架构师」，只读评审以下脚本，用中文列出最多 2 条最关键可测性/边界风险（总计不超过 70 字）：
+      ```python
+      {{src.content}}
+      ```
+    timeout_s: 90
+  save_as: oc1
+- id: sync_r1
+  action: control.set_var
+  label: 汇总一轮观点
+  params:
+    name: r1_ready
+    value: true
+  join: true
+  join_mode: all
+  parallel: true
+  max_workers: 2
+- id: cc_r2
+  action: agent_control.run
+  label: CC交叉质询
+  params:
+    harness: claude
+    resume_session_id: '{{cc1.session_id}}'
+    prompt: |
+      对方「测试架构师」的观点是：
+      {{oc1.text}}
+      请用中文（不超过 65 字）：指出你最认同的 1 点，并补充你认为他漏掉或优先顺序有误的 1 点。
+    effort: low
+    disallowed_tools: [Bash, Read, Write, Edit, Glob, Grep]
+    timeout_s: 90
+  save_as: cc2
+- id: oc_r2
+  action: agent_control.run
+  label: OC交叉质询
+  params:
+    harness: opencode
+    resume_session_id: '{{oc1.session_id}}'
+    prompt: |
+      对方「稳定性工程师」的观点是：
+      {{cc1.text}}
+      请用中文（不超过 65 字）：指出你最认同的 1 点，并提出你坚持或补充的 1 点测试视角。
+    timeout_s: 90
+  save_as: oc2
+- id: judge
+  action: harness.model
+  label: 裁判收敛共识
+  params:
+    prompt: |
+      你是技术裁判，请阅读两轮异构辩论并给出最终共识决议（中文，不超过 110 字，给出排名前 2 的修复项和一句采纳理由）：
+      - CC Round 1: {{cc1.text}}
+      - OC Round 1: {{oc1.text}}
+      - CC Round 2: {{cc2.text}}
+      - OC Round 2: {{oc2.text}}
+    execute_tools: false
+  join: true
+  join_mode: all
+  save_as: verdict
+- id: mail_send
+  action: notify.send
+  label: 存档辩论决议
+  params:
+    channel: mailbox
+    to: '{{notify_to}}'
+    subject: 辩论收敛决议 ({{review_file}})
+    body: '{{verdict.text}}'
+    source: base_team/debate_review
+- id: mail_read
+  action: notify.read
+  label: 读取决议信箱
+  params:
+    recipient: '{{notify_to}}'
+    unread_only: true
+    mark_read: true
+  save_as: inbox
+- id: output
+  action: control.output
+  label: 输出辩论结论
+  params:
+    value:
+      pattern: debate_review
+      verdict: '{{verdict.text}}'
+      cc_round1: '{{cc1.text}}'
+      oc_round1: '{{oc1.text}}'
+      cc_round2: '{{cc2.text}}'
+      oc_round2: '{{oc2.text}}'
+edges:
+- { from: goal, to: read_src, port: out }
+- { from: read_src, to: cc_r1, port: out }
+- { from: read_src, to: oc_r1, port: out }
+- { from: cc_r1, to: sync_r1, port: pass }
+- { from: oc_r1, to: sync_r1, port: pass }
+- { from: sync_r1, to: cc_r2, port: out }
+- { from: sync_r1, to: oc_r2, port: out }
+- { from: cc_r2, to: judge, port: pass }
+- { from: oc_r2, to: judge, port: pass }
+- { from: judge, to: mail_send, port: out }
+- { from: mail_send, to: mail_read, port: out }
+- { from: mail_read, to: output, port: out }
+project_id: default

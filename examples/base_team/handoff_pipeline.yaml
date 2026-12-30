@@ -1,0 +1,163 @@
+id: base_team/handoff_pipeline
+name: handoff_pipeline
+description: 角色流水线交接模板（Handoff Pipeline）：通过异步邮箱在 Architect（DeepSeek）→ Coder（Claude Code 结构化方案）→ Reviewer（OpenCode ACP 验收）之间显式接力，经门禁分流并通过 control.output 返回结构化结果供上层 Flow 复用。
+mode: once
+max_workers: 4
+default_env: deepseek
+vars:
+  review_file: scripts/validate_flows.py
+  notify_prefix: hp
+nodes:
+- id: read_src
+  action: fs.read
+  label: 读取待改脚本
+  params:
+    path: '{{review_file}}'
+    line_numbers: true
+    max_chars: 6000
+  save_as: src
+  start_node: true
+- id: architect
+  action: harness.model
+  label: 架构师出方案
+  params:
+    prompt: |
+      你是架构师。基于以下真实脚本，用中文写一份极简修复设计交接单（不超过 80 字，明确要改的函数名与最小改动边界，禁止臆测不存在的逻辑）：
+      ```python
+      {{src.content}}
+      ```
+    execute_tools: false
+  save_as: arch_out
+- id: send_coder
+  action: notify.send
+  label: 交接给Coder
+  params:
+    channel: mailbox
+    to: '{{notify_prefix}}_coder'
+    subject: 架构交接单 ({{review_file}})
+    body: '{{arch_out.text}}'
+    source: architect
+- id: coder_inbox
+  action: notify.read
+  label: Coder收件箱
+  params:
+    recipient: '{{notify_prefix}}_coder'
+    unread_only: true
+    mark_read: true
+  save_as: c_mail
+- id: coder
+  action: agent_control.run
+  label: Coder出草稿
+  params:
+    harness: claude
+    prompt: |
+      你是 Coder。收到架构师交接单：
+      {{c_mail.messages[0].body}}
+      请基于原脚本输出结构化实现草案 JSON（不调用工具，不改文件）：
+      ```python
+      {{src.content}}
+      ```
+    effort: low
+    disallowed_tools: [Bash, Read, Write, Edit, Glob, Grep]
+    json_schema:
+      type: object
+      properties:
+        target_func: { type: string }
+        patch_summary: { type: string }
+        risk_level: { type: string, enum: [low, medium, high] }
+      required: [target_func, patch_summary, risk_level]
+    timeout_s: 90
+  save_as: coder_out
+- id: send_reviewer
+  action: notify.send
+  label: 交接给Reviewer
+  params:
+    channel: mailbox
+    to: '{{notify_prefix}}_reviewer'
+    subject: 实现草案待审 ({{coder_out.data.target_func}})
+    body: '目标函数={{coder_out.data.target_func}} | 风险={{coder_out.data.risk_level}} | 方案={{coder_out.data.patch_summary}}'
+    source: coder
+- id: reviewer_inbox
+  action: notify.read
+  label: Reviewer收件箱
+  params:
+    recipient: '{{notify_prefix}}_reviewer'
+    unread_only: true
+    mark_read: true
+  save_as: r_mail
+- id: reviewer
+  action: agent_control.run
+  label: Reviewer验收
+  params:
+    harness: opencode
+    prompt: |
+      你是 Reviewer。收到 Coder 交接的实现草案：
+      {{r_mail.messages[0].body}}
+      请结合真实目标脚本审查是否合理，第一行严格只写 PASS 或 WARN，第二行用中文写一句验收意见（不超过 45 字）。
+      ```python
+      {{src.content}}
+      ```
+    timeout_s: 90
+  save_as: rev_out
+- id: gate
+  action: control.branch
+  label: 验收门禁分流
+  params:
+    actual: '{{rev_out.text}}'
+    op: contains
+    expected: PASS
+- id: mail_pass
+  action: notify.send
+  label: 汇报验收通过
+  params:
+    channel: mailbox
+    to: '{{notify_prefix}}_lead'
+    subject: 流水线验收通过 ({{coder_out.data.target_func}})
+    body: '{{rev_out.text}}'
+    source: reviewer
+- id: mail_warn
+  action: notify.send
+  label: 汇报需复核
+  params:
+    channel: mailbox
+    to: '{{notify_prefix}}_lead'
+    level: warn
+    subject: 流水线需人工复核 ({{coder_out.data.target_func}})
+    body: '{{rev_out.text}}'
+    source: reviewer
+- id: lead_inbox
+  action: notify.read
+  label: Lead收件箱
+  params:
+    recipient: '{{notify_prefix}}_lead'
+    unread_only: true
+    mark_read: true
+  join: true
+  join_mode: any
+  save_as: lead_mail
+- id: output
+  action: control.output
+  label: 输出接力结论
+  params:
+    value:
+      pattern: handoff_pipeline
+      target_func: '{{coder_out.data.target_func}}'
+      risk_level: '{{coder_out.data.risk_level}}'
+      patch_summary: '{{coder_out.data.patch_summary}}'
+      review_result: '{{rev_out.text}}'
+      architect_note: '{{arch_out.text}}'
+edges:
+- { from: read_src, to: architect, port: out }
+- { from: architect, to: send_coder, port: out }
+- { from: send_coder, to: coder_inbox, port: out }
+- { from: coder_inbox, to: coder, port: out }
+- { from: coder, to: send_reviewer, port: pass }
+- { from: send_reviewer, to: reviewer_inbox, port: out }
+- { from: reviewer_inbox, to: reviewer, port: out }
+- { from: reviewer, to: gate, port: pass }
+- { from: gate, to: mail_pass, port: 'true' }
+- { from: gate, to: mail_warn, port: 'false' }
+- { from: mail_pass, to: lead_inbox, port: out }
+- { from: mail_warn, to: lead_inbox, port: out }
+- { from: lead_inbox, to: output, port: out }
+project_id: default
