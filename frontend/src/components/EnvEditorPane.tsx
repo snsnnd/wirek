@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Bot, Eye, EyeOff, Lock, Plus, Save, SlidersHorizontal, Trash2 } from "lucide-react";
+import { Bot, Eye, EyeOff, Lock, Plus, RefreshCw, Save, SlidersHorizontal, Trash2 } from "lucide-react";
 import { api, EnvDetail } from "../api";
 import { Select } from "./Select";
 
@@ -92,8 +92,41 @@ export const EnvEditorPane: React.FC<EnvEditorPaneProps> = ({
     onDirtyChange?.(dirty);
   }, [dirty, onDirtyChange]);
   const [saving, setSaving] = useState(false);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [fetchedModels, setFetchedModels] = useState<Array<{ id: string; label: string }>>([]);
+  const [modelFetchMsg, setModelFetchMsg] = useState("");
   const [toast, setToast] = useState("");
   const [reloadNonce, setReloadNonce] = useState(0);
+
+  const handleFetchModels = async () => {
+    setFetchingModels(true);
+    setModelFetchMsg("");
+    try {
+      const resp = await fetch("/api/harness/providers/models", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: aiConfig.llm_provider || "openai",
+          base_url: aiConfig.llm_base_url || "",
+          api_key: apiKeyMasked ? "" : (aiConfig.llm_api_key || ""),
+          project_id: projectId,
+          env_name: envName,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        setModelFetchMsg(`获取失败: ${data?.detail || resp.statusText}`);
+        return;
+      }
+      const list = Array.isArray(data?.models) ? data.models : [];
+      setFetchedModels(list);
+      setModelFetchMsg(`已获取 ${list.length} 个模型`);
+    } catch (err: any) {
+      setModelFetchMsg(`获取失败: ${err?.message || String(err)}`);
+    } finally {
+      setFetchingModels(false);
+    }
+  };
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -102,6 +135,10 @@ export const EnvEditorPane: React.FC<EnvEditorPaneProps> = ({
 
   const updateAiField = (key: string, value: string) => {
     setAiConfig((prev) => ({ ...prev, [key]: value }));
+    if (key === "llm_provider" || key === "llm_base_url") {
+      setFetchedModels([]);
+      setModelFetchMsg("");
+    }
     setDirty(true);
   };
 
@@ -349,22 +386,46 @@ export const EnvEditorPane: React.FC<EnvEditorPaneProps> = ({
                         { value: "openai_siwc", label: "openai_siwc（ChatGPT 订阅）" },
                         { value: "anthropic", label: "anthropic" },
                         { value: "gemini", label: "gemini" },
-                        { value: "mock", label: "mock（离线测试）" },
                       ]}
                       className="w-full px-2.5 py-1.5 text-xs font-mono text-zinc-700 border border-zinc-200 rounded-lg bg-white transition-colors hover:border-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400"
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[11px] text-zinc-600 flex items-center justify-between">
+                    <label className="text-[11px] text-zinc-600 flex items-center justify-between gap-2">
                       <span>模型名称</span>
-                      <span className="text-[10px] font-mono text-zinc-400">llm_model</span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="text-[10px] font-mono text-zinc-400">llm_model</span>
+                        <button
+                          type="button"
+                          onClick={() => void handleFetchModels()}
+                          disabled={fetchingModels}
+                          title="从当前厂商接口拉取可用模型列表"
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-indigo-200 bg-indigo-50 text-[10px] font-medium text-indigo-700 hover:bg-indigo-100 disabled:opacity-60 transition-colors"
+                        >
+                          <RefreshCw className={`w-2.5 h-2.5 ${fetchingModels ? "animate-spin" : ""}`} />
+                          {fetchingModels ? "获取中" : "获取模型"}
+                        </button>
+                      </span>
                     </label>
                     <input
+                      list="env-fetched-models"
                       value={aiConfig.llm_model ?? ""}
                       onChange={(e) => updateAiField("llm_model", e.target.value)}
-                      placeholder="例如 gpt-4o-mini / claude-3-5-sonnet-20241022"
+                      placeholder="例如 gpt-4o-mini / deepseek-chat / claude-sonnet-4"
                       className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
                     />
+                    <datalist id="env-fetched-models">
+                      {fetchedModels.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </datalist>
+                    {modelFetchMsg && (
+                      <div className={`text-[10px] ${modelFetchMsg.startsWith("获取失败") ? "text-rose-600" : "text-emerald-600"}`}>
+                        {modelFetchMsg}
+                      </div>
+                    )}
                   </div>
                   <div className="space-y-1">
                     <label className="text-[11px] text-zinc-600 flex items-center justify-between">

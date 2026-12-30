@@ -47,6 +47,14 @@ class RenameHarnessSessionReq(BaseModel):
     new_id: str
 
 
+class FetchProviderModelsReq(BaseModel):
+    provider: str = ""
+    base_url: str = ""
+    api_key: str = ""
+    project_id: str = ""
+    env_name: str = ""
+
+
 class SiwcStartReq(BaseModel):
     redirect_uri: str = f"http://127.0.0.1:{SIWC_DEFAULT_CALLBACK_PORT}{SIWC_CALLBACK_PATH}"
     agent_name_hint: str = SIWC_DEFAULT_AGENT_NAME
@@ -290,6 +298,40 @@ def build_harness_router(api_ctx: dict[str, Any]) -> APIRouter:
     @router.get("/api/harness/auth/siwc/quota")
     def api_siwc_quota():
         return fetch_siwc_quota(store=SiwcTokenStore())
+
+    @router.post("/api/harness/providers/models")
+    def api_fetch_provider_models(req: FetchProviderModelsReq):
+        from .providers.models import fetch_provider_models
+
+        eff_provider = str(req.provider or "").strip().lower()
+        eff_base = str(req.base_url or "").strip()
+        eff_key = str(req.api_key or "").strip()
+        if eff_key in ("***", "••••", "••••••••"):
+            eff_key = ""
+
+        # 若前端未传新 Key / base_url，自动回退读取对应环境已保存配置（服务端内部读取，不回传 Key）
+        if req.project_id and req.env_name and (not eff_key or not eff_base or not eff_provider):
+            try:
+                from wirek.projects import load_env
+
+                env_doc = load_env(root_dir_fn(), req.project_id, req.env_name, reveal_secrets=True)
+                evars = env_doc.get("vars") if isinstance(env_doc, dict) else {}
+                if isinstance(evars, dict):
+                    if not eff_provider:
+                        eff_provider = str(evars.get("llm_provider") or "").strip().lower()
+                    if not eff_base:
+                        eff_base = str(evars.get("llm_base_url") or "").strip()
+                    if not eff_key:
+                        eff_key = str(evars.get("llm_api_key") or "").strip()
+            except Exception:
+                pass
+
+        eff_provider = eff_provider or "openai"
+        try:
+            models = fetch_provider_models(eff_provider, base_url=eff_base, api_key=eff_key)
+            return {"ok": True, "provider": eff_provider, "count": len(models), "models": models}
+        except Exception as exc:
+            raise HTTPException(400, str(exc))
 
     return router
 

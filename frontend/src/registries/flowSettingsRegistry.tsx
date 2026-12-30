@@ -77,7 +77,6 @@ const HarnessFlowDefaultsSection: React.FC<{ ctx: FlowSettingsSectionContext }> 
             <option value="openai_siwc">openai_siwc（ChatGPT 订阅）</option>
             <option value="anthropic">anthropic</option>
             <option value="gemini">gemini</option>
-            <option value="mock">mock（离线测试）</option>
           </select>
         </div>
         <div className="space-y-1">
