@@ -179,11 +179,25 @@ class HarnessGoalStep(StepPlugin):
 
         if mode == "clear":
             vars_map.pop("_harness_goal", None)
-            return StepResult(ok=True, actual={"goal": None}, output_var={"goal": None}, next_port="out")
+            out_clr = {"goal": None}
+            return StepResult(
+                ok=True,
+                actual=out_clr,
+                output_var=out_clr,
+                next_port="out",
+                views=[{"schema_version": 1, "kind": "harness_goal", "title": "共享目标与约束", "data": out_clr}],
+            )
 
         if mode == "get":
             cur = vars_map.get("_harness_goal")
-            return StepResult(ok=True, actual={"goal": cur}, output_var={"goal": cur}, next_port="out")
+            out_get = {"goal": cur}
+            return StepResult(
+                ok=True,
+                actual=out_get,
+                output_var=out_get,
+                next_port="out",
+                views=[{"schema_version": 1, "kind": "harness_goal", "title": "共享目标与约束", "data": cur if isinstance(cur, dict) else out_get}],
+            )
 
         objective = str(params.get("objective") or "").strip()
         if not objective:
@@ -195,7 +209,13 @@ class HarnessGoalStep(StepPlugin):
             "updated_at": int(time.time() * 1000),
         }
         vars_map["_harness_goal"] = goal
-        return StepResult(ok=True, actual=goal, output_var=goal, next_port="out")
+        return StepResult(
+            ok=True,
+            actual=goal,
+            output_var=goal,
+            next_port="out",
+            views=[{"schema_version": 1, "kind": "harness_goal", "title": "共享目标与约束", "data": goal}],
+        )
 
 
 def _collect_task_completed_hooks(ctx: Any) -> list[dict[str, Any]]:
@@ -430,7 +450,13 @@ class HarnessTodoStep(StepPlugin):
                 out["claimed"] = claimed_item
             if unlocked_ids:
                 out["unlocked_ids"] = unlocked_ids
-            return StepResult(ok=True, actual=out, output_var=out, next_port="out")
+            return StepResult(
+                ok=True,
+                actual=out,
+                output_var=out,
+                next_port="out",
+                views=[{"schema_version": 1, "kind": "harness_todo", "title": "可认领任务板", "data": out}],
+            )
 
 
 class HarnessSubagentStep(StepPlugin):

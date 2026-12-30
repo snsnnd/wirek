@@ -56,9 +56,18 @@ export async function computeLayered2DLayout(
   elk: any,
   nodes: Node[],
   edges: Edge[],
-  options?: { reverseLayout?: boolean }
+  options?: {
+    reverseLayout?: boolean;
+    /** 节点外部浮层/徽章预留空间（流坐标像素，区分 top / bottom） */
+    extraMargins?: Map<string, { top?: number; bottom?: number }>;
+  }
 ): Promise<LayoutResult> {
   const reverseLayout = Boolean(options?.reverseLayout);
+  const extraMargins = options?.extraMargins;
+  const marginOf = (id: string) => ({
+    top: Math.max(0, Math.round(extraMargins?.get(id)?.top || 0)),
+    bottom: Math.max(0, Math.round(extraMargins?.get(id)?.bottom || 0)),
+  });
   const positions = new Map<string, { x: number; y: number }>();
   const flipXUpdates = new Map<string, boolean>();
   if (nodes.length === 0) return { positions, flipXUpdates };
@@ -111,7 +120,7 @@ export async function computeLayered2DLayout(
     .map((n) => n.id);
   const isolatedSet = new Set(isolatedIds);
 
-  // 收集从上下端口出发、且仅服务于该宿主的子树（含渐进解锁串联链）
+  // 收集从上下端口出发、且仅服务于该宿主的子树（含渐进解锁串联链及嵌套上下分支）
   const topClusters = new Map<string, string[]>();
   const bottomClusters = new Map<string, string[]>();
   const assignedSubNodes = new Set<string>();
@@ -127,6 +136,47 @@ export async function computeLayered2DLayout(
       mainRoots.add(n.id);
     }
   }
+
+  // 对簇内节点按内部有向边做稳定拓扑排序，确保渐进解锁链路 A -> B -> C 按顺序摆放
+  const topoOrderCluster = (ids: string[]): string[] => {
+    if (ids.length <= 1) return ids;
+    const idSet = new Set(ids);
+    const indeg = new Map<string, number>();
+    const adj = new Map<string, string[]>();
+    for (const id of ids) {
+      indeg.set(id, 0);
+      adj.set(id, []);
+    }
+    for (const e of validEdges) {
+      if (idSet.has(e.source) && idSet.has(e.target) && e.source !== e.target) {
+        const list = adj.get(e.source)!;
+        if (!list.includes(e.target)) {
+          list.push(e.target);
+          indeg.set(e.target, (indeg.get(e.target) || 0) + 1);
+        }
+      }
+    }
+    const queue = ids.filter((id) => (indeg.get(id) || 0) === 0);
+    const ordered: string[] = [];
+    const placed = new Set<string>();
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      if (placed.has(cur)) continue;
+      placed.add(cur);
+      ordered.push(cur);
+      for (const nxt of adj.get(cur) || []) {
+        const nextDeg = (indeg.get(nxt) || 0) - 1;
+        indeg.set(nxt, nextDeg);
+        if (nextDeg === 0 && !placed.has(nxt)) {
+          queue.push(nxt);
+        }
+      }
+    }
+    for (const id of ids) {
+      if (!placed.has(id)) ordered.push(id);
+    }
+    return ordered;
+  };
 
   const collectCluster = (roots: string[], ownerId: string, outMap: Map<string, string[]>) => {
     const collected: string[] = [];
@@ -145,7 +195,7 @@ export async function computeLayered2DLayout(
       }
     }
     if (collected.length > 0) {
-      outMap.set(ownerId, collected);
+      outMap.set(ownerId, topoOrderCluster(collected));
     }
   };
 
@@ -158,7 +208,7 @@ export async function computeLayered2DLayout(
     }
   }
 
-  // 主干节点：非孤立、非已归属 cap/hook 子树的节点
+  // 主干节点：非孤立、非已归属上下分支子树的节点
   const mainNodes = nodes.filter((n) => !isolatedSet.has(n.id) && !assignedSubNodes.has(n.id));
   const mainNodeIds = new Set(mainNodes.map((n) => n.id));
   const spineEdges = mainEdges.filter((e) => mainNodeIds.has(e.source) && mainNodeIds.has(e.target));
@@ -182,10 +232,11 @@ export async function computeLayered2DLayout(
       Array.isArray(rawPorts) && rawPorts.length > 0 ? rawPorts : ["out"];
     nodePortsMap.set(n.id, outPorts);
     const sz = sizeMap.get(n.id)!;
+    const mg = marginOf(n.id);
     return {
       id: n.id,
       width: sz.w,
-      height: sz.h,
+      height: sz.h + mg.top + mg.bottom,
       layoutOptions: { "org.eclipse.elk.portConstraints": "FIXED_ORDER" },
       ports: [
         {
@@ -214,14 +265,18 @@ export async function computeLayered2DLayout(
     };
   });
 
+  const layerGap = mainNodes.length >= 10 ? "72" : "96";
+  const nodeGap = mainNodes.length >= 10 ? "52" : "64";
   const laid = await elk.layout({
     id: "root",
     layoutOptions: {
       "elk.algorithm": "layered",
       "elk.direction": reverseLayout ? "LEFT" : "RIGHT",
-      "elk.layered.spacing.nodeNodeBetweenLayers": "96",
-      "elk.spacing.nodeNode": "64",
-      "elk.spacing.edgeNode": "32",
+      // 按源头对齐（LONGEST_PATH_SOURCE），确保并行扇出兄弟节点对齐在同一列，不会向右漂移
+      "elk.layered.layering.strategy": "LONGEST_PATH_SOURCE",
+      "elk.layered.spacing.nodeNodeBetweenLayers": layerGap,
+      "elk.spacing.nodeNode": nodeGap,
+      "elk.spacing.edgeNode": "28",
       "elk.layered.crossingMinimization.strategy": "LAYER_SWEEP",
       "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
       "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
@@ -235,7 +290,8 @@ export async function computeLayered2DLayout(
 
   for (const ch of laid.children || []) {
     if (typeof ch.x === "number" && typeof ch.y === "number") {
-      positions.set(ch.id, { x: Math.round(ch.x), y: Math.round(ch.y) });
+      const mg = marginOf(ch.id);
+      positions.set(ch.id, { x: Math.round(ch.x), y: Math.round(ch.y + mg.top) });
     }
   }
 
@@ -257,66 +313,145 @@ export async function computeLayered2DLayout(
     return { cols, rows, maxW, maxH, totalW, totalH };
   };
 
-  let maxTopNeeded = 0;
-  const ownerArchRanges: Array<{ ownerId: string; centerX: number; left: number; right: number; totalW: number }> = [];
+  // 3. 预计算宿主上下拱形尺寸：
+  //    - 同列（X 相近）多个并行宿主按 Y 纵向拉开，避免下层宿主的顶部能力网覆盖上层宿主；
+  //    - 不同列宿主仅在水平与垂直包围盒同时相交时，将右侧主干整体右移。
+  interface OwnerArchMeta {
+    ownerId: string;
+    cx: number;
+    left: number;
+    right: number;
+    topH: number;
+    botH: number;
+    minNodeX: number;
+    envTop: number;
+    envBottom: number;
+  }
 
   const sortedOwners = mainNodes
     .filter((n) => (topClusters.has(n.id) || bottomClusters.has(n.id)) && positions.has(n.id))
-    .sort((a, b) => positions.get(a.id)!.x - positions.get(b.id)!.x);
+    .sort((a, b) => positions.get(a.id)!.x - positions.get(b.id)!.x || positions.get(a.id)!.y - positions.get(b.id)!.y);
 
-  for (const owner of sortedOwners) {
+  const ownerMetas: OwnerArchMeta[] = sortedOwners.map((owner) => {
     const topIds = topClusters.get(owner.id) || [];
     const botIds = bottomClusters.get(owner.id) || [];
     const topB = topIds.length > 0 ? clusterBounds(topIds) : null;
     const botB = botIds.length > 0 ? clusterBounds(botIds) : null;
     const op = positions.get(owner.id)!;
     const osz = sizeMap.get(owner.id)!;
+    const mg = marginOf(owner.id);
     const cx = op.x + osz.w / 2;
-    if (topB) {
-      maxTopNeeded = Math.max(maxTopNeeded, topB.totalH + ARCH_GAP_ABOVE_OWNER);
-    }
-    const maxW = Math.max(topB?.totalW || 0, botB?.totalW || 0);
-    ownerArchRanges.push({
+    const maxW = Math.max(osz.w, topB?.totalW || 0, botB?.totalW || 0);
+    const topH = (topB ? topB.totalH + ARCH_GAP_ABOVE_OWNER : 0) + mg.top;
+    const botH = (botB ? botB.totalH + ARCH_GAP_BELOW_OWNER : 0) + mg.bottom;
+    return {
       ownerId: owner.id,
-      centerX: cx,
+      cx,
       left: cx - maxW / 2,
       right: cx + maxW / 2,
-      totalW: maxW,
-    });
+      topH,
+      botH,
+      minNodeX: op.x,
+      envTop: op.y - topH,
+      envBottom: op.y + osz.h + botH,
+    };
+  });
+
+  // 按 X 列分组（容差 80px）
+  const columns: OwnerArchMeta[][] = [];
+  for (const m of ownerMetas) {
+    const lastCol = columns[columns.length - 1];
+    if (lastCol && Math.abs(m.cx - lastCol[0].cx) < 80) {
+      lastCol.push(m);
+    } else {
+      columns.push([m]);
+    }
   }
 
-  // 若相邻宿主的能力拱形水平重叠，将右侧所有主干节点整体右移
-  for (let i = 1; i < ownerArchRanges.length; i++) {
-    const prev = ownerArchRanges[i - 1];
-    const cur = ownerArchRanges[i];
-    const overlap = prev.right + CLUSTER_SAFE_GAP - cur.left;
-    if (overlap > 0) {
-      const shiftX = Math.round(overlap);
-      const curOwnerX = positions.get(cur.ownerId)!.x;
+  // 同列内纵向避让（仅推动同列更低位置的宿主，不影响无关列）
+  for (const col of columns) {
+    col.sort((a, b) => positions.get(a.ownerId)!.y - positions.get(b.ownerId)!.y);
+    for (let i = 1; i < col.length; i++) {
+      const prev = col[i - 1];
+      const cur = col[i];
+      const overlapY = prev.envBottom + CLUSTER_SAFE_GAP - cur.envTop;
+      if (overlapY > 0) {
+        const shiftY = Math.round(overlapY);
+        const curPos = positions.get(cur.ownerId)!;
+        const origY = curPos.y;
+        curPos.y += shiftY;
+        cur.envTop += shiftY;
+        cur.envBottom += shiftY;
+        // 同步下移同列内更靠下的其他主干节点（保持相对顺序不叠卡）
+        for (const mn of mainNodes) {
+          if (mn.id === cur.ownerId) continue;
+          const mp = positions.get(mn.id);
+          const msz = sizeMap.get(mn.id)!;
+          if (!mp) continue;
+          const sameCol = Math.abs(mp.x + msz.w / 2 - cur.cx) < 80;
+          if (sameCol && mp.y > origY) {
+            mp.y += shiftY;
+          }
+        }
+        // 更新后续同列 owner 包围盒缓存
+        for (let j = i + 1; j < col.length; j++) {
+          const nextPos = positions.get(col[j].ownerId)!;
+          const nextSz = sizeMap.get(col[j].ownerId)!;
+          col[j].envTop = nextPos.y - col[j].topH;
+          col[j].envBottom = nextPos.y + nextSz.h + col[j].botH;
+        }
+      }
+    }
+  }
+
+  // 跨列水平避让（仅当水平与垂直包围盒均相交时才右移右侧主干）
+  const colBounds = columns.map((col) => ({
+    items: col,
+    left: Math.min(...col.map((m) => m.left)),
+    right: Math.max(...col.map((m) => m.right)),
+    minNodeX: Math.min(...col.map((m) => m.minNodeX)),
+    envTop: Math.min(...col.map((m) => m.envTop)),
+    envBottom: Math.max(...col.map((m) => m.envBottom)),
+  }));
+
+  for (let i = 1; i < colBounds.length; i++) {
+    const prev = colBounds[i - 1];
+    const cur = colBounds[i];
+    const verticalIntersects = !(cur.envBottom + 24 < prev.envTop || cur.envTop - 24 > prev.envBottom);
+    const overlapX = prev.right + CLUSTER_SAFE_GAP - cur.left;
+    if (verticalIntersects && overlapX > 0) {
+      const shiftX = Math.round(overlapX);
+      const cutX = cur.minNodeX;
       for (const mn of mainNodes) {
         const mp = positions.get(mn.id);
-        if (mp && mp.x >= curOwnerX - 4) {
+        if (mp && mp.x >= cutX - 4) {
           mp.x += shiftX;
         }
       }
-      for (let j = i; j < ownerArchRanges.length; j++) {
-        ownerArchRanges[j].centerX += shiftX;
-        ownerArchRanges[j].left += shiftX;
-        ownerArchRanges[j].right += shiftX;
+      for (let j = i; j < colBounds.length; j++) {
+        colBounds[j].left += shiftX;
+        colBounds[j].right += shiftX;
+        colBounds[j].minNodeX += shiftX;
+        for (const m of colBounds[j].items) {
+          m.cx += shiftX;
+          m.left += shiftX;
+          m.right += shiftX;
+          m.minNodeX += shiftX;
+        }
       }
     }
   }
 
-  // 整体下移主干，为顶部能力层留出充裕空间
-  if (maxTopNeeded > 0) {
-    const minMainY = Math.min(...mainNodes.map((n) => positions.get(n.id)?.y ?? 0));
-    const desiredMinMainY = 48 + maxTopNeeded;
-    const shiftY = Math.max(0, Math.round(desiredMinMainY - minMainY));
-    if (shiftY > 0) {
-      for (const mn of mainNodes) {
-        const mp = positions.get(mn.id);
-        if (mp) mp.y += shiftY;
-      }
+  // 整体下移主干，确保最高顶部能力层留出 >= 48px 安全边距（不进入负 Y）
+  const minAllTop = Math.min(
+    ...mainNodes.map((n) => positions.get(n.id)?.y ?? 0),
+    ...ownerMetas.map((m) => m.envTop)
+  );
+  if (Number.isFinite(minAllTop) && minAllTop < 48) {
+    const shiftY = Math.round(48 - minAllTop);
+    for (const mn of mainNodes) {
+      const mp = positions.get(mn.id);
+      if (mp) mp.y += shiftY;
     }
   }
 
@@ -327,11 +462,12 @@ export async function computeLayered2DLayout(
     if (!op || !osz || ids.length === 0) return;
 
     const b = clusterBounds(ids);
+    const mg = marginOf(ownerId);
     const ownerCenterX = op.x + osz.w / 2;
     const startX = ownerCenterX - b.totalW / 2;
     const baseY = above
-      ? op.y - ARCH_GAP_ABOVE_OWNER - b.totalH
-      : op.y + osz.h + ARCH_GAP_BELOW_OWNER;
+      ? op.y - mg.top - ARCH_GAP_ABOVE_OWNER - b.totalH
+      : op.y + osz.h + mg.bottom + ARCH_GAP_BELOW_OWNER;
 
     ids.forEach((id, idx) => {
       // 按列优先填充（每列形成整齐的垂直总线通道，避免连线穿过中间卡片）
@@ -341,13 +477,11 @@ export async function computeLayered2DLayout(
       const y = Math.round(baseY + row * (b.maxH + ROW_GAP));
       positions.set(id, { x, y });
 
-      // PCB 总线式翻转规则（零穿卡！）：
+      // PCB 总线式翻转规则（零穿卡，正向/反向画布几何一致）：
       // - 仅 1 列：flipX = false（左侧总线）
       // - 2 列及以上：最右列 flipX = true（右侧外置总线），其余列 flipX = false（左侧/通道总线）
-      if (!reverseLayout) {
-        const isRightmostCol = b.cols >= 2 && col === b.cols - 1;
-        flipXUpdates.set(id, isRightmostCol);
-      }
+      const isRightmostCol = b.cols >= 2 && col === b.cols - 1;
+      flipXUpdates.set(id, isRightmostCol);
     });
   };
 
@@ -364,8 +498,9 @@ export async function computeLayered2DLayout(
     let maxY = -Infinity;
     for (const [id, p] of positions.entries()) {
       const sz = sizeMap.get(id) || { w: 240, h: 72 };
+      const mg = marginOf(id);
       if (p.x < minX) minX = p.x;
-      if (p.y + sz.h > maxY) maxY = p.y + sz.h;
+      if (p.y + sz.h + mg.bottom > maxY) maxY = p.y + sz.h + mg.bottom;
     }
     const baseX = Number.isFinite(minX) ? minX : 80;
     const baseY = Number.isFinite(maxY) ? maxY + SCRATCH_GAP_BELOW : 80;

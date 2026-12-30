@@ -37,6 +37,15 @@ const AI_CONFIG_KEYS = new Set([
   "context_compact_provider",
   "context_compact_model",
   "context_max_budget_tokens",
+  "agent_control_default_harness",
+  "agent_control_default_model",
+  "agent_control_effort",
+  "agent_control_permission_mode",
+  "agent_control_timeout_s",
+  "agent_control_max_runs_per_flow",
+  "agent_control_max_budget_tokens",
+  "agent_control_cli_paths",
+  "agent_control_env",
 ]);
 
 const AI_NUMERIC_KEYS = new Set([
@@ -46,6 +55,14 @@ const AI_NUMERIC_KEYS = new Set([
   "context_auto_compact_tokens",
   "context_keep_recent",
   "context_max_budget_tokens",
+  "agent_control_timeout_s",
+  "agent_control_max_runs_per_flow",
+  "agent_control_max_budget_tokens",
+]);
+
+const AI_JSON_KEYS = new Set([
+  "agent_control_cli_paths",
+  "agent_control_env",
 ]);
 
 function parseScalar(raw: string): any {
@@ -322,6 +339,19 @@ export const EnvEditorPane: React.FC<EnvEditorPaneProps> = ({
       } else if (AI_NUMERIC_KEYS.has(key)) {
         const num = Number(raw);
         varsObj[key] = Number.isFinite(num) ? num : raw;
+      } else if (AI_JSON_KEYS.has(key)) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            varsObj[key] = parsed;
+          } else {
+            showToast(`${key} 必须是 JSON 对象（例如 {"opencode": "/path/to/opencode"}）`);
+            return;
+          }
+        } catch {
+          showToast(`${key} 不是合法 JSON`);
+          return;
+        }
       } else {
         varsObj[key] = raw;
       }
@@ -877,6 +907,164 @@ export const EnvEditorPane: React.FC<EnvEditorPaneProps> = ({
                       className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
                     />
                   </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* External CLI Agent Defaults (agent_control) */}
+          <div className="rounded-xl border border-violet-200/80 bg-gradient-to-b from-violet-50/40 to-white overflow-hidden">
+            <div className="px-4 py-2.5 bg-violet-50/60 border-b border-violet-100 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <SlidersHorizontal className="w-4 h-4 text-violet-600 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-zinc-900">外部 CLI Agent 默认配置 (agent_control)</div>
+                  <div className="text-[10.5px] text-zinc-500">
+                    Claude Code / OpenCode (ACP) / Gemini / Codex 节点未显式填写时自动继承此处默认值
+                  </div>
+                </div>
+              </div>
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-white border border-violet-200/80 text-violet-700 shrink-0">
+                节点 &gt; 环境 &gt; 默认
+              </span>
+            </div>
+            <div className="p-4 space-y-3">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[11px] text-zinc-600 flex items-center justify-between">
+                    <span>默认后端</span>
+                    <span className="text-[10px] font-mono text-zinc-400">default_harness</span>
+                  </label>
+                  <Select
+                    value={aiConfig.agent_control_default_harness ?? ""}
+                    onChange={(v) => updateAiField("agent_control_default_harness", v)}
+                    ariaLabel="默认 Agent 后端"
+                    options={[
+                      { value: "", label: "-- 默认 (claude) --" },
+                      { value: "claude", label: "claude" },
+                      { value: "opencode", label: "opencode (ACP)" },
+                      { value: "acp", label: "acp" },
+                      { value: "gemini", label: "gemini" },
+                      { value: "codex", label: "codex" },
+                    ]}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono text-zinc-700 border border-zinc-200 rounded-lg bg-white hover:border-zinc-300 focus:outline-none focus:ring-2 focus:ring-violet-500/20 focus:border-violet-400"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] text-zinc-600 flex items-center justify-between">
+                    <span>默认模型</span>
+                    <span className="text-[10px] font-mono text-zinc-400">default_model</span>
+                  </label>
+                  <input
+                    value={aiConfig.agent_control_default_model ?? ""}
+                    onChange={(e) => updateAiField("agent_control_default_model", e.target.value)}
+                    placeholder="留空沿用 CLI 默认"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-violet-500"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] text-zinc-600 flex items-center justify-between">
+                    <span>推理力度</span>
+                    <span className="text-[10px] font-mono text-zinc-400">effort</span>
+                  </label>
+                  <Select
+                    value={aiConfig.agent_control_effort ?? ""}
+                    onChange={(v) => updateAiField("agent_control_effort", v)}
+                    ariaLabel="默认推理力度"
+                    options={[
+                      { value: "", label: "-- 默认 --" },
+                      { value: "low", label: "low" },
+                      { value: "medium", label: "medium" },
+                      { value: "high", label: "high" },
+                    ]}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono text-zinc-700 border border-zinc-200 rounded-lg bg-white hover:border-zinc-300 focus:outline-none focus:ring-2 focus:ring-violet-500/20 focus:border-violet-400"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] text-zinc-600 flex items-center justify-between">
+                    <span>权限模式</span>
+                    <span className="text-[10px] font-mono text-zinc-400">permission_mode</span>
+                  </label>
+                  <Select
+                    value={aiConfig.agent_control_permission_mode ?? ""}
+                    onChange={(v) => updateAiField("agent_control_permission_mode", v)}
+                    ariaLabel="默认权限模式"
+                    options={[
+                      { value: "", label: "-- 默认 --" },
+                      { value: "default", label: "default" },
+                      { value: "acceptEdits", label: "acceptEdits" },
+                      { value: "plan", label: "plan" },
+                      { value: "bypassPermissions", label: "bypassPermissions" },
+                    ]}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono text-zinc-700 border border-zinc-200 rounded-lg bg-white hover:border-zinc-300 focus:outline-none focus:ring-2 focus:ring-violet-500/20 focus:border-violet-400"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[11px] text-zinc-600 flex items-center justify-between">
+                    <span>默认超时 (秒)</span>
+                    <span className="text-[10px] font-mono text-zinc-400">timeout_s</span>
+                  </label>
+                  <input
+                    type="number"
+                    value={aiConfig.agent_control_timeout_s ?? ""}
+                    onChange={(e) => updateAiField("agent_control_timeout_s", e.target.value)}
+                    placeholder="300"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-violet-500"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] text-zinc-600 flex items-center justify-between">
+                    <span>单流调用上限</span>
+                    <span className="text-[10px] font-mono text-zinc-400">max_runs</span>
+                  </label>
+                  <input
+                    type="number"
+                    value={aiConfig.agent_control_max_runs_per_flow ?? ""}
+                    onChange={(e) => updateAiField("agent_control_max_runs_per_flow", e.target.value)}
+                    placeholder="0 (不限)"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-violet-500"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] text-zinc-600 flex items-center justify-between">
+                    <span>单流 Token 预算</span>
+                    <span className="text-[10px] font-mono text-zinc-400">max_budget</span>
+                  </label>
+                  <input
+                    type="number"
+                    value={aiConfig.agent_control_max_budget_tokens ?? ""}
+                    onChange={(e) => updateAiField("agent_control_max_budget_tokens", e.target.value)}
+                    placeholder="0 (不限)"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-violet-500"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[11px] text-zinc-600 flex items-center justify-between">
+                    <span>CLI 可执行路径覆盖 (JSON)</span>
+                    <span className="text-[10px] font-mono text-zinc-400">cli_paths</span>
+                  </label>
+                  <input
+                    value={aiConfig.agent_control_cli_paths ?? ""}
+                    onChange={(e) => updateAiField("agent_control_cli_paths", e.target.value)}
+                    placeholder='{"opencode": "/home/aaa/.opencode/bin/opencode"}'
+                    className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-violet-500"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] text-zinc-600 flex items-center justify-between">
+                    <span>透传环境变量 / 代理 (JSON)</span>
+                    <span className="text-[10px] font-mono text-zinc-400">env</span>
+                  </label>
+                  <input
+                    value={aiConfig.agent_control_env ?? ""}
+                    onChange={(e) => updateAiField("agent_control_env", e.target.value)}
+                    placeholder='{"HTTPS_PROXY": "http://127.0.0.1:7890"}'
+                    className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-violet-500"
+                  />
                 </div>
               </div>
             </div>

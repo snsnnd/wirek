@@ -145,7 +145,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   onDirtyChange,
   onSaved,
 }) => {
-  const { screenToFlowPosition, fitView } = useReactFlow();
+  const { screenToFlowPosition, fitView, getZoom } = useReactFlow();
   const nodeLookup = useStore((s: any) => s?.nodeLookup);
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const inspectorRef = useRef<HTMLDivElement | null>(null);
@@ -925,7 +925,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         const filteredRestored: Record<string, any> = {};
         for (const [nid, val] of Object.entries(restoredOutputs)) {
           const act = actionByNodeId.get(nid) || "";
-          if (act === "harness.agent" || act === "harness.model") continue;
+          if (activeSessionId && (act === "harness.agent" || act === "harness.model")) continue;
           filteredRestored[nid] = val;
         }
         setNodeOutputs(filteredRestored);
@@ -1471,11 +1471,31 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     try {
       const reverseLayout = nodes.every((n) => Boolean(n.data.flipX));
       const elk = await getElkInstance();
+      const extraMargins = new Map<string, { top?: number; bottom?: number }>();
+      const curZoom = Math.max(0.1, getZoom() || 1);
+      const wrapEl = canvasWrapRef.current;
+      if (wrapEl) {
+        wrapEl.querySelectorAll<HTMLElement>("[data-node-bottom-stack]").forEach((el) => {
+          const nid = el.getAttribute("data-node-bottom-stack");
+          if (!nid) return;
+          const rect = el.getBoundingClientRect();
+          if (rect.height <= 0) return;
+          const flowH = Math.ceil(rect.height / curZoom) + 14;
+          const placement = el.getAttribute("data-placement") === "top" ? "top" : "bottom";
+          const prev = extraMargins.get(nid) || {};
+          extraMargins.set(
+            nid,
+            placement === "top"
+              ? { ...prev, top: Math.max(prev.top || 0, flowH) }
+              : { ...prev, bottom: Math.max(prev.bottom || 0, flowH) }
+          );
+        });
+      }
       const { positions: posMap, flipXUpdates } = await computeLayered2DLayout(
         elk,
         nodes,
         edges,
-        { reverseLayout }
+        { reverseLayout, extraMargins }
       );
 
       pushHistory();
@@ -4675,7 +4695,9 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
             setPaletteOpen(false);
           }}
           fitView
-          fitViewOptions={{ padding: 0.25 }}
+          minZoom={0.2}
+          maxZoom={2}
+          fitViewOptions={{ padding: 0.2 }}
           multiSelectionKeyCode={["Control", "Meta", "Shift"]}
           selectionKeyCode="Shift"
           selectionMode={SelectionMode.Partial}

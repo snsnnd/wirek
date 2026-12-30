@@ -602,13 +602,16 @@ class AgentControlRunStep(StepPlugin):
 
     def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
         t0 = time.monotonic()
-        harness = str(params.get("harness") or "claude").strip().lower()
+        vars_map = getattr(ctx, "vars", None)
+        vmap = vars_map if isinstance(vars_map, dict) else {}
+
+        env_default_harness = str(vmap.get("agent_control_default_harness") or "").strip().lower()
+        harness = str(params.get("harness") or env_default_harness or "claude").strip().lower()
         prompt = str(params.get("prompt") or "")
         if not prompt.strip():
             return StepResult(ok=False, error="prompt 不能为空", next_port="fail")
 
         # Flow 级累计预算熔断检查（防死循环烧干额度）
-        vars_map = getattr(ctx, "vars", None)
         usage_ledger: dict[str, int] = {}
         if isinstance(vars_map, dict):
             existing = vars_map.get("_agent_control_usage")
@@ -618,8 +621,20 @@ class AgentControlRunStep(StepPlugin):
                 usage_ledger = {"runs": 0, "tokens": 0}
                 vars_map["_agent_control_usage"] = usage_ledger
 
-        max_runs = max(0, int(params.get("max_runs_per_flow") or 0))
-        max_tokens = max(0, int(params.get("max_budget_tokens") or 0))
+        def _pick_int(param_key: str, env_key: str, fallback: int) -> int:
+            raw = params.get(param_key)
+            if raw is not None and raw != "" and int(raw or 0) > 0:
+                return max(0, int(raw))
+            ev = vmap.get(env_key)
+            if ev is not None and ev != "":
+                try:
+                    return max(0, int(ev))
+                except (TypeError, ValueError):
+                    pass
+            return fallback
+
+        max_runs = _pick_int("max_runs_per_flow", "agent_control_max_runs_per_flow", 0)
+        max_tokens = _pick_int("max_budget_tokens", "agent_control_max_budget_tokens", 0)
         if max_runs > 0 and usage_ledger.get("runs", 0) >= max_runs:
             return StepResult(
                 ok=False,
@@ -660,13 +675,25 @@ class AgentControlRunStep(StepPlugin):
             system_parts.append(raw_sys)
         system_prompt = "\n\n---\n\n".join(p for p in system_parts if p)
 
-        model = str(params.get("model") or "").strip()
+        model = str(params.get("model") or vmap.get("agent_control_default_model") or "").strip()
         output_format = str(params.get("output_format") or "text").strip().lower()
-        permission_mode = str(params.get("permission_mode") or "").strip()
+        permission_mode = str(params.get("permission_mode") or vmap.get("agent_control_permission_mode") or "").strip()
+        effort_val = str(params.get("effort") or vmap.get("agent_control_effort") or "").strip()
         command = str(params.get("command") or "").strip()
         extra_args = params.get("extra_args") if isinstance(params.get("extra_args"), list) else []
-        timeout_s = max(1, int(params.get("timeout_s") or 300))
-        extra_env = params.get("env") if isinstance(params.get("env"), dict) else {}
+        timeout_s = max(1, _pick_int("timeout_s", "agent_control_timeout_s", 300))
+        env_defaults = vmap.get("agent_control_env") if isinstance(vmap.get("agent_control_env"), dict) else {}
+        node_env = params.get("env") if isinstance(params.get("env"), dict) else {}
+        extra_env: dict[str, Any] = {**env_defaults, **node_env}
+        cli_paths = vmap.get("agent_control_cli_paths") if isinstance(vmap.get("agent_control_cli_paths"), dict) else {}
+        cli_override = str(cli_paths.get(harness) or "").strip()
+        if cli_override and not command and harness in ("opencode", "acp"):
+            if os.name == "nt" and cli_override.startswith("/"):
+                command = f"wsl {cli_override} acp" if harness == "opencode" else f"wsl {cli_override}"
+            elif harness == "opencode":
+                command = f'"{cli_override}" acp' if " " in cli_override else f"{cli_override} acp"
+            else:
+                command = cli_override
         use_worktree = bool(params.get("git_worktree", False))
         keep_worktree = bool(params.get("keep_worktree", False))
 
@@ -840,12 +867,16 @@ class AgentControlRunStep(StepPlugin):
                 resume_session_id=resume_session_id,
                 allowed_tools=params.get("allowed_tools") if isinstance(params.get("allowed_tools"), list) else None,
                 disallowed_tools=params.get("disallowed_tools") if isinstance(params.get("disallowed_tools"), list) else None,
-                effort=str(params.get("effort") or "").strip(),
+                effort=effort_val,
                 fallback_model=str(params.get("fallback_model") or "").strip(),
                 json_schema=params.get("json_schema") or None,
                 add_dirs=params.get("add_dirs") if isinstance(params.get("add_dirs"), list) else None,
                 strict_mcp=bool(params.get("strict_mcp", False)),
             )
+
+            if cli_override and harness not in ("custom", "flow") and spec.argv:
+                spec.binary = cli_override
+                spec.argv[0] = cli_override
 
             if not spec.binary or (not Path(spec.binary).is_file() and shutil.which(spec.binary) is None):
                 return StepResult(

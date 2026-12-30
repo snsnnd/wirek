@@ -1504,8 +1504,9 @@ export const StructuredOutputView: React.FC<StructuredOutputViewProps> = ({
   );
   const agentActionsCount = agentOutput && Array.isArray(agentOutput.actions) ? agentOutput.actions.length : 0;
   const hasExplicitViews = Array.isArray(explicitViews) && explicitViews.length > 0;
+  const isCompactAgentMode = Boolean(compact && agentOutput);
   const defaultMode: "views" | "agent" | "actions" | "context" | "file" | "image" | "tree" | "chart" =
-    hasExplicitViews
+    hasExplicitViews && !isCompactAgentMode
       ? "views"
       :
     agentOutput
@@ -1536,7 +1537,6 @@ export const StructuredOutputView: React.FC<StructuredOutputViewProps> = ({
   const metricEntries = Object.entries(metrics || {}).filter(([mk]) =>
     agentOutput ? mk !== "duration_ms" && mk !== "total_tokens" : true
   );
-  const isCompactAgentMode = Boolean(compact && agentOutput && !hasExplicitViews);
 
   return (
     <div className="space-y-2">
@@ -1661,7 +1661,7 @@ export const StructuredOutputView: React.FC<StructuredOutputViewProps> = ({
       {isRunning && !agentOutput && <LiveWorkingBanner label="节点正在执行中..." />}
 
       {/* Output Body */}
-      {mode === "views" && hasExplicitViews ? (
+      {mode === "views" && hasExplicitViews && !isCompactAgentMode ? (
         <OutputViewsRenderer views={explicitViews!} ctx={{ onCopied }} />
       ) : mode === "agent" && agentOutput ? (
         <AgentReplyView
