@@ -404,6 +404,16 @@ class HarnessContextStep(StepPlugin):
                 hctx = normalize_context(None)
             else:
                 hctx = _resolve_context_input(raw_ctx_arg, ctx)
+                # 显式 persist=false 且未指定 session_id / context 时，禁止静默劫持上游已持久化会话
+                if (
+                    not should_persist
+                    and not is_readonly
+                    and not req_sid
+                    and not raw_ctx_arg
+                    and isinstance(hctx.get("meta"), dict)
+                    and hctx["meta"].get("persisted")
+                ):
+                    hctx = normalize_context(None)
             if req_sid:
                 hctx["session_id"] = req_sid
 
@@ -458,6 +468,8 @@ class HarnessContextStep(StepPlugin):
             hctx.setdefault("meta", {})["readonly"] = False
             hctx["meta"]["persisted"] = True
             session_file = str(save_session_context(hctx, storage_dir))
+        else:
+            hctx.setdefault("meta", {})["persisted"] = False
 
         hctx["meta"]["estimated_tokens"] = estimate_context_tokens(hctx)
         dur = int((time.monotonic() - t0) * 1000)

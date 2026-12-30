@@ -325,6 +325,26 @@ class TestHarnessUpgrades(unittest.TestCase):
             finally:
                 ms._MCP_FLOW_READONLY_VAR.reset(tok_r)
 
+    def test_persist_false_context_never_hijacks_persisted_parent_session(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            reg = self._reg()
+            eng = GenericEngine(reg)
+            res = eng.run({
+                "id": "parent_flow",
+                "vars": {"root_dir": str(root), "flow_id": "parent_flow"},
+                "nodes": [
+                    {"id": "ctx_p", "action": "harness.context", "params": {"session_id": "main_s", "persist": True}},
+                    {"id": "ctx_c", "action": "harness.context", "params": {"persist": False}},
+                ],
+                "edges": [{"from": "ctx_p", "to": "ctx_c", "port": "out"}],
+            })
+            self.assertTrue(res["summary"]["ok"], res)
+            by_id = {s["node_id"]: s["actual"] for s in res["steps"]}
+            self.assertEqual(by_id["ctx_p"]["session_id"], "main_s")
+            self.assertNotEqual(by_id["ctx_c"]["session_id"], "main_s")
+            self.assertFalse(by_id["ctx_c"]["context"]["meta"]["persisted"])
+
 
 if __name__ == "__main__":
     unittest.main()

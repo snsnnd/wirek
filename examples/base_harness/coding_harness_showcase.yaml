@@ -140,6 +140,7 @@ nodes:
     y: 340
     params:
       flow_id: base_harness/subflows/code_verifier
+      isolate_vars: true
       vars:
         workspace_dir: "{{workspace_dir}}"
         draft_report: "{{agent_out.text}}"
@@ -153,6 +154,7 @@ nodes:
     y: 420
     params:
       flow_id: base_harness/subflows/delivery_notify
+      isolate_vars: true
       vars:
         workspace_dir: "{{workspace_dir}}"
         summary_text: "{{agent_out.text}}"
