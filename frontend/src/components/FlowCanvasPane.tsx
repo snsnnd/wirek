@@ -30,6 +30,7 @@ import {
   RefreshCw,
   FlipHorizontal2,
   FlipVertical2,
+  Folder,
   GitBranch,
   LayoutGrid,
   Loader2,
@@ -3099,6 +3100,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                         const isSkillSelect = xWidget === "skill_select";
                         const isMcpSelect = xWidget === "mcp_tool_select";
                         const isActionSelect = xWidget === "action_select";
+                        const isDirPicker = xWidget === "dir_picker";
                         return (
                           <div key={k} className="space-y-1">
                             <label className="text-[11px] text-zinc-600 flex items-start justify-between gap-2">
@@ -3190,6 +3192,42 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                                   className="w-full px-2 py-1.5 text-xs font-mono border border-zinc-200 rounded-md focus:outline-none focus:ring-1 focus:ring-indigo-500"
                                 />
                               )
+                            ) : isDirPicker ? (
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  value={String(val ?? "")}
+                                  onChange={(e) => updateInspectedParam(k, e.target.value)}
+                                  placeholder="输入目录路径或点击右侧选择"
+                                  className="flex-1 min-w-0 px-2 py-1.5 text-xs font-mono border border-zinc-200 rounded-md focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                                />
+                                <button
+                                  type="button"
+                                  title="打开系统文件夹选择对话框"
+                                  onClick={async () => {
+                                    try {
+                                      const resp = await fetch("/api/ui/pick-folder", {
+                                        method: "POST",
+                                        headers: { "Content-Type": "application/json" },
+                                        body: JSON.stringify({ initial_dir: String(val || "") }),
+                                      });
+                                      const data = await resp.json().catch(() => ({}));
+                                      if (!resp.ok) {
+                                        showToast(`打开目录选择失败: ${data?.detail || resp.statusText}`);
+                                        return;
+                                      }
+                                      if (data?.ok && data?.path) {
+                                        updateInspectedParam(k, String(data.path));
+                                      }
+                                    } catch (err: any) {
+                                      showToast(`打开目录选择失败: ${err?.message || String(err)}`);
+                                    }
+                                  }}
+                                  className="shrink-0 inline-flex items-center gap-1 px-2 py-1.5 rounded-md border border-zinc-200 bg-zinc-50 text-[11px] font-medium text-zinc-700 hover:bg-indigo-50 hover:border-indigo-300 hover:text-indigo-700 transition-colors"
+                                >
+                                  <Folder className="w-3.5 h-3.5" />
+                                  选择
+                                </button>
+                              </div>
                             ) : isActionSelect ? (
                               <div className="space-y-1">
                                 <input

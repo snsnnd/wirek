@@ -691,6 +691,10 @@ def list_flow_folders(project_id: str = "hub", root_dir: Path | None = None) -> 
         return []
     out: list[str] = []
     for p in sorted(fd.rglob("*")):
-        if p.is_dir() and not p.name.startswith("."):
-            out.append(p.relative_to(fd).as_posix())
+        if not p.is_dir():
+            continue
+        rel = p.relative_to(fd)
+        if any(part.startswith(".") for part in rel.parts):
+            continue
+        out.append(rel.as_posix())
     return out

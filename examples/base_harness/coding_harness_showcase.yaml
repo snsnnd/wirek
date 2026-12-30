@@ -14,21 +14,21 @@ nodes:
   # ── 上方能力层（2×3 对称扇出 -> agent 顶部 cap 口，左侧 flip_x=true 朝向中心）──
   - id: kit_ws
     action: control.call_flow
-    label: 工具包：工作区与代码
+    label: 工作区工具包
     x: 680
     y: 40
     params:
       flow_id: base_harness/toolkits/workspace_fs
   - id: kit_git
     action: control.call_flow
-    label: 工具包：终端与 Git
+    label: 终端Git工具包
     x: 1010
     y: 40
     params:
       flow_id: base_harness/toolkits/shell_and_git
   - id: kit_web
     action: control.call_flow
-    label: 工具包：联网搜索与抓取
+    label: 联网调研包
     x: 1340
     y: 40
     flip_x: true
@@ -36,21 +36,21 @@ nodes:
       flow_id: base_harness/toolkits/web_research
   - id: kit_flow
     action: control.call_flow
-    label: 工具包：Flow 自编排
+    label: 自编排工具包
     x: 680
     y: 155
     params:
       flow_id: base_harness/toolkits/flow_ops
   - id: kit_notify
     action: control.call_flow
-    label: 工具包：通知桥接
+    label: 通知桥接包
     x: 1010
     y: 155
     params:
       flow_id: base_harness/toolkits/notify_bridge
   - id: sub_ask
     action: control.call_flow
-    label: 工具：快速询问
+    label: 快速询问
     x: 1340
     y: 155
     flip_x: true
@@ -64,7 +64,7 @@ nodes:
   # ── 中间主干（ws 启动并扇出 goal/todo 并行 -> 汇合 ctx -> agent -> 条件复核 -> 交付）──
   - id: ws
     action: workspace.open
-    label: 打开代码工作区
+    label: 打开工作区
     start_node: true
     parallel: true
     x: 80
@@ -73,7 +73,7 @@ nodes:
       path: "{{workspace_dir}}"
   - id: goal
     action: harness.goal
-    label: 声明共享目标
+    label: 共享目标
     x: 390
     y: 300
     params:
@@ -86,7 +86,7 @@ nodes:
         - 修改已有文件优先使用 fs_patch（原子多处）或 fs_edit
   - id: todo
     action: harness.todo
-    label: 初始化任务清单
+    label: 任务清单
     x: 390
     y: 460
     params:
@@ -108,7 +108,7 @@ nodes:
       compact: true
   - id: agent
     action: harness.agent
-    label: 主 Coding Agent
+    label: 主 Agent
     save_as: agent_out
     x: 1010
     y: 380
@@ -127,7 +127,7 @@ nodes:
       max_tool_output_chars: 12000
   - id: branch_critic
     action: control.branch
-    label: 是否执行二次复核
+    label: 复核判断
     x: 1340
     y: 380
     params:
@@ -136,7 +136,7 @@ nodes:
       expect: true
   - id: verify
     action: control.call_flow
-    label: 独立二次复核
+    label: 二次复核
     save_as: verify_out
     x: 1650
     y: 300
@@ -147,7 +147,7 @@ nodes:
         draft_report: "{{agent_out.text}}"
   - id: deliver
     action: control.call_flow
-    label: 汇总与通知交付
+    label: 汇总交付
     save_as: delivery_out
     join: true
     join_mode: any
@@ -165,13 +165,13 @@ nodes:
   # ── 左下孤立临时区（无连线，因 ws 已标记 start_node: true，整条 Flow 运行时不会执行）──
   - id: quick_ask_temp
     action: control.call_flow
-    label: 临时同源侧问 (不随主流执行)
+    label: 临时侧问
     x: 80
     y: 620
     params:
       flow_id: base_harness/subflows/quick_ask
       vars:
-        question: "{{ai:临时想询问的问题}}"
+        question: "请简要总结当前会话进展。"
         session_id: "{{session_id}}"
         readonly: true
         persist: false

@@ -26,7 +26,7 @@ nodes:
       new_text: "{{ai:替换后的新文本片段}}"
   - id: t_write
     action: fs.write
-    label: 新建/覆写文件
+    label: 写入文件
     x: 340
     y: 250
     params:
@@ -43,14 +43,14 @@ nodes:
       include: "{{ai:可选文件名或路径通配如 *.py 或 web/src/*.ts}}"
   - id: t_patch
     action: fs.patch
-    label: 原子多处补丁
+    label: 原子补丁
     x: 660
     y: 145
     params:
       patches: "{{ai:多处/多文件补丁列表 [{path, old_text, new_text}]}}"
   - id: t_bg
     action: shell.bg
-    label: 管理后台进程
+    label: 后台进程
     x: 660
     y: 250
     params:
@@ -69,7 +69,7 @@ nodes:
       end_line: "{{ai:结束行号，0=到末尾}}"
   - id: t_symbols
     action: fs.symbols
-    label: 代码符号索引
+    label: 符号索引
     x: 980
     y: 145
     flip_x: true
@@ -79,7 +79,7 @@ nodes:
       query: "{{ai:search 模式的符号关键词}}"
   - id: t_shell
     action: shell.exec
-    label: 执行命令/测试
+    label: 执行命令
     x: 980
     y: 250
     flip_x: true
@@ -90,7 +90,7 @@ nodes:
   # ── 中间主干 ──
   - id: ws
     action: workspace.open
-    label: 打开代码工作区
+    label: 打开工作区
     start_node: true
     x: 60
     y: 420
@@ -98,7 +98,7 @@ nodes:
       path: "{{workspace_dir}}"
   - id: ctx
     action: harness.context
-    label: 初始化编码会话
+    label: 编码上下文
     x: 370
     y: 420
     params:
@@ -124,7 +124,7 @@ nodes:
       max_tool_output_chars: 12000
   - id: diff
     action: workspace.diff
-    label: 汇总代码变更
+    label: 汇总变更
     x: 1010
     y: 420
     params:

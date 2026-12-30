@@ -82,7 +82,7 @@ Returning structured outputs from nodes unlocks native Studio visualizations aut
 6. **Modularization & Concise Naming** (see `docs/flow-authoring-guide.md`):
    - **Reuse before duplicating**: Extract repeated sequences into `flows/common/*.yaml` via `control.call_flow`; for same-skeleton multi-case tests, use **one** `mode: dataset` flow + CSV instead of cloning flows.
    - **Avoid fragmentation & bloat**: Do not create single-use 1–2 node micro-flows, and split overly dense flows (>12–15 nodes) by logical phase (`prepare -> execute -> verify -> restore`).
-   - **Concise node labels**: Keep `label` short and readable ("verb + object", ~4–10 Chinese chars or 2–4 English words, e.g. `读取参数`, `校验不变`, `恢复原值`) rather than stuffing long sentences or multiple raw placeholders into the node title.
+   - **Concise node labels**: Keep `label` very short (**4–8 Chinese chars** or 2–3 English words, e.g. `打开工作区`, `工作区工具`, `符号索引`, `二次复核`, `汇总交付`) so titles never truncate on `220–260px` canvas cards. Never put long prefixes (`工具包：...` / `(不随主流执行)`) or raw placeholders inside node labels.
 
 ## 6. Polyglot Script Protocol (`.sh` / `.ps1` / `.js` / `.bat` / `.cmd`)
 

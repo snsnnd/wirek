@@ -228,6 +228,7 @@ class WorkspaceOpenStep(StepPlugin):
                 "type": "string",
                 "title": "工作区路径",
                 "description": "绝对路径或相对项目根目录的路径；留空则使用当前项目/工作目录",
+                "x_widget": "dir_picker",
             },
             "alias": {
                 "type": "string",

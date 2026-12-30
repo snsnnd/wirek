@@ -52,10 +52,15 @@ function buildFlowTree(flows: FlowListItem[], folders: string[]): FolderNode {
     return cur;
   };
 
-  for (const f of folders || []) ensureFolder(f);
+  for (const f of folders || []) {
+    const parts = f.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+    if (parts.some((seg) => seg.startsWith("."))) continue;
+    ensureFolder(f);
+  }
   for (const flow of flows || []) {
     const folder =
       flow.folder ?? (flow.id.includes("/") ? flow.id.slice(0, flow.id.lastIndexOf("/")) : "");
+    if (folder.split("/").some((seg) => seg.startsWith("."))) continue;
     const target = ensureFolder(folder);
     target.flows.push(flow);
   }

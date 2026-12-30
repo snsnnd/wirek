@@ -257,6 +257,70 @@ def api_project_script_delete(project_id: str, name: str):
 
 
 
+@router.post("/api/ui/pick-folder")
+def api_ui_pick_folder(body: dict | None = None):
+    """呼出系统原生文件夹选择对话框，返回所选目录绝对路径。"""
+    import subprocess
+    import sys
+
+    initial_dir = str((body or {}).get("initial_dir") or "").strip()
+    if sys.platform == "win32":
+        init_esc = initial_dir.replace("'", "''")
+        init_line = f"$d.SelectedPath = '{init_esc}';" if init_esc and Path(initial_dir).is_dir() else ""
+        ps_script = (
+            "Add-Type -AssemblyName System.Windows.Forms;"
+            "$d = New-Object System.Windows.Forms.FolderBrowserDialog;"
+            "$d.Description = '选择工作区目录';"
+            "$d.ShowNewFolderButton = $true;"
+            f"{init_line}"
+            "$top = New-Object System.Windows.Forms.Form;"
+            "$top.TopMost = $true;"
+            "if ($d.ShowDialog($top) -eq 'OK') { [Console]::Out.Write($d.SelectedPath) }"
+        )
+        try:
+            cp = subprocess.run(
+                ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=120,
+            )
+            chosen = (cp.stdout or "").strip()
+            if not chosen:
+                return {"ok": False, "cancelled": True, "path": ""}
+            return {"ok": True, "cancelled": False, "path": chosen}
+        except Exception as exc:
+            raise HTTPException(500, f"打开文件夹选择器失败: {exc}")
+    if sys.platform == "darwin":
+        try:
+            cp = subprocess.run(
+                ["osascript", "-e", 'POSIX path of (choose folder with prompt "选择工作区目录")'],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            chosen = (cp.stdout or "").strip().rstrip("/")
+            if cp.returncode != 0 or not chosen:
+                return {"ok": False, "cancelled": True, "path": ""}
+            return {"ok": True, "cancelled": False, "path": chosen}
+        except Exception as exc:
+            raise HTTPException(500, f"打开文件夹选择器失败: {exc}")
+    try:
+        cp = subprocess.run(
+            ["zenity", "--file-selection", "--directory", "--title=选择工作区目录"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        chosen = (cp.stdout or "").strip()
+        if cp.returncode != 0 or not chosen:
+            return {"ok": False, "cancelled": True, "path": ""}
+        return {"ok": True, "cancelled": False, "path": chosen}
+    except Exception as exc:
+        raise HTTPException(500, f"打开文件夹选择器失败: {exc}")
+
+
 @router.get("/api/projects/{project_id}/tree")
 def api_project_tree(project_id: str):
     """返回项目完整目录树（flows 嵌套目录、scripts、environments），供工作台资源管理器渲染。"""
