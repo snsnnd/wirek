@@ -5,7 +5,7 @@
 四大标准插件接口：
   1. ResourcePlugin  — 被测资源/仪表/服务连接（支持 snapshot / teardown / reset_on_timeout）
   2. StepPlugin      — 原子步骤/关键字（带 params_schema，供 CLI / Web UI / MCP 共享）
-  3. ImporterPlugin  — 接口/能力描述导入器（如 SCP XML/ZIP、OpenAPI、Excel/JSON）
+  3. ImporterPlugin  — 接口/能力描述导入器（如 OpenAPI、Excel/JSON、自定义协议 XML/ZIP）
   4. ResultListener  — 生命周期事件监听器（复现包归档、DB、Allure、Webhook 等）
 
 同时预留多项目协作元数据（project_id / version / content_hash / created_by / tags），
@@ -144,9 +144,9 @@ class StepResult:
 
 class ResourcePlugin(ABC):
     """
-    被测资源抽象（软硬件平等）：
-    - 硬件侧：SCP 读码器、串口设备、Modbus 从站、电源
+    被测/协作资源抽象（软硬件平等）：
     - 软件侧：HTTP/REST 服务、gRPC 服务、数据库连接、SSH 主机
+    - 硬件/扩展侧（通过独立插件接入）：串口设备、Modbus 从站、电源或私有协议设备
     """
     resource_type: str = ""
     display_name: str = ""
@@ -195,7 +195,7 @@ class ResourcePlugin(ABC):
 class StepPlugin(ABC):
     """
     原子步骤/关键字插件：
-    - action: 唯一标识，建议 `<domain>.<verb>`（如 `http.request`、`scp.get_param`）
+    - action: 唯一标识，建议 `<domain>.<verb>`（如 `http.request`、`testing.assert`）
     - params_schema: 标准 JSON Schema，供 CLI 校验 / Web UI 表单 / MCP 工具共用
     """
     action: str = ""
@@ -236,7 +236,7 @@ class StepPlugin(ABC):
 class ImporterPlugin(ABC):
     """
     接口/能力描述导入器插件：
-    将外部定义（如 SCP 固件 XML/ZIP、OpenAPI JSON/YAML、Excel/CSV）转为统一接口项列表。
+    将外部定义（如 OpenAPI JSON/YAML、Excel/CSV、自定义协议描述文件）转为统一接口项列表。
     """
     importer_id: str = ""
     display_name: str = ""

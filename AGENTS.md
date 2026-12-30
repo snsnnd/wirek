@@ -1,6 +1,6 @@
 # AGENTS.md — `wirek` CLI 调用规范
 
-当操作 wirek / SCP 读码器测试项目、新增回归用例或分析失败原因时，请遵循：
+当操作 wirek 可插件化基座平台（及其 `harness` 等插件项目）、新增流程/回归用例或分析失败原因时，请遵循：
 
 1. **一律加 `--json` 调用**：
    - `uv run wirek plugin list --project <project_id> --json`

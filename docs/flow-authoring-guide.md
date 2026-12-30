@@ -9,44 +9,47 @@
 一个 Flow 就是一个 YAML 文件（放在 `projects/<project_id>/flows/` 下），由**头部配置** + **节点（`nodes`）** + **连线（`edges`）**组成：
 
 ```yaml
-id: camera/exposure_check
-name: 曝光参数读写校验
-description: 验证曝光参数可正常修改并在测试后恢复原值
+id: api/health_check
+name: 接口状态读写校验
+description: 验证配置项可正常修改并在测试后恢复原值
 default_env: dev          # 绑定的默认环境（可选）
 mode: once                # once（单次）| dataset（数据表驱动）| repeat（重复压测）
 vars:                     # 流程默认初始变量（可选）
-  target_alias: ExposureTime
+  target_key: timeout_ms
   test_value: 2000
 
 nodes:
   - id: read_before
-    action: scp.read_attr
-    label: 读取当前曝光
+    action: http.request
+    label: 读取当前配置
     params:
-      target: '{{target_alias}}'
+      url: '{{base_url}}/config/{{target_key}}'
+      method: GET
     save_as: before
 
   - id: write_test
-    action: scp.write_attr
+    action: http.request
     label: 写入测试值
     params:
-      target: '{{target_alias}}'
-      value: '{{test_value}}'
+      url: '{{base_url}}/config/{{target_key}}'
+      method: PUT
+      body: { value: '{{test_value}}' }
 
   - id: verify
     action: testing.assert
     label: 校验写入生效
     params:
-      actual: '{{write_test.after}}'
+      actual: '{{write_test.body.value}}'
       op: eq
       expected: '{{test_value}}'
 
   - id: restore
-    action: scp.write_attr
+    action: http.request
     label: 恢复原值
     params:
-      target: '{{target_alias}}'
-      value: '{{before.value}}'
+      url: '{{base_url}}/config/{{target_key}}'
+      method: PUT
+      body: { value: '{{before.body.value}}' }
 
 edges:
   - { from: read_before, to: write_test, port: out }
@@ -105,11 +108,11 @@ edges:
 
 | 维度 | 推荐写法 | 避免写法 |
 | :--- | :--- | :--- |
-| **节点 `label`** | **动词 + 对象**，控制在 **4~10 个字**内：<br>`读取参数`、`尝试写入`、`校验不变`、`恢复原值`、`筛选只读项` | 把完整句子、文件路径或大段模板塞进标题：<br>~~`通过SCP协议尝试向设备写入只读属性测试值并检查是否返回错误码`~~ |
+| **节点 `label`** | **动词 + 对象**，控制在 **4~10 个字**内：<br>`读取参数`、`尝试写入`、`校验不变`、`恢复原值`、`筛选只读项` | 把完整句子、文件路径或大段模板塞进标题：<br>~~`调用远程接口尝试向目标服务写入只读配置测试值并检查是否返回错误码`~~ |
 | **带动态变量时** | 只放最关键的 1 个短变量：<br>`写入 {{label}}`、`探测 {{host}}` | 堆砌多个长占位符导致节点撑爆：<br>~~`尝试写入{{category}}.{{alias}}={{write_value}}(原值{{orig_at_export}})`~~ |
 | **节点 `id`** | 短小英文/蛇形命名，语义清晰：<br>`read_orig`、`write_probe`、`assert_unchanged`、`restore` | 无意义编号或超长 ID：<br>~~`node_1735302819`~~、~~`step_verify_readonly_attribute_not_changed_after_write`~~ |
 | **`save_as` 变量** | 贴合数据含义的短名词：<br>`probe`、`rows`、`visible_params`、`snapshot` | 泛化无意义名：<br>~~`res1`~~、~~`data2`~~、~~`tmp`~~ |
-| **Flow 目录与命名** | 按业务域分 1~2 层目录：<br>`flows/common/`（公共可复用子流程）<br>`flows/camera/`、`flows/scp/`（业务主流程） | 所有流程平铺在根目录，或把一次性实验脚本也混进 `flows/` |
+| **Flow 目录与命名** | 按业务域分 1~2 层目录：<br>`flows/common/`（公共可复用子流程）<br>`flows/api/`、`flows/harness/`（业务主流程） | 所有流程平铺在根目录，或把一次性实验脚本也混进 `flows/` |
 
 ---
 

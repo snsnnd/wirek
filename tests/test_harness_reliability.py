@@ -175,6 +175,7 @@ class TestHarnessReliabilityUpgrades(unittest.TestCase):
                         "params": {
                             "provider": "mock",
                             "max_turns": 1,
+                            "fail_on_max_turns": False,
                             "prompt": "执行两步任务",
                             "mock_script": [
                                 {

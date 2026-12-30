@@ -5,19 +5,19 @@
   "mode": "once",
   "vars": {
     "topic": "评估是否将核心批处理任务迁移到 Wirek 后台 Trigger 调度器",
-    "OPENAI_BASE_URL": "https://api.deepseek.com/v1",
-    "OPENAI_API_KEY": "{{DEEPSEEK_API_KEY}}"
+    "llm_provider": "openai_compatible",
+    "llm_base_url": "https://api.deepseek.com/v1"
   },
-  "steps": [
+  "nodes": [
     {
       "id": "branch_facts",
       "action": "harness.model",
       "label": "分支 A：收益与可行性分析（chat）",
       "save_as": "facts_out",
       "params": {
-        "provider": "openai",
+        "provider": "openai_compatible",
         "model": "deepseek-chat",
-        "system_prompt": "你只负责分析技术可行性、收益与实施路径，按 JSON Schema 输出。",
+        "system_prompt": "你只负责分析技术可行性、收益与实施路径。必须严格按 output_schema 仅输出纯 JSON 对象（含 benefits、effort_level、key_steps 字段），不要输出任何额外说明或 Markdown 代码块。",
         "prompt": "调研议题：{{topic}}",
         "execute_tools": false,
         "output_schema": {
@@ -58,9 +58,9 @@
       "label": "分支 B：反方风险与边界挑刺（chat）",
       "save_as": "risks_out",
       "params": {
-        "provider": "openai",
+        "provider": "openai_compatible",
         "model": "deepseek-chat",
-        "system_prompt": "你是红队评审，只负责找出故障模式、运维成本与回滚风险，按 JSON Schema 输出。",
+        "system_prompt": "你是红队评审，只负责找出故障模式、运维成本与回滚风险。必须严格按 output_schema 仅输出纯 JSON 对象（含 risks、mitigations 字段），不要输出任何额外说明或 Markdown 代码块。",
         "prompt": "请对以下议题做风险红队审查：{{topic}}",
         "execute_tools": false,
         "output_schema": {
@@ -92,7 +92,7 @@
       "label": "分支 C：检索团队历史约束",
       "save_as": "mem_out",
       "params": {
-        "mode": "search",
+        "mode": "recall",
         "namespace": "architecture",
         "query": "{{topic}}",
         "top_k": 5,
@@ -114,7 +114,7 @@
       "label": "终审决策（deepseek-reasoner）",
       "save_as": "decision",
       "params": {
-        "provider": "openai",
+        "provider": "openai_compatible",
         "model": "deepseek-reasoner",
         "system_prompt": "综合正方收益、反方风险和历史约束，做出可落地决策并严格按 JSON Schema 输出。",
         "prompt": "议题：{{topic}}\n\n三方合流证据：\n{{merged_evidence}}",
@@ -187,25 +187,10 @@
     }
   ],
   "edges": [
-    {
-      "from": "branch_facts",
-      "to": "merge_all"
-    },
-    {
-      "from": "branch_risks",
-      "to": "merge_all"
-    },
-    {
-      "from": "branch_memory",
-      "to": "merge_all"
-    },
-    {
-      "from": "merge_all",
-      "to": "synthesizer"
-    },
-    {
-      "from": "synthesizer",
-      "to": "schema_gate"
-    }
+    { "from": "branch_facts", "to": "merge_all", "port": "out" },
+    { "from": "branch_risks", "to": "merge_all", "port": "out" },
+    { "from": "branch_memory", "to": "merge_all", "port": "out" },
+    { "from": "merge_all", "to": "synthesizer", "port": "out" },
+    { "from": "synthesizer", "to": "schema_gate", "port": "out" }
   ]
 }

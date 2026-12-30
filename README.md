@@ -1,13 +1,15 @@
 # wirek
 
-通用插件化自动化测试平台：Python 微内核执行引擎 + React Studio 工作台 + 插件包生态。
+可插件化的通用工作流与自动化基座平台：Python 微内核执行引擎 + React Studio 可视化工作台 + 插件包生态。
+
+> **定位说明**：`wirek` 本身是轻量的插件化执行与编排基座，具体领域能力均以插件形式挂载。其中 **`wirek harness`（Agent Harness 插件分支）** 是基于该基座构建的白盒 Agent 编排、渐进式能力绑定与自武装评测能力模块。
 
 ## 核心能力
 
 - **项目化工作台**：按 `projects/<project_id>/` 隔离流程、环境、接口库、脚本与运行记录
 - **DAG 流程引擎**：支持 `nodes + edges` 图流程、线性 `steps` 流程、分支 / 循环 / 并行 / 子流程、重试与超时
 - **插件体系**：内置 `control` / `reporters` / `logic` / `data` / `http` / `workspace` / `agent_control` / `testing` / `harness` / `shell` / `net` / `probe` / `perf` / `human` / `manual` / `codegen_c` / `desktop` / `browser`
-- **Agent Harness v2**：图原生能力绑定，`harness.agent` / `harness.model` / `harness.context` / `harness.kit` 通过顶部 `cap` / `hook` 端口直连工具、Skills、MCP 与审批/验收钩子；模型 API 配置统一归属环境配置
+- **Agent Harness 分支（`harness` 插件）**：基于基座的图原生能力绑定，`harness.agent` / `harness.model` / `harness.context` / `harness.kit` / `harness.memory` 通过顶部 `cap` / `hook` 端口直连工具、Skills、MCP 与审批/验收钩子；模型 API 配置统一归属环境配置
 - **多语言脚本**：项目 `scripts/` 支持 `.py` / `.sh` / `.ps1` / `.js` / `.bat` / `.cmd` 自动注册为流程积木
 - **外部插件**：支持 Python `entry_points`（`wirek.plugins`）包与任意本地插件目录，可在插件中心配置并热重载
 - **接口库**：导入 OpenAPI / JSON / YAML 接口定义，支持接口条目管理、环境绑定与画布「添加接口」

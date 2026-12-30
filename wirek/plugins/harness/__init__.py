@@ -35,6 +35,7 @@ PACK_META = {
 
 
 def register(registry: PluginRegistry) -> None:
+    from wirek.core.mcp_server import register_builtin_mcp_tools
     from wirek.sdk.views import register_view_type
     from .extensions import build_harness_router, collect_harness_sessions_tree, register_harness_cli
 
@@ -45,6 +46,7 @@ def register(registry: PluginRegistry) -> None:
     registry.register_step(HarnessMemoryStep())
     registry.register_step(HarnessSkillStep())
     registry.register_step(HarnessMcpStep())
+    register_builtin_mcp_tools(registry, pack_id="harness")
     registry.register_port_spec("cap", label="能力", position="top", tone="violet", dashed=False, description="挂载能力工具/Skill/MCP")
     register_view_type(
         "harness_chat",

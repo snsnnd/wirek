@@ -179,6 +179,112 @@ class TestAgentSelfArming(unittest.TestCase):
             self.assertIn("greet_tool", tool_msgs[0]["content"])
             self.assertIn("hello_from_mounted_flow", tool_msgs[1]["content"])
 
+    def test_builtin_mcp_registered_out_of_box_and_compact_discovery(self):
+        """harness 插件注册后开箱即用暴露 Wirek 内置 MCP 工具，且发现类工具默认返回精简摘要。"""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            save_project(root, {"id": "demo", "name": "Demo"})
+            reg = PluginRegistry()
+            control_plugin.register(reg)
+            harness_plugin.register(reg)
+
+            mcp_names = {t["name"] for t in reg.list_mcp_tools()}
+            self.assertTrue({"list_plugins", "write_flow", "rollback_flow", "get_project_tree", "list_skills"}.issubset(mcp_names))
+
+            lp_meta = reg.get_mcp_tool("list_plugins")
+            assert lp_meta is not None
+            compact_res = lp_meta["handler"]({}, {"root_dir": str(root), "project_id": "demo", "registry": reg})
+            self.assertIn("_hint", compact_res)
+            self.assertGreater(compact_res["total_steps"], 0)
+            self.assertNotIn("params_schema", compact_res["steps"][0])
+
+            filtered_res = lp_meta["handler"](
+                {"actions": ["control.output"]},
+                {"root_dir": str(root), "project_id": "demo", "registry": reg},
+            )
+            self.assertEqual(filtered_res["total_steps"], 1)
+            self.assertIn("params_schema", filtered_res["steps"][0])
+
+    def test_max_turns_fails_by_default_and_invalid_memory_mode_rejected(self):
+        """max_turns 耗尽未收敛默认判为失败；harness.memory 非法 mode 显式报错。"""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            save_project(root, {"id": "demo", "name": "Demo"})
+            reg = PluginRegistry()
+            control_plugin.register(reg)
+            harness_plugin.register(reg)
+            engine = GenericEngine(reg)
+
+            res_mt = engine.run({
+                "id": "p_max_turns",
+                "vars": {"root_dir": str(root), "project_id": "demo"},
+                "nodes": [
+                    {
+                        "id": "ag",
+                        "action": "harness.agent",
+                        "params": {
+                            "provider": "mock",
+                            "prompt": "循环调工具",
+                            "max_turns": 1,
+                            "mock_script": [
+                                {"text": "", "tool_calls": [{"id": "c1", "name": "list_plugins", "arguments": {}}]},
+                            ],
+                        },
+                    },
+                    {"id": "mcp", "action": "harness.mcp", "params": {"tool": "list_plugins"}},
+                ],
+                "edges": [{"from": "ag", "to": "mcp", "port": "cap"}],
+            })
+            self.assertFalse(res_mt["summary"]["ok"])
+            self.assertEqual(res_mt["steps"][0]["actual"]["stop_reason"], "max_turns")
+            self.assertTrue(res_mt["steps"][0]["actual"]["max_turns_reached"])
+
+            res_mem = engine.run({
+                "id": "p_bad_mem",
+                "vars": {"root_dir": str(root), "project_id": "demo"},
+                "nodes": [
+                    {"id": "m1", "action": "harness.memory", "params": {"mode": "write", "content": "x"}},
+                ],
+                "edges": [],
+            })
+            self.assertFalse(res_mem["summary"]["ok"])
+            self.assertIn("write", res_mem["steps"][0]["error"])
+
+    def test_shipped_harness_templates_valid_structure(self):
+        """examples/harness_templates/*.json 均使用标准 nodes+edges(port) 与合法参数。"""
+        import json
+        from wirek.plugins import logic as logic_plugin
+        from wirek.plugins import shell as shell_plugin
+        from wirek.plugins import testing as testing_plugin
+
+        tpl_dir = Path(__file__).resolve().parent.parent / "examples" / "harness_templates"
+        reg = PluginRegistry()
+        control_plugin.register(reg)
+        logic_plugin.register(reg)
+        shell_plugin.register(reg)
+        testing_plugin.register(reg)
+        harness_plugin.register(reg)
+        engine = GenericEngine(reg)
+
+        files = sorted(tpl_dir.glob("*.json"))
+        self.assertGreaterEqual(len(files), 3)
+        for fp in files:
+            doc = json.loads(fp.read_text(encoding="utf-8"))
+            self.assertIn("nodes", doc, fp.name)
+            self.assertNotIn("steps", doc, fp.name)
+            for e in doc.get("edges") or []:
+                self.assertNotIn("target_port", e, fp.name)
+                self.assertNotIn("source_port", e, fp.name)
+                self.assertIn("port", e, fp.name)
+            for n in doc["nodes"]:
+                if n.get("action") == "harness.memory":
+                    self.assertIn(n["params"].get("mode"), {"recall", "store", "list", "delete"}, fp.name)
+            for k in (doc.get("vars") or {}).keys():
+                self.assertFalse(k.startswith("OPENAI_"), f"{fp.name}: {k}")
+            vp = engine.validate_plan(doc)
+            self.assertTrue(vp["ok"], f"{fp.name}: {vp}")
+            self.assertEqual(vp.get("errors") or [], [], fp.name)
+
 
 if __name__ == "__main__":
     unittest.main()

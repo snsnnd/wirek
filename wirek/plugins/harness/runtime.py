@@ -174,7 +174,9 @@ class AgentRuntime:
         parsed_data: Any = None
         stop_reason = ""
         recent_error_sigs: list[str] = []
+        artifact_read_counts: dict[str, int] = {}
         schema_repairs = 0
+        converged = False
 
         for turn_idx in range(1, max_turns + 1):
             if is_cancelled(cancel_token):
@@ -385,6 +387,7 @@ class AgentRuntime:
                     "stop_reason": stop_reason or "stop",
                 })
                 self._checkpoint_session(turn_idx)
+                converged = True
                 break
 
             # 5. 执行本轮工具调用（多工具支持并发，带钩子时串行保证审批顺序）
@@ -482,6 +485,7 @@ class AgentRuntime:
 
             # 写回工具消息 + 死循环检测
             stuck_detected = False
+            artifact_loop_id = ""
             for r in results:
                 self.hctx["messages"].append({
                     "role": "tool",
@@ -490,6 +494,12 @@ class AgentRuntime:
                     "content": r["content"],
                     "is_error": not r["ok"],
                 })
+                if r["name"] == "harness_read_artifact":
+                    aid = str((r.get("args") or {}).get("artifact_id") or "")
+                    if aid:
+                        artifact_read_counts[aid] = artifact_read_counts.get(aid, 0) + 1
+                        if artifact_read_counts[aid] >= 3:
+                            artifact_loop_id = aid
                 if not r["ok"]:
                     sig = f"{r['name']}:{json.dumps(r['args'], sort_keys=True, ensure_ascii=False, default=str)}"
                     recent_error_sigs.append(sig)
@@ -502,6 +512,11 @@ class AgentRuntime:
                 self.hctx["messages"].append({
                     "role": "user",
                     "content": "[系统提示] 检测到连续 3 次以相同参数调用工具均失败，请改变思路或直接总结当前受阻原因，勿重复相同调用。",
+                })
+            elif artifact_loop_id:
+                self.hctx["messages"].append({
+                    "role": "user",
+                    "content": f"[系统提示] 检测到你已重复读取 Artifact `{artifact_loop_id}` 达 {artifact_read_counts[artifact_loop_id]} 次，请立即停止分页读取，改用精简/过滤参数（如 compact=true、actions=[...]）重新查询或直接推进任务。",
                 })
 
             turn_blocked = sum(1 for h in hooks_log[turn_hooks_before:] if h.get("allowed") is False)
@@ -517,6 +532,22 @@ class AgentRuntime:
             })
             self.hctx["meta"]["estimated_tokens"] = estimate_context_tokens(self.hctx)
             self._checkpoint_session(turn_idx)
+
+        if not converged:
+            fail_on_max_turns = bool(self.params.get("fail_on_max_turns", True))
+            return self._finish(
+                ok=not fail_on_max_turns,
+                t0=t0,
+                error=f"达到最大轮数 ({max_turns}) 仍未收敛完成" if fail_on_max_turns else "",
+                final_text=final_text,
+                parsed_data=parsed_data,
+                stop_reason="max_turns",
+                total_usage=total_usage,
+                budget_ledger=budget_ledger,
+                hooks_log=hooks_log,
+                turn_traces=turn_traces,
+                extra={"max_turns_reached": True},
+            )
 
         return self._finish(
             ok=True,

@@ -169,7 +169,7 @@ class PerfSshMonitorStartStep(StepPlugin):
     action = "perf.ssh_monitor_start"
     group = "性能测试"
     label = "启动设备端 SSH 资源监控"
-    description = "在后台通过 SSH 采样嵌入式读码器（PID 漂移/重启、CPU%、VmRSS、Threads、FD、load1、磁盘、错图数）。"
+    description = "在后台通过 SSH 采样目标设备/主机（PID 漂移/重启、CPU%、VmRSS、Threads、FD、load1、磁盘等）。"
     color = "#0891b2"
     lane = "monitor"
     params_schema = {

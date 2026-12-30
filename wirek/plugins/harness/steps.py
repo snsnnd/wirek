@@ -178,6 +178,12 @@ class HarnessAgentStep(StepPlugin):
             },
             "temperature": {"type": "number", "title": "覆盖温度 (留空继承环境)", "x_advanced": True},
             "max_tokens": {"type": "integer", "title": "覆盖单次最大输出 Token", "x_advanced": True},
+            "fail_on_max_turns": {
+                "type": "boolean",
+                "title": "达到最大轮数仍未收敛时判为失败",
+                "x_advanced": True,
+                "default": True,
+            },
         },
     }
 
@@ -752,7 +758,15 @@ class HarnessMemoryStep(StepPlugin):
                     views=[table_view(rows, title=f"长期记忆列表 ({len(items)})")],
                 )
 
-            # default: recall
+            if mode != "recall":
+                dur = int((time.monotonic() - t0) * 1000)
+                return StepResult(
+                    ok=False,
+                    duration_ms=dur,
+                    next_port="out",
+                    error=f"不支持的记忆操作模式: {mode!r}（仅支持 recall / store / list / delete）",
+                )
+
             query = str(params.get("query") or "").strip()
             top_k = max(1, int(params.get("top_k") or 5))
             items = store.recall(query=query, namespace=namespace, tags=tags, top_k=top_k)

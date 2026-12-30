@@ -7,10 +7,10 @@
     "target_flow_id": "demo_qa_flow",
     "dataset_path": "datasets/eval_cases.csv",
     "requirement": "优化 demo_qa_flow 的提示词与解析步骤，使数据集评测通过率达到 90% 以上",
-    "OPENAI_BASE_URL": "https://api.deepseek.com/v1",
-    "OPENAI_API_KEY": "{{DEEPSEEK_API_KEY}}"
+    "llm_provider": "openai_compatible",
+    "llm_base_url": "https://api.deepseek.com/v1"
   },
-  "steps": [
+  "nodes": [
     {
       "id": "ctx_builder",
       "action": "harness.context",
@@ -36,10 +36,10 @@
       "label": "自武装构建 Agent（deepseek-chat）",
       "save_as": "build_out",
       "params": {
-        "provider": "openai",
+        "provider": "openai_compatible",
         "model": "deepseek-chat",
         "context": "{{builder_ctx}}",
-        "system_prompt": "你是 Wirek 自动化架构师。你可以调用 MCP 工具读取现有 Flow、数据集和 Skill，调用 write_flow 修改目标子流程（自动备份），并用 harness_mount_flow 热挂载验证。完成后简述改动点。",
+        "system_prompt": "你是 Wirek 自动化架构师。你可以调用 MCP 工具（list_plugins 默认返回精简摘要，需要某积木详情时传 actions=['xxx']）读取现有 Flow、数据集和 Skill，调用 write_flow 修改目标子流程（自动备份），并用 harness_mount_flow 热挂载验证。完成后简述改动点。",
         "prompt": "目标流程：{{target_flow_id}}\n数据集：{{dataset_path}}\n需求：{{requirement}}",
         "max_turns": 15,
         "temperature": 0.2
@@ -87,40 +87,19 @@
       "action": "harness.memory",
       "label": "沉淀通过验收的优化经验",
       "params": {
-        "mode": "write",
+        "mode": "store",
         "namespace": "self_arming",
         "key": "{{target_flow_id}}_latest",
         "content": "流程 {{target_flow_id}} 优化通过基线验收：通过率 {{eval_res.pass_rate}}%，平均耗时 {{eval_res.avg_ms}}ms。改动：{{build_out.text}}",
-        "tags": [
-          "eval_passed",
-          "deepseek"
-        ]
+        "tags": "eval_passed,deepseek"
       }
     }
   ],
   "edges": [
-    {
-      "from": "ctx_builder",
-      "to": "builder_agent"
-    },
-    {
-      "from": "mcp_wirek",
-      "to": "builder_agent",
-      "target_port": "cap"
-    },
-    {
-      "from": "builder_agent",
-      "to": "eval_run"
-    },
-    {
-      "from": "eval_run",
-      "to": "baseline_gate",
-      "source_port": "pass"
-    },
-    {
-      "from": "baseline_gate",
-      "to": "mem_save",
-      "source_port": "pass"
-    }
+    { "from": "ctx_builder", "to": "builder_agent", "port": "out" },
+    { "from": "builder_agent", "to": "mcp_wirek", "port": "cap" },
+    { "from": "builder_agent", "to": "eval_run", "port": "out" },
+    { "from": "eval_run", "to": "baseline_gate", "port": "pass" },
+    { "from": "baseline_gate", "to": "mem_save", "port": "pass" }
   ]
 }

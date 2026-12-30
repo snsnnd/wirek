@@ -376,7 +376,7 @@ export const InterfacesView: React.FC<InterfacesViewProps> = ({
               <span className="text-[11px] font-mono text-zinc-400">{projectId}</span>
             </div>
             <div className="text-[11px] text-zinc-500 mt-0.5">
-              按项目归档 OpenAPI / 探测 / SCP 等接口定义，可在环境或流程中复用
+              按项目归档 OpenAPI / 探测 / 自定义协议等接口定义，可在环境或流程中复用
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">

@@ -6,10 +6,10 @@
   "vars": {
     "task_goal": "分析当前项目依赖并提出最小改动优化方案",
     "session_id": "coder_critic_demo",
-    "OPENAI_BASE_URL": "https://api.deepseek.com/v1",
-    "OPENAI_API_KEY": "{{DEEPSEEK_API_KEY}}"
+    "llm_provider": "openai_compatible",
+    "llm_base_url": "https://api.deepseek.com/v1"
   },
-  "steps": [
+  "nodes": [
     {
       "id": "ctx_main",
       "action": "harness.context",
@@ -29,7 +29,7 @@
       "action": "harness.memory",
       "label": "召回历史经验",
       "params": {
-        "mode": "search",
+        "mode": "recall",
         "namespace": "engineering",
         "query": "{{task_goal}}",
         "top_k": 5,
@@ -50,8 +50,8 @@
       "action": "shell.exec",
       "label": "执行只读检查命令",
       "params": {
-        "cmd": "git status --short",
-        "timeout": 15
+        "command": "git status --short",
+        "timeout_s": 15
       }
     },
     {
@@ -60,7 +60,7 @@
       "label": "执行 Agent（deepseek-chat）",
       "save_as": "exec_res",
       "params": {
-        "provider": "openai",
+        "provider": "openai_compatible",
         "model": "deepseek-chat",
         "context": "{{main_ctx}}",
         "system_prompt": "你是资深工程执行专家。先调用工具核实事实再给出改动方案，严禁臆测文件或命令输出。",
@@ -86,10 +86,10 @@
       "label": "只读评审（deepseek-reasoner）",
       "save_as": "review",
       "params": {
-        "provider": "openai",
+        "provider": "openai_compatible",
         "model": "deepseek-reasoner",
         "context": "{{critic_ctx}}",
-        "system_prompt": "你是严格的独立评审员。基于上方完整工具调用与对话记录审查执行质量，必须严格按 output_schema 返回 JSON。",
+        "system_prompt": "你是严格的独立评审员。基于上方完整工具调用与对话记录审查执行质量，必须严格按 output_schema 返回 JSON（score 为 0 到 100 的整数）。",
         "prompt": "请审查上述执行结果是否完整、证据充分、无遗漏风险，并给出 0~100 评分与修复建议。",
         "execute_tools": false,
         "output_schema": {
@@ -146,35 +146,12 @@
     }
   ],
   "edges": [
-    {
-      "from": "ctx_main",
-      "to": "mem_recall"
-    },
-    {
-      "from": "mem_recall",
-      "to": "executor"
-    },
-    {
-      "from": "kit_tools",
-      "to": "executor",
-      "target_port": "cap"
-    },
-    {
-      "from": "tool_shell",
-      "to": "kit_tools",
-      "target_port": "cap"
-    },
-    {
-      "from": "executor",
-      "to": "ctx_fork"
-    },
-    {
-      "from": "ctx_fork",
-      "to": "critic"
-    },
-    {
-      "from": "critic",
-      "to": "gate"
-    }
+    { "from": "ctx_main", "to": "mem_recall", "port": "out" },
+    { "from": "mem_recall", "to": "executor", "port": "out" },
+    { "from": "executor", "to": "kit_tools", "port": "cap" },
+    { "from": "kit_tools", "to": "tool_shell", "port": "cap" },
+    { "from": "executor", "to": "ctx_fork", "port": "out" },
+    { "from": "ctx_fork", "to": "critic", "port": "out" },
+    { "from": "critic", "to": "gate", "port": "out" }
   ]
 }

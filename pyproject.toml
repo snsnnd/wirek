@@ -1,7 +1,7 @@
 [project]
 name = "wirek"
 version = "0.1.0"
-description = "MS1000/SCP 极简标准测试 CLI + 积木链路 + 压测/KPI 数据图 + 1:1 复现包"
+description = "可插件化的通用工作流与自动化基座平台（Python 微内核 + 可视化画布 + 插件生态；Agent Harness 为其核心插件分支之一）"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

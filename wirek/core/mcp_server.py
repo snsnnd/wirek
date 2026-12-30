@@ -48,17 +48,22 @@ TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "project_id": {"type": "string", "description": "项目 ID"},
+                "compact": {"type": "boolean", "description": "精简摘要模式（节省 Token）", "default": False},
             },
             "required": ["project_id"],
         },
     },
     {
         "name": "list_plugins",
-        "description": "列出所有已注册积木、资源、导入器与监听器插件及其 params_schema；传入 project_id 时一并包含该项目 scripts/*.py 导出的 @action 积木。",
+        "description": "列出所有已注册积木、资源、导入器与监听器插件及其 params_schema；传入 project_id 时一并包含该项目 scripts/*.py 导出的 @action 积木。支持 compact/group/action_prefix/actions 过滤以节省 Token。",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "project_id": {"type": "string", "description": "可选项目 ID", "default": ""},
+                "compact": {"type": "boolean", "description": "仅返回 action/label/group/ports/required 摘要，不展开完整 params_schema", "default": False},
+                "group": {"type": "string", "description": "按分组名过滤（子串匹配）", "default": ""},
+                "action_prefix": {"type": "string", "description": "按 action 前缀过滤（如 harness. / control.）", "default": ""},
+                "actions": {"type": "array", "items": {"type": "string"}, "description": "仅返回指定 action 的完整定义（含 params_schema）", "default": []},
             },
         },
     },
@@ -215,6 +220,7 @@ TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "project_id": {"type": "string", "description": "可选项目 ID（用于过滤项目已启用插件附带的 Skills）", "default": ""},
+                "compact": {"type": "boolean", "description": "精简摘要模式（省略本地绝对路径）", "default": False},
             },
         },
     },
@@ -569,18 +575,59 @@ class WirekMCPServer:
             pid = str(args.get("project_id") or "").strip()
             if not pid:
                 raise ValueError("project_id 不能为空")
+            flows = list_flows(project_id=pid, root_dir=self.root_dir)
+            scripts = list_project_scripts(self.root_dir, pid)
+            envs = list_envs(self.root_dir, pid)
+            if bool(args.get("compact")):
+                return {
+                    "project_id": pid,
+                    "flows": [{"id": f.get("id"), "name": f.get("name")} for f in flows],
+                    "flow_folders": list_flow_folders(project_id=pid, root_dir=self.root_dir),
+                    "scripts": [{"name": s.get("name"), "actions": s.get("actions") or []} for s in scripts],
+                    "environments": [e.get("name") for e in envs if isinstance(e, dict)],
+                }
             return {
                 "project_id": pid,
-                "flows": list_flows(project_id=pid, root_dir=self.root_dir),
+                "flows": flows,
                 "flow_folders": list_flow_folders(project_id=pid, root_dir=self.root_dir),
-                "scripts": list_project_scripts(self.root_dir, pid),
-                "environments": list_envs(self.root_dir, pid),
+                "scripts": scripts,
+                "environments": envs,
             }
 
         if name == "list_plugins":
             pid = str(args.get("project_id") or "").strip()
             eff_reg = build_project_registry(self.root_dir, pid, base_registry=self.registry) if pid else self.registry
-            return eff_reg.describe_all()
+            full = eff_reg.describe_all()
+            steps = list(full.get("steps") or [])
+            group_f = str(args.get("group") or "").strip().lower()
+            prefix_f = str(args.get("action_prefix") or "").strip()
+            actions_f = {str(a).strip() for a in (args.get("actions") or []) if str(a).strip()}
+            if group_f:
+                steps = [s for s in steps if group_f in str(s.get("group") or "").lower()]
+            if prefix_f:
+                steps = [s for s in steps if str(s.get("action") or "").startswith(prefix_f)]
+            if actions_f:
+                steps = [s for s in steps if str(s.get("action") or "") in actions_f]
+            if bool(args.get("compact")) and not actions_f:
+                summary_steps = []
+                for s in steps:
+                    ps = s.get("params_schema") if isinstance(s.get("params_schema"), dict) else {}
+                    summary_steps.append({
+                        "action": s.get("action"),
+                        "label": s.get("label"),
+                        "group": s.get("group"),
+                        "ports": s.get("ports") or ["out"],
+                        "required": list(ps.get("required") or []),
+                        "params": list((ps.get("properties") or {}).keys()),
+                    })
+                return {
+                    "steps": summary_steps,
+                    "total_steps": len(summary_steps),
+                    "_hint": "已返回精简摘要；如需某积木完整 params_schema 请传 actions=['action_name'] 或 compact=false。",
+                }
+            if group_f or prefix_f or actions_f:
+                return {"steps": steps, "total_steps": len(steps)}
+            return full
 
         if name == "read_flow":
             from ..flow_store import load_flow
@@ -745,7 +792,20 @@ class WirekMCPServer:
 
         if name == "list_skills":
             pid = str(args.get("project_id") or "").strip()
-            return {"skills": self._list_all_skills(pid)}
+            skills = self._list_all_skills(pid)
+            if bool(args.get("compact")):
+                return {
+                    "skills": [
+                        {
+                            "name": s.get("name"),
+                            "source": s.get("source"),
+                            "description": str(s.get("description") or "")[:120],
+                        }
+                        for s in skills
+                    ],
+                    "total": len(skills),
+                }
+            return {"skills": skills}
 
         if name == "read_skill":
             sname = str(args.get("name") or "").strip()
@@ -1039,6 +1099,49 @@ class WirekMCPServer:
             if resp is not None:
                 sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
                 sys.stdout.flush()
+
+
+def register_builtin_mcp_tools(registry: PluginRegistry, *, pack_id: str = "wirek_mcp") -> int:
+    """将 Wirek 内置 MCP 工具注册进 PluginRegistry，供 `harness.mcp` 等节点开箱即用。
+
+    对于发现类工具（list_plugins / get_project_tree / list_skills），在未显式指定
+    compact 或过滤条件时默认返回精简摘要，避免把超大 JSON 刷入上下文触发 Artifact 死循环。
+    """
+    compact_default_tools = frozenset({"list_plugins", "get_project_tree", "list_skills"})
+    registered = 0
+    for spec in TOOLS:
+        tname = str(spec.get("name") or "").strip()
+        if not tname or registry.get_mcp_tool(tname) is not None:
+            continue
+
+        def _make_handler(tool_name: str):
+            def _handler(arguments: dict[str, Any], mcp_ctx: dict[str, Any]) -> Any:
+                root_raw = (mcp_ctx or {}).get("root_dir")
+                root = Path(str(root_raw)) if root_raw else default_root_dir()
+                reg = (mcp_ctx or {}).get("registry") or registry
+                eff_args = dict(arguments or {})
+                if tool_name in compact_default_tools and "compact" not in eff_args:
+                    has_filter = bool(eff_args.get("actions") or eff_args.get("action_prefix") or eff_args.get("group"))
+                    if not has_filter:
+                        eff_args["compact"] = True
+                if not eff_args.get("project_id") and (mcp_ctx or {}).get("project_id"):
+                    props = (spec.get("inputSchema") or {}).get("properties") or {}
+                    if "project_id" in props:
+                        eff_args["project_id"] = str(mcp_ctx["project_id"])
+                srv = WirekMCPServer(root_dir=root, registry=reg)
+                return srv.call_tool(tool_name, eff_args)
+
+            return _handler
+
+        registry.register_mcp_tool(
+            name=tname,
+            description=str(spec.get("description") or ""),
+            input_schema=spec.get("inputSchema") or {"type": "object", "properties": {}},
+            handler=_make_handler(tname),
+            pack_id=pack_id,
+        )
+        registered += 1
+    return registered
 
 
 def main() -> None:
