@@ -24,6 +24,7 @@ import {
   isContextOutput,
   isWorkspaceFileOutput,
 } from "./AgentOutputPanel";
+import { OutputViewSpec, OutputViewsRenderer } from "../registries/viewRegistry";
 
 export interface ChartSpec {
   title?: string;
@@ -60,6 +61,7 @@ interface StructuredOutputViewProps {
   saveAs?: string;
   metrics?: Record<string, any>;
   charts?: ChartSpec[];
+  views?: OutputViewSpec[];
   attachments?: any[];
   meta?: Record<string, any>;
   savedFileUrls?: Record<string, string>;
@@ -791,7 +793,7 @@ const ValuePill: React.FC<{ val: any }> = ({ val }) => {
     return <span className="text-[11px] font-mono font-medium text-indigo-600">{val}</span>;
   }
   return (
-    <span className="block text-left text-[11px] font-mono text-zinc-800 whitespace-pre-wrap break-all leading-relaxed">
+    <span className="block text-left text-[11px] font-mono text-zinc-800 whitespace-pre-wrap break-words leading-relaxed">
       {String(val)}
     </span>
   );
@@ -819,18 +821,52 @@ const TreeNode: React.FC<{
         : typeof val === "string"
         ? val
         : String(val);
+    const isStacked =
+      isString && (val.length > 18 || val.includes("\n") || val.includes(" "));
+    if (isStacked) {
+      return (
+        <div className="group px-2.5 py-1.5 hover:bg-zinc-50/80 rounded-md space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-mono text-zinc-500 leading-4 truncate" title={k}>
+              {k}
+            </span>
+            <div className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
+              <button
+                type="button"
+                title="复制字段值"
+                onClick={() => onCopyValue?.(valueText)}
+                className="p-0.5 rounded text-zinc-400 hover:text-indigo-600 hover:bg-indigo-50 shrink-0"
+              >
+                <Copy className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                title={`复制变量引用 ${refExpr}`}
+                onClick={() => onCopyExpr(refExpr)}
+                className="px-1 py-0.5 rounded text-[9px] font-mono font-semibold text-zinc-400 hover:text-indigo-600 hover:bg-indigo-50 shrink-0"
+              >
+                {"{{}}"}
+              </button>
+            </div>
+          </div>
+          <div className="min-w-0 px-2 py-1 rounded bg-zinc-50/90 border border-zinc-100/90 text-left">
+            <ValuePill val={val} />
+          </div>
+        </div>
+      );
+    }
     return (
-      <div className="group grid grid-cols-[minmax(64px,auto)_minmax(0,1fr)_auto] items-start gap-2 px-2.5 py-1.5 hover:bg-zinc-50 rounded-md">
+      <div className="group relative flex items-center justify-between gap-3 px-2.5 py-1.5 hover:bg-zinc-50 rounded-md">
         <span className="text-[11px] font-mono text-zinc-500 shrink-0 leading-5">{k}</span>
-        <div className={`min-w-0 leading-5 ${isString ? "text-left" : "text-right"}`}>
+        <div className="min-w-0 leading-5 text-right truncate" title={valueText}>
           <ValuePill val={val} />
         </div>
-        <div className="flex items-center gap-0.5 shrink-0">
+        <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5 bg-white/95 border border-zinc-200/80 shadow-xs rounded px-0.5 opacity-0 group-hover:opacity-100 pointer-events-none group-hover:pointer-events-auto transition-opacity">
           <button
             type="button"
             title="复制字段值"
             onClick={() => onCopyValue?.(valueText)}
-            className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-zinc-400 hover:text-indigo-600 hover:bg-indigo-50 transition-opacity shrink-0"
+            className="p-0.5 rounded text-zinc-400 hover:text-indigo-600 hover:bg-indigo-50 shrink-0"
           >
             <Copy className="w-3 h-3" />
           </button>
@@ -838,7 +874,7 @@ const TreeNode: React.FC<{
             type="button"
             title={`复制变量引用 ${refExpr}`}
             onClick={() => onCopyExpr(refExpr)}
-            className="opacity-0 group-hover:opacity-100 px-1 py-0.5 rounded text-[9px] font-mono font-semibold text-zinc-400 hover:text-indigo-600 hover:bg-indigo-50 transition-opacity shrink-0"
+            className="px-1 py-0.5 rounded text-[9px] font-mono font-semibold text-zinc-400 hover:text-indigo-600 hover:bg-indigo-50 shrink-0"
           >
             {"{{}}"}
           </button>
@@ -1433,6 +1469,7 @@ export const StructuredOutputView: React.FC<StructuredOutputViewProps> = ({
   saveAs,
   metrics,
   charts: explicitCharts,
+  views: explicitViews,
   attachments,
   meta,
   savedFileUrls,
@@ -1463,7 +1500,11 @@ export const StructuredOutputView: React.FC<StructuredOutputViewProps> = ({
     [agentOutput, contextOutput, value]
   );
   const agentActionsCount = agentOutput && Array.isArray(agentOutput.actions) ? agentOutput.actions.length : 0;
-  const defaultMode: "agent" | "actions" | "context" | "file" | "image" | "tree" | "chart" =
+  const hasExplicitViews = Array.isArray(explicitViews) && explicitViews.length > 0;
+  const defaultMode: "views" | "agent" | "actions" | "context" | "file" | "image" | "tree" | "chart" =
+    hasExplicitViews
+      ? "views"
+      :
     agentOutput
       ? "agent"
       : contextOutput
@@ -1475,7 +1516,7 @@ export const StructuredOutputView: React.FC<StructuredOutputViewProps> = ({
             : isExplicit
               ? "chart"
               : "tree";
-  const [mode, setMode] = useState<"agent" | "actions" | "context" | "file" | "image" | "tree" | "chart">(defaultMode);
+  const [mode, setMode] = useState<"views" | "agent" | "actions" | "context" | "file" | "image" | "tree" | "chart">(defaultMode);
   useEffect(() => {
     setMode(defaultMode);
   }, [defaultMode, rawValue, attachments]);
@@ -1494,9 +1535,22 @@ export const StructuredOutputView: React.FC<StructuredOutputViewProps> = ({
   return (
     <div className="space-y-2">
       {/* Toolbar: clean domain tabs (no redundant 结构化 / JSON tabs) + copy */}
-      {(agentOutput || images.length > 0 || charts.length > 0 || branch) && (
+      {(hasExplicitViews || agentOutput || images.length > 0 || charts.length > 0 || branch) && (
         <div className="flex items-center justify-between gap-2 flex-nowrap">
           <div className="inline-flex items-center rounded-md bg-zinc-200/70 p-0.5 text-[10.5px] shrink-0">
+            {hasExplicitViews && (
+              <button
+                type="button"
+                onClick={() => setMode("views")}
+                className={`px-2 py-0.5 rounded font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
+                  mode === "views"
+                    ? "bg-white text-indigo-700 shadow-sm"
+                    : "text-zinc-500 hover:text-zinc-800"
+                }`}
+              >
+                视图 ({explicitViews!.length})
+              </button>
+            )}
             {agentOutput && (
               <>
                 <button
@@ -1601,7 +1655,9 @@ export const StructuredOutputView: React.FC<StructuredOutputViewProps> = ({
       {isRunning && !agentOutput && <LiveWorkingBanner label="节点正在执行中..." />}
 
       {/* Output Body */}
-      {mode === "agent" && agentOutput ? (
+      {mode === "views" && hasExplicitViews ? (
+        <OutputViewsRenderer views={explicitViews!} ctx={{ onCopied }} />
+      ) : mode === "agent" && agentOutput ? (
         <AgentReplyView
           data={agentOutput}
           onCopy={copyText}

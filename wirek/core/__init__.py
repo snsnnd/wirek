@@ -19,6 +19,9 @@ from .contracts import (
 from .engine import GenericEngine, normalize_graph
 from .expr import check_expr_syntax, safe_eval_expr
 from .jobs import JobManager
+from .proc_exec import ManagedProcResult, kill_process_tree, run_subprocess_managed
+from .resource_locks import ResourceLockManager, derive_resource_lock_key, get_resource_lock_manager
+from .runtime_db import RuntimeStore
 from .projects import (
     annotate_plugins_meta,
     build_project_registry,
@@ -59,6 +62,13 @@ __all__ = [
     "GenericEngine",
     "ImporterPlugin",
     "JobManager",
+    "ManagedProcResult",
+    "ResourceLockManager",
+    "RuntimeStore",
+    "derive_resource_lock_key",
+    "get_resource_lock_manager",
+    "kill_process_tree",
+    "run_subprocess_managed",
     "LocalFileStorage",
     "Metric",
     "PluginRegistry",

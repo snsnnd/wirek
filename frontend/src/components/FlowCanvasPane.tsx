@@ -3,13 +3,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   addEdge,
   Background,
-  BaseEdge,
   Connection,
   Controls,
   Edge,
-  EdgeLabelRenderer,
-  EdgeProps,
-  getSmoothStepPath,
   MarkerType,
   MiniMap,
   Node,
@@ -25,8 +21,12 @@ import {
   ArrowUpRight,
   CheckCircle2,
   Clock,
+  Coins,
   Columns2,
   Copy,
+  Gauge,
+  History,
+  RefreshCw,
   FlipHorizontal2,
   FlipVertical2,
   GitBranch,
@@ -39,7 +39,6 @@ import {
   Play,
   Plus,
   Redo2,
-  Rows2,
   Save,
   SlidersHorizontal,
   Square,
@@ -54,227 +53,37 @@ import { CascadingAddMenu } from "./CascadingAddMenu";
 import { formatShortcut, matchesShortcut, ShortcutConfig } from "../shortcuts";
 import { CodeEditor } from "./CodeEditor";
 import { FlowNodeCard, FlowNodeData } from "./FlowNodeCard";
+import {
+  isSiwcProvider,
+  NodeMenuIconKey,
+  resolveEffectiveModel,
+  resolveEffectiveProvider,
+  resolveNodeMenuGroups,
+  SiwcQuotaSnapshot,
+} from "../registries/nodeMenuRegistry";
+import { resolveNodeDecorations } from "../registries/nodeDecorationRegistry";
 import { StructuredOutputView } from "./StructuredOutputView";
 import { Select } from "./Select";
 import { NodeBottomStack, NODE_BOTTOM_ORDER, getNodeBottomStackRect } from "./NodeBottomStack";
 import { AgentWorkbenchModal, LiveWorkingBanner, isAgentOutput } from "./AgentOutputPanel";
 
-function portBadgeClasses(
-  port: string,
-  selected?: boolean,
-  isLiveActive?: boolean,
-  callCount?: number
-): string {
-  if (isLiveActive) {
-    if (port === "hook") return "bg-amber-500 text-white border-amber-600 shadow-sm animate-pulse";
-    if (port === "cap") return "bg-violet-600 text-white border-violet-700 shadow-sm animate-pulse";
-    return "bg-blue-600 text-white border-blue-700 shadow-sm animate-pulse";
-  }
-  if (selected) return "bg-indigo-50 text-indigo-700 border-indigo-300";
-  if (port === "cap") {
-    return callCount && callCount > 0
-      ? "bg-violet-100/95 text-violet-800 border-violet-300 font-semibold"
-      : "bg-violet-50/95 text-violet-700 border-violet-200/90";
-  }
-  if (port === "hook") {
-    return callCount && callCount > 0
-      ? "bg-amber-100/95 text-amber-800 border-amber-300 font-semibold"
-      : "bg-amber-50/95 text-amber-700 border-amber-200/90";
-  }
-  if (port === "pass" || port === "true" || port === "confirm") return "bg-emerald-50/95 text-emerald-700 border-emerald-200/90";
-  if (port === "fail" || port === "false" || port === "error" || port === "reject") return "bg-rose-50/95 text-rose-700 border-rose-200/90";
-  if (port === "body") return "bg-indigo-50/95 text-indigo-700 border-indigo-200/90";
-  if (port === "done") return "bg-amber-50/95 text-amber-700 border-amber-200/90";
-  return "bg-white/95 text-zinc-600 border-zinc-200/90";
-}
-
-function PortSmoothStepEdge(props: EdgeProps) {
-  const {
-    id,
-    sourceX,
-    sourceY,
-    targetX,
-    targetY,
-    sourcePosition,
-    targetPosition,
-    style,
-    markerEnd,
-    label,
-    selected,
-    data,
-  } = props;
-  const meta = (data || {}) as {
-    port?: string;
-    siblingIndex?: number;
-    siblingCount?: number;
-    isLiveActive?: boolean;
-    callCount?: number;
-  };
-  const siblingCount = Number(meta.siblingCount || 1);
-  const siblingIndex = Number(meta.siblingIndex || 0);
-  const dx = targetX - sourceX;
-
-  let centerX: number | undefined;
-  if (siblingCount > 1 && dx > 30) {
-    const midX = (sourceX + targetX) / 2;
-    const spread = Math.min(18, Math.max(8, dx * 0.12));
-    centerX = midX + (siblingIndex - (siblingCount - 1) / 2) * spread;
-  }
-
-  const [edgePath, defaultLabelX, defaultLabelY] = getSmoothStepPath({
-    sourceX,
-    sourceY,
-    sourcePosition,
-    targetX,
-    targetY,
-    targetPosition,
-    borderRadius: 8,
-    centerX,
-  });
-
-  // 同源同目标存在多条分支连线（如 pass + fail 共同汇入恢复节点）时，将标签贴在各自出口水平段，彻底避免重叠
-  const useSourceAnchor = siblingCount > 1 && dx > 48;
-  const labelX = useSourceAnchor ? sourceX + Math.min(34, Math.max(22, dx * 0.22)) : defaultLabelX;
-  const labelY = useSourceAnchor ? sourceY : defaultLabelY;
-  const port = String(meta.port || "out");
-
-  return (
-    <>
-      <BaseEdge id={id} path={edgePath} markerEnd={markerEnd} style={style} />
-      {label ? (
-        <EdgeLabelRenderer>
-          <div
-            style={{
-              position: "absolute",
-              transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
-              pointerEvents: "none",
-            }}
-            className={`px-1.5 py-0.5 rounded text-[10px] font-medium leading-none border shadow-xs whitespace-nowrap transition-colors ${portBadgeClasses(
-              port,
-              selected,
-              Boolean(meta.isLiveActive),
-              Number(meta.callCount || 0)
-            )}`}
-          >
-            {label}
-          </div>
-        </EdgeLabelRenderer>
-      ) : null}
-    </>
-  );
-}
-
-async function hydrateContextOutputs(
-  projectId: string,
-  records: Record<string, any>,
-  fallbackRecords?: Record<string, any>
-): Promise<Record<string, any>> {
-  const targets: Array<{ nid: string; rec: any; act: any; sid: string }> = [];
-  for (const [nid, rec] of Object.entries(records || {})) {
-    const act = rec?.actual ?? rec?.meta?.body_json ?? rec;
-    if (
-      act &&
-      typeof act === "object" &&
-      typeof act.session_id === "string" &&
-      act.session_id.trim() &&
-      act.context &&
-      typeof act.context === "object" &&
-      typeof act.messages_count === "number"
-    ) {
-      targets.push({ nid, rec, act, sid: act.session_id.trim() });
-    }
-  }
-  if (targets.length === 0) return records;
-  const updates: Record<string, any> = {};
-  await Promise.all(
-    targets.map(async ({ nid, rec, act, sid }) => {
-      try {
-        const detail = await api.getHarnessSession(projectId, sid);
-        const ctx = (detail as any).context || act.context;
-        const usage =
-          (detail as any).usage ||
-          (ctx && typeof ctx === "object" ? ctx.meta?.usage : null) ||
-          act.usage ||
-          {};
-        // 上下文节点统计的是挂在 harness.context 自身 cap 上的共享工具数；
-        // 会话文件中的 capabilities.active_tools 还包含下游 Agent 自身挂载的工具，不能混用。
-        const tools = typeof act.tools_count === "number" ? act.tools_count : 0;
-        const refreshed = {
-          ...act,
-          session_id: (detail as any).session_id || sid,
-          context: ctx,
-          messages_count:
-            typeof (detail as any).messages_count === "number"
-              ? (detail as any).messages_count
-              : act.messages_count,
-          tools_count: tools,
-          estimated_tokens: Number(
-            ctx?.meta?.estimated_tokens ?? act.estimated_tokens ?? 0
-          ),
-          turns: (detail as any).turns ?? ctx?.meta?.turns ?? act.turns ?? 0,
-          usage,
-          refreshed_from_session: true,
-        };
-        updates[nid] = { ...rec, actual: refreshed };
-      } catch {
-        // 非持久化会话：尝试从同一次运行中相同 session_id 的 Agent/Model 输出回填最终上下文
-        let fallbackCtx: any = null;
-        let fallbackUsage: any = {};
-        let fallbackTurns: any = 0;
-        for (const other of Object.values(fallbackRecords || {})) {
-          const oact = (other as any)?.actual ?? (other as any);
-          if (
-            oact &&
-            typeof oact === "object" &&
-            String(oact.session_id || "") === sid &&
-            oact.context &&
-            typeof oact.context === "object"
-          ) {
-            fallbackCtx = oact.context;
-            fallbackUsage = oact.usage || fallbackCtx?.meta?.usage || {};
-            fallbackTurns = oact.turns ?? fallbackCtx?.meta?.turns ?? 0;
-            break;
-          }
-        }
-        if (fallbackCtx) {
-          updates[nid] = {
-            ...rec,
-            actual: {
-              ...act,
-              context: fallbackCtx,
-              messages_count: Array.isArray(fallbackCtx.messages)
-                ? fallbackCtx.messages.length
-                : act.messages_count,
-              tools_count: typeof act.tools_count === "number" ? act.tools_count : 0,
-              estimated_tokens: Number(
-                fallbackCtx?.meta?.estimated_tokens ?? act.estimated_tokens ?? 0
-              ),
-              turns: fallbackTurns,
-              usage: fallbackUsage,
-              refreshed_from_run: true,
-            },
-          };
-        }
-      }
-    })
-  );
-  if (Object.keys(updates).length === 0) return records;
-  return { ...records, ...updates };
-}
+import {
+  PortSmoothStepEdge,
+  getElkInstance,
+  hydrateContextOutputs,
+} from "./flow/PortSmoothStepEdge";
+import { FlowSettingsPopover } from "./flow/FlowSettingsPopover";
+import { DetachedOutputWindow } from "./flow/DetachedOutputWindow";
+import { PinnedOutputsDock } from "./flow/PinnedOutputsDock";
+import {
+  DecisionAnchorState,
+  PendingDecisionState,
+} from "./flow/ManualDecidePopover";
+import { getPromptRenderer } from "../registries/promptRegistry";
 
 const nodeTypes = { flowNode: FlowNodeCard };
 const edgeTypes = { portSmoothStep: PortSmoothStepEdge };
 
-let _elkPromise: Promise<any> | null = null;
-function getElkInstance(): Promise<any> {
-  if (!_elkPromise) {
-    _elkPromise = import("elkjs/lib/elk.bundled.js").then((mod: any) => {
-      const ELK = mod.default || mod;
-      return new ELK();
-    });
-  }
-  return _elkPromise;
-}
 
 export interface FlowCanvasPaneProps {
   projectId: string;
@@ -476,23 +285,8 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   const [cancelling, setCancelling] = useState(false);
   const activeJobIdRef = useRef<string | null>(null);
   const cancelRequestedRef = useRef(false);
-  const [pendingDecision, setPendingDecision] = useState<{
-    jobId: string;
-    prompt_id: string;
-    node_id: string;
-    title: string;
-    message: string;
-    options: Array<{ value: string; label: string; description?: string }>;
-    allow_input: boolean;
-    input_placeholder: string;
-    confirm_label: string;
-    reject_label: string;
-  } | null>(null);
-  const [decisionAnchor, setDecisionAnchor] = useState<{
-    left: number;
-    top: number;
-    placement: "bottom" | "top" | "dock";
-  }>({ left: 0, top: 0, placement: "dock" });
+  const [pendingDecision, setPendingDecision] = useState<PendingDecisionState | null>(null);
+  const [decisionAnchor, setDecisionAnchor] = useState<DecisionAnchorState>({ left: 0, top: 0, placement: "dock" });
   const [decisionChoice, setDecisionChoice] = useState<string>("");
   const [decisionComment, setDecisionComment] = useState<string>("");
   const [decisionSubmitting, setDecisionSubmitting] = useState<boolean>(false);
@@ -511,6 +305,62 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       prev.includes(nid) ? prev.filter((id) => id !== nid) : [...prev, nid]
     );
   }, []);
+
+  const [siwcQuota, setSiwcQuota] = useState<SiwcQuotaSnapshot | null>(null);
+  const [siwcQuotaLoading, setSiwcQuotaLoading] = useState(false);
+  const [siwcQuotaOpen, setSiwcQuotaOpen] = useState(false);
+  const [hiddenQuotaNodeIds, setHiddenQuotaNodeIds] = useState<string[]>([]);
+
+  const togglePinQuotaNode = useCallback((nid: string) => {
+    setHiddenQuotaNodeIds((prev) =>
+      prev.includes(nid) ? prev.filter((id) => id !== nid) : [...prev, nid]
+    );
+  }, []);
+
+  const refreshSiwcQuota = useCallback(async () => {
+    setSiwcQuotaLoading(true);
+    try {
+      const resp = await fetch("/api/harness/auth/siwc/quota");
+      if (resp.ok) {
+        const data = (await resp.json()) as SiwcQuotaSnapshot;
+        setSiwcQuota(data);
+      }
+    } catch {
+      // ignore network error; popover will show fallback
+    } finally {
+      setSiwcQuotaLoading(false);
+    }
+  }, []);
+
+  const hasSiwcNode = useMemo(() => {
+    return nodes.some((n) => {
+      if (n.data?.action !== "harness.agent" && n.data?.action !== "harness.model") return false;
+      const eff = resolveEffectiveProvider(n.data?.params, flowDoc?.vars, nodeOutputs[n.id]?.actual);
+      return isSiwcProvider(eff);
+    });
+  }, [nodes, flowDoc?.vars, nodeOutputs]);
+
+  useEffect(() => {
+    if (!hasSiwcNode) return;
+    if (siwcQuota && Date.now() / 1000 - (siwcQuota.fetched_at || 0) < 60) return;
+    void refreshSiwcQuota();
+  }, [hasSiwcNode, refreshSiwcQuota]);
+
+  const openNodeContextMenuAt = useCallback(
+    (nodeId: string, clientX: number, clientY: number, anchorEl: HTMLElement | null) => {
+      setSelectedNodeId(nodeId);
+      const wrap = canvasWrapRef.current?.getBoundingClientRect();
+      if (!wrap) return;
+      const pos = clampPopoverPosition(clientX - wrap.left, clientY - wrap.top, 240, 360);
+      setNodeCtxMenu({
+        nodeId,
+        x: pos.x,
+        y: pos.y,
+        anchorRect: anchorEl?.getBoundingClientRect() || null,
+      });
+    },
+    []
+  );
 
   const resetNodeSession = useCallback((nid: string) => {
     setNodeOutputs((prev) => {
@@ -2675,247 +2525,23 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
 
         {/* Flow Settings Popover */}
         {flowSettingsOpen && (
-          <div className="absolute top-14 left-3 z-30 w-88 max-h-[calc(100vh-120px)] overflow-y-auto bg-white border border-zinc-200 rounded-xl shadow-xl p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="text-xs font-semibold text-zinc-900">流程设置</div>
-              <button
-                type="button"
-                onClick={() => setFlowSettingsOpen(false)}
-                className="p-1 rounded hover:bg-zinc-100 text-zinc-400"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            <div className="space-y-1.5">
-              <label className="text-[11px] text-zinc-500">启动节点并发上限 (max_workers)</label>
-              <div className="flex items-center gap-2">
-                <input
-                  type="number"
-                  min={1}
-                  max={16}
-                  value={flowDoc?.max_workers ?? 4}
-                  onChange={(e) => {
-                    const mw = Math.max(1, Math.min(16, parseInt(e.target.value || "4", 10) || 4));
-                    setDirty(true);
-                    setFlowDoc((d) => (d ? { ...d, max_workers: mw } : d));
-                  }}
-                  className="w-20 px-2.5 py-1.5 text-xs font-mono border border-zinc-200 bg-white rounded-lg focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                />
-                <span className="text-[10px] text-zinc-400">范围 1~16 · 已标记启动节点 {startNodeCount} 个</span>
-              </div>
-              <div className="text-[10px] text-zinc-400 leading-relaxed">
-                右键节点选择「设为启动节点」，节点上会显示启动标记；未标记时默认从无上游连线的入口节点顺序执行。多个启动节点会自动并行，超出并发上限会弹窗提示并排队执行。
-              </div>
-            </div>
-            <div className="space-y-1.5">
-              <label className="text-[11px] text-zinc-500">运行模式 (mode)</label>
-              <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-zinc-100 border border-zinc-200/80">
-                {(
-                  [
-                    { id: "once", label: "单次 once" },
-                    { id: "dataset", label: "数据表 dataset" },
-                    { id: "repeat", label: "重复 repeat" },
-                  ] as const
-                ).map((opt) => {
-                  const active = (flowDoc?.mode || "once") === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => {
-                        setDirty(true);
-                        setFlowDoc((d) => {
-                          if (!d) return d;
-                          const next: FlowDoc = { ...d, mode: opt.id };
-                          if (opt.id === "repeat" && !next.repeat) {
-                            next.repeat = { count: 3, interval_ms: 0 };
-                          }
-                          return next;
-                        });
-                      }}
-                      className={`py-1 px-1.5 rounded-md text-[11px] font-medium transition-colors ${
-                        active
-                          ? "bg-white text-zinc-900 shadow-sm"
-                          : "text-zinc-500 hover:text-zinc-800"
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {(flowDoc?.mode || "once") === "dataset" && (
-                <div className="pt-1 space-y-1.5">
-                  <label className="text-[11px] text-zinc-500">
-                    数据表路径 (dataset_file)
-                  </label>
-                  {dataFiles.length > 0 && (
-                    <Select
-                      value={dataFiles.some((f) => f.dataset_file === (flowDoc?.dataset_file || "")) ? flowDoc?.dataset_file || "" : ""}
-                      onChange={(v) => {
-                        if (!v) return;
-                        setDirty(true);
-                        setFlowDoc((d) => (d ? { ...d, dataset_file: v } : d));
-                      }}
-                      ariaLabel="选择数据表文件"
-                      options={[
-                        { value: "", label: "选择项目 data/ 目录下的文件..." },
-                        ...dataFiles.map((f) => ({ value: f.dataset_file, label: f.name })),
-                      ]}
-                      className="w-full px-2 py-1.5 text-[11px] font-mono text-zinc-700 border border-zinc-200 rounded-lg bg-white transition-colors hover:border-zinc-300 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-400"
-                    />
-                  )}
-                  <input
-                    value={flowDoc?.dataset_file || ""}
-                    onChange={(e) => {
-                      setDirty(true);
-                      setFlowDoc((d) => (d ? { ...d, dataset_file: e.target.value } : d));
-                    }}
-                    placeholder={`如 projects/${projectId}/data/cases.csv`}
-                    className="w-full px-2.5 py-1.5 text-[11px] font-mono border border-sky-200 bg-sky-50/30 rounded-md focus:outline-none focus:ring-1 focus:ring-sky-500"
-                  />
-                  {dataPreviewLoading && (
-                    <div className="text-[10.5px] text-zinc-400">正在预览数据表...</div>
-                  )}
-                  {dataPreviewError && (
-                    <div className="text-[10.5px] text-rose-600 bg-rose-50 border border-rose-200/80 rounded px-2 py-1 break-all">
-                      {dataPreviewError}
-                    </div>
-                  )}
-                  {dataPreview && !dataPreviewLoading && (
-                    <div className="text-[10.5px] text-sky-800 bg-sky-50/80 border border-sky-200/80 rounded-md px-2 py-1.5 space-y-1">
-                      <div className="font-medium">
-                        共 {dataPreview.total_rows} 行 · {dataPreview.columns.length} 列
-                      </div>
-                      {dataPreview.columns.length > 0 && (
-                        <div className="flex flex-wrap gap-1">
-                          {dataPreview.columns.slice(0, 10).map((col) => (
-                            <code
-                              key={col}
-                              className="px-1 py-0.5 rounded bg-white border border-sky-200/70 font-mono text-[10px] text-sky-700"
-                            >
-                              {`{{${col}}}`}
-                            </code>
-                          ))}
-                          {dataPreview.columns.length > 10 && (
-                            <span className="text-[10px] text-sky-500">
-                              +{dataPreview.columns.length - 10}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                  <div className="text-[10px] text-zinc-400 leading-relaxed">
-                    支持 .csv / .json / .yaml / .xlsx，运行时逐行把列名注入{" "}
-                    <code className="font-mono text-zinc-600">{"{{列名}}"}</code>。
-                    {!flowDoc?.dataset_file && Array.isArray(flowDoc?.dataset) && flowDoc.dataset.length > 0 && (
-                      <span className="text-sky-600">
-                        {" "}当前使用内联 dataset（{flowDoc.dataset.length} 行）。
-                      </span>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {(flowDoc?.mode || "once") === "repeat" && (
-                <div className="pt-1 grid grid-cols-2 gap-2">
-                  <div className="space-y-1">
-                    <label className="text-[11px] text-zinc-500">重复次数 (count)</label>
-                    <input
-                      type="number"
-                      min={1}
-                      value={flowDoc?.repeat?.count ?? 3}
-                      onChange={(e) => {
-                        const cnt = Math.max(1, parseInt(e.target.value || "1", 10) || 1);
-                        setDirty(true);
-                        setFlowDoc((d) =>
-                          d ? { ...d, repeat: { ...(d.repeat || {}), count: cnt } } : d
-                        );
-                      }}
-                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-amber-200 bg-amber-50/30 rounded-md focus:outline-none focus:ring-1 focus:ring-amber-500"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[11px] text-zinc-500">间隔 ms (interval_ms)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={flowDoc?.repeat?.interval_ms ?? 0}
-                      onChange={(e) => {
-                        const ms = Math.max(0, parseInt(e.target.value || "0", 10) || 0);
-                        setDirty(true);
-                        setFlowDoc((d) =>
-                          d ? { ...d, repeat: { ...(d.repeat || {}), interval_ms: ms } } : d
-                        );
-                      }}
-                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-amber-200 bg-amber-50/30 rounded-md focus:outline-none focus:ring-1 focus:ring-amber-500"
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
-            <div className="space-y-1">
-              <label className="text-[11px] text-zinc-500">流程默认环境 (default_env)</label>
-              <Select
-                value={flowDoc?.default_env || ""}
-                onChange={(v) => {
-                  setDirty(true);
-                  setFlowDoc((d) => (d ? { ...d, default_env: v } : d));
-                }}
-                ariaLabel="流程默认环境"
-                options={[
-                  { value: "", label: "不绑定（跟随右上角 / 父流程环境）" },
-                  ...environments.map((ev) => ({
-                    value: ev.name,
-                    label: `${ev.name}.yaml ${ev.description ? `(${ev.description})` : ""}`,
-                  })),
-                ]}
-                className="w-full px-2.5 py-1.5 text-xs font-mono text-zinc-700 border border-zinc-200 rounded-lg bg-white transition-colors hover:border-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="text-[11px] text-zinc-500">流程说明</label>
-              <textarea
-                rows={2}
-                value={flowDoc?.description || ""}
-                onChange={(e) => {
-                  setDirty(true);
-                  setFlowDoc((d) => (d ? { ...d, description: e.target.value } : d));
-                }}
-                placeholder="简述该流程的用途或输入输出约定..."
-                className="w-full px-2.5 py-1.5 text-xs border border-zinc-200 rounded-md focus:outline-none focus:ring-1 focus:ring-indigo-500 resize-none"
-              />
-            </div>
-            <div className="space-y-1">
-              <div className="flex items-center justify-between">
-                <label className="text-[11px] text-zinc-500">初始变量 (vars JSON)</label>
-                {varsError && <span className="text-[10px] text-rose-500">{varsError}</span>}
-              </div>
-              <textarea
-                rows={4}
-                value={varsDraft}
-                onChange={(e) => {
-                  const raw = e.target.value;
-                  setVarsDraft(raw);
-                  try {
-                    const parsed = raw.trim() ? JSON.parse(raw) : {};
-                    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-                      setVarsError("");
-                      setDirty(true);
-                      setFlowDoc((d) => (d ? { ...d, vars: parsed } : d));
-                    } else {
-                      setVarsError("需为 JSON 对象");
-                    }
-                  } catch {
-                    setVarsError("JSON 格式无效");
-                  }
-                }}
-                className="w-full px-2.5 py-1.5 text-[11px] font-mono border border-zinc-200 rounded-md focus:outline-none focus:ring-1 focus:ring-indigo-500"
-              />
-            </div>
-          </div>
+          <FlowSettingsPopover
+            projectId={projectId}
+            flowDoc={flowDoc}
+            setFlowDoc={setFlowDoc}
+            setDirty={setDirty}
+            startNodeCount={startNodeCount}
+            dataFiles={dataFiles}
+            dataPreview={dataPreview}
+            dataPreviewLoading={dataPreviewLoading}
+            dataPreviewError={dataPreviewError}
+            environments={environments}
+            varsDraft={varsDraft}
+            setVarsDraft={setVarsDraft}
+            varsError={varsError}
+            setVarsError={setVarsError}
+            onClose={() => setFlowSettingsOpen(false)}
+          />
         )}
 
         {/* Cascading Hover Add Menu (添加流程按目录树 / 添加节点按插件) */}
@@ -3004,141 +2630,231 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
           />
         )}
 
-        {/* Node Right-Click Context Menu */}
-        {nodeCtxMenu && ctxMenuNode && (
+        {/* Node Right-Click Context Menu (Registry-Driven) */}
+        {nodeCtxMenu && ctxMenuNode && (() => {
+          const effProv = resolveEffectiveProvider(
+            ctxMenuNode.data.params,
+            flowDoc?.vars,
+            nodeOutputs[ctxMenuNode.id]?.actual
+          );
+          const effModel = resolveEffectiveModel(
+            ctxMenuNode.data.params,
+            flowDoc?.vars,
+            nodeOutputs[ctxMenuNode.id]?.actual
+          );
+          const renderMenuIcon = (key?: NodeMenuIconKey, isStartActive?: boolean) => {
+            switch (key) {
+              case "sliders":
+                return <SlidersHorizontal className="w-3.5 h-3.5 text-zinc-500" />;
+              case "play":
+                return <Play className={`w-3.5 h-3.5 text-emerald-600 ${isStartActive ? "fill-current" : ""}`} />;
+              case "jump":
+                return <ArrowUpRight className="w-3.5 h-3.5" />;
+              case "pin":
+                return <Pin className="w-3.5 h-3.5 text-indigo-500" />;
+              case "pin_off":
+                return <PinOff className="w-3.5 h-3.5 text-indigo-500" />;
+              case "terminal":
+                return <Terminal className="w-3.5 h-3.5 text-emerald-600" />;
+              case "coins":
+                return <Coins className="w-3.5 h-3.5 text-violet-600" />;
+              case "gauge":
+                return <Gauge className="w-3.5 h-3.5 text-emerald-600" />;
+              case "history":
+                return <History className="w-3.5 h-3.5 text-violet-600" />;
+              case "copy":
+                return <Copy className="w-3.5 h-3.5 text-zinc-400" />;
+              case "flip_x":
+                return <FlipHorizontal2 className="w-3.5 h-3.5 text-indigo-500" />;
+              case "flip_y":
+                return <FlipVertical2 className="w-3.5 h-3.5 text-indigo-500" />;
+              case "trash":
+                return <Trash2 className="w-3.5 h-3.5" />;
+              default:
+                return null;
+            }
+          };
+          const toneClass = (tone: string) => {
+            switch (tone) {
+              case "emerald":
+                return "text-emerald-700 hover:bg-emerald-50";
+              case "indigo":
+                return "text-indigo-700 hover:bg-indigo-50";
+              case "amber":
+                return "text-amber-800 hover:bg-amber-50";
+              case "violet":
+                return "text-violet-700 hover:bg-violet-50";
+              case "danger":
+                return "text-rose-600 hover:bg-rose-50";
+              default:
+                return "text-zinc-700 hover:bg-zinc-100";
+            }
+          };
+          const groups = resolveNodeMenuGroups({
+            nodeId: ctxMenuNode.id,
+            action: String(ctxMenuNode.data.action || ""),
+            params: ctxMenuNode.data.params || {},
+            isStart: Boolean(ctxMenuNode.data.isStart),
+            flipX: Boolean(ctxMenuNode.data.flipX),
+            flipY: Boolean(ctxMenuNode.data.flipY),
+            scriptName: ctxMenuNode.data.scriptName ? String(ctxMenuNode.data.scriptName) : undefined,
+            hasOutput: Boolean(nodeOutputs[ctxMenuNode.id]),
+            effectiveProvider: effProv,
+            effectiveModel: effModel,
+            isPinnedOutput: pinnedNodeIds.includes(ctxMenuNode.id),
+            isPinnedBelow: pinnedBelowNodeIds.includes(ctxMenuNode.id),
+            isPinnedToken: pinnedTokenNodeIds.includes(ctxMenuNode.id),
+            isPinnedQuota: !hiddenQuotaNodeIds.includes(ctxMenuNode.id),
+            siwcQuota,
+            shortcuts: {
+              duplicateNode: formatShortcut(shortcuts.duplicateNode),
+              flipHorizontal: formatShortcut(shortcuts.flipHorizontal),
+              flipVertical: formatShortcut(shortcuts.flipVertical),
+            },
+            actions: {
+              openPopover: () => openNodePopoverNearEvent(ctxMenuNode.id, nodeCtxMenu.anchorRect),
+              toggleStart: () => toggleStartNode(ctxMenuNode.id),
+              openSubflow: (fid) => onOpenFlowTab(fid),
+              openScript: (sname) => onOpenScriptTab(sname),
+              togglePinOutput: () => togglePinNode(ctxMenuNode.id),
+              togglePinBelow: () => toggleBelowPin(ctxMenuNode.id),
+              togglePinToken: () => togglePinTokenNode(ctxMenuNode.id),
+              togglePinQuota: () => togglePinQuotaNode(ctxMenuNode.id),
+              openSiwcQuota: () => {
+                setSiwcQuotaOpen(true);
+                void refreshSiwcQuota();
+              },
+              openHarnessSession: () => {
+                setWorkbenchNodeId(ctxMenuNode.id);
+              },
+              duplicate: () => duplicateNodeById(ctxMenuNode.id),
+              flipX: () => handleFlip("x", [ctxMenuNode.id]),
+              flipY: () => handleFlip("y", [ctxMenuNode.id]),
+              deleteNode: () => deleteNodeById(ctxMenuNode.id),
+              closeMenu: () => setNodeCtxMenu(null),
+            },
+          });
+          return (
+            <div
+              style={{ left: `${nodeCtxMenu.x}px`, top: `${nodeCtxMenu.y}px` }}
+              onClick={(e) => e.stopPropagation()}
+              className="absolute z-40 w-60 bg-white border border-zinc-200 rounded-xl shadow-xl py-1.5 text-xs"
+            >
+              {groups.map((items, gi) => (
+                <React.Fragment key={`grp_${gi}`}>
+                  {gi > 0 && <div className="my-1 border-t border-zinc-100" />}
+                  {items.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={item.onClick}
+                      className={`w-full px-3 py-1.5 text-left flex items-center gap-2 ${toneClass(item.tone)}`}
+                    >
+                      {renderMenuIcon(item.icon, ctxMenuNode.data.isStart)}
+                      <span className="flex-1 truncate">{item.label}</span>
+                      {item.badge && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[10px] font-mono text-emerald-700">
+                          {item.badge}
+                        </span>
+                      )}
+                      {item.shortcut && (
+                        <kbd className="px-1.5 py-0.5 rounded bg-zinc-100 border border-zinc-200 text-[10px] font-mono text-zinc-500">
+                          {item.shortcut}
+                        </kbd>
+                      )}
+                    </button>
+                  ))}
+                </React.Fragment>
+              ))}
+            </div>
+          );
+        })()}
+
+        {/* GPT SIWC 5h / 7d Quota Detail Popover */}
+        {siwcQuotaOpen && (
           <div
-            style={{ left: `${nodeCtxMenu.x}px`, top: `${nodeCtxMenu.y}px` }}
             onClick={(e) => e.stopPropagation()}
-            className="absolute z-40 w-56 bg-white border border-zinc-200 rounded-xl shadow-xl py-1.5 text-xs"
+            className="absolute right-4 top-14 z-40 w-80 bg-white border border-zinc-200 rounded-2xl shadow-2xl p-4 text-xs"
           >
-            <button
-              type="button"
-              onClick={() => openNodePopoverNearEvent(ctxMenuNode.id, nodeCtxMenu.anchorRect)}
-              className="w-full px-3 py-1.5 text-left text-zinc-800 hover:bg-zinc-100 flex items-center gap-2"
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5 text-zinc-500" />
-              打开属性与输出
-            </button>
-            <button
-              type="button"
-              onClick={() => toggleStartNode(ctxMenuNode.id)}
-              className={`w-full px-3 py-1.5 text-left hover:bg-zinc-100 flex items-center gap-2 ${
-                ctxMenuNode.data.isStart ? "text-emerald-700" : "text-zinc-700"
-              }`}
-            >
-              <Play className={`w-3.5 h-3.5 ${ctxMenuNode.data.isStart ? "text-emerald-600 fill-current" : "text-emerald-600"}`} />
-              {ctxMenuNode.data.isStart ? "取消启动节点" : "设为启动节点"}
-            </button>
-            {ctxMenuNode.data.action === "control.call_flow" && ctxMenuNode.data.params?.flow_id && (
-              <button
-                type="button"
-                onClick={() => {
-                  onOpenFlowTab(String(ctxMenuNode.data.params?.flow_id));
-                  setNodeCtxMenu(null);
-                }}
-                className="w-full px-3 py-1.5 text-left text-indigo-700 hover:bg-indigo-50 flex items-center gap-2"
-              >
-                <ArrowUpRight className="w-3.5 h-3.5" />
-                进入子流程定义
-              </button>
-            )}
-            {ctxMenuNode.data.scriptName && (
-              <button
-                type="button"
-                onClick={() => {
-                  onOpenScriptTab(String(ctxMenuNode.data.scriptName));
-                  setNodeCtxMenu(null);
-                }}
-                className="w-full px-3 py-1.5 text-left text-amber-800 hover:bg-amber-50 flex items-center gap-2"
-              >
-                <ArrowUpRight className="w-3.5 h-3.5" />
-                查看脚本定义
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                togglePinNode(ctxMenuNode.id);
-                setNodeCtxMenu(null);
-              }}
-              className="w-full px-3 py-1.5 text-left text-zinc-700 hover:bg-zinc-100 flex items-center gap-2"
-            >
-              {pinnedNodeIds.includes(ctxMenuNode.id) ? (
-                <>
-                  <PinOff className="w-3.5 h-3.5 text-indigo-500" />
-                  取消固定输出
-                </>
+            <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-zinc-100">
+              <div className="flex items-center gap-1.5 font-semibold text-zinc-900">
+                <Gauge className="w-4 h-4 text-emerald-600" />
+                <span>GPT · Sign in with ChatGPT 额度</span>
+              </div>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => void refreshSiwcQuota()}
+                  disabled={siwcQuotaLoading}
+                  title="刷新额度"
+                  className="p-1 rounded-md text-zinc-500 hover:bg-zinc-100 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${siwcQuotaLoading ? "animate-spin" : ""}`} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSiwcQuotaOpen(false)}
+                  className="p-1 rounded-md text-zinc-400 hover:bg-zinc-100"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-3 space-y-2.5">
+              <div className="flex items-center justify-between text-[11px] text-zinc-600">
+                <span>账号：{siwcQuota?.account?.email || (siwcQuota?.authenticated ? "已登录" : "未登录")}</span>
+                <span className="px-1.5 py-0.5 rounded bg-zinc-100 font-mono text-[10px] text-zinc-600">
+                  {siwcQuota?.plan_type || siwcQuota?.source || "unknown"}
+                </span>
+              </div>
+
+              {siwcQuota?.windows && siwcQuota.windows.length > 0 ? (
+                <div className="space-y-2">
+                  {siwcQuota.windows.map((w) => {
+                    const barColor =
+                      w.remaining_percent <= 15
+                        ? "bg-rose-500"
+                        : w.remaining_percent <= 35
+                        ? "bg-amber-500"
+                        : "bg-emerald-500";
+                    return (
+                      <div key={w.id} className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-medium text-zinc-700">{w.label}</span>
+                          <span className="font-mono text-zinc-600">
+                            剩余 {w.remaining_percent}%（已用 {w.used_percent}%）
+                          </span>
+                        </div>
+                        <div className="h-2 w-full rounded-full bg-zinc-100 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all ${barColor}`}
+                            style={{ width: `${Math.min(100, Math.max(0, w.remaining_percent))}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               ) : (
-                <>
-                  <Pin className="w-3.5 h-3.5 text-indigo-500" />
-                  固定输出到看板
-                </>
+                <div className="p-2.5 rounded-lg bg-zinc-50 border border-zinc-200/80 text-[11px] text-zinc-600 leading-relaxed">
+                  {siwcQuota?.warning ||
+                    "尚未获取 5h/7d 窗口数据。请先运行 `wirek harness auth login` 完成 ChatGPT 授权。"}
+                </div>
               )}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                toggleBelowPin(ctxMenuNode.id);
-                setNodeCtxMenu(null);
-              }}
-              className="w-full px-3 py-1.5 text-left text-zinc-700 hover:bg-zinc-100 flex items-center gap-2"
-            >
-              <Terminal className="w-3.5 h-3.5 text-emerald-600" />
-              {pinnedBelowNodeIds.includes(ctxMenuNode.id)
-                ? "取消节点下方固定输出"
-                : "固定实时输出到节点下方"}
-            </button>
-            <button
-              type="button"
-              onClick={() => duplicateNodeById(ctxMenuNode.id)}
-              className="w-full px-3 py-1.5 text-left text-zinc-700 hover:bg-zinc-100 flex items-center gap-2"
-            >
-              <Copy className="w-3.5 h-3.5 text-zinc-400" />
-              <span className="flex-1">复制节点</span>
-              <kbd className="px-1.5 py-0.5 rounded bg-zinc-100 border border-zinc-200 text-[10px] font-mono text-zinc-500">
-                {formatShortcut(shortcuts.duplicateNode)}
-              </kbd>
-            </button>
-            <div className="my-1 border-t border-zinc-100" />
-            <button
-              type="button"
-              onClick={() => {
-                handleFlip("x", [ctxMenuNode.id]);
-              }}
-              className="w-full px-3 py-1.5 text-left text-zinc-700 hover:bg-zinc-100 flex items-center gap-2"
-            >
-              <FlipHorizontal2 className="w-3.5 h-3.5 text-indigo-500" />
-              <span className="flex-1">
-                {ctxMenuNode.data.flipX ? "恢复节点水平方向" : "水平镜像翻转节点"}
-              </span>
-              <kbd className="px-1.5 py-0.5 rounded bg-zinc-100 border border-zinc-200 text-[10px] font-mono text-zinc-500">
-                {formatShortcut(shortcuts.flipHorizontal)}
-              </kbd>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                handleFlip("y", [ctxMenuNode.id]);
-              }}
-              className="w-full px-3 py-1.5 text-left text-zinc-700 hover:bg-zinc-100 flex items-center gap-2"
-            >
-              <FlipVertical2 className="w-3.5 h-3.5 text-indigo-500" />
-              <span className="flex-1">
-                {ctxMenuNode.data.flipY ? "恢复节点垂直方向" : "垂直镜像翻转节点"}
-              </span>
-              <kbd className="px-1.5 py-0.5 rounded bg-zinc-100 border border-zinc-200 text-[10px] font-mono text-zinc-500">
-                {formatShortcut(shortcuts.flipVertical)}
-              </kbd>
-            </button>
-            <div className="my-1 border-t border-zinc-100" />
-            <button
-              type="button"
-              onClick={() => deleteNodeById(ctxMenuNode.id)}
-              className="w-full px-3 py-1.5 text-left text-rose-600 hover:bg-rose-50 flex items-center gap-2"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              删除节点
-            </button>
+
+              <div className="pt-2 border-t border-zinc-100 flex items-center justify-between text-[10px] text-zinc-400">
+                <span>数据源：{siwcQuota?.source === "wham" ? "WHAM 实时窗口" : "本机状态降级"}</span>
+                <a
+                  href="https://chatgpt.com/#settings/Usage"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-indigo-600 hover:underline"
+                >
+                  打开 ChatGPT Usage →
+                </a>
+              </div>
+            </div>
           </div>
         )}
 
@@ -3850,6 +3566,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                         saveAs={inspectedNode.data.save_as}
                         metrics={inspectedStepOutput.metrics}
                         charts={inspectedStepOutput.meta?.charts}
+                        views={inspectedStepOutput.views}
                         attachments={inspectedStepOutput.attachments}
                         meta={inspectedStepOutput.meta}
                         savedFileUrls={inspectedStepOutput.saved_file_urls}
@@ -4009,6 +3726,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                           saveAs={n.data.save_as}
                           metrics={outStep.metrics}
                           charts={outStep.meta?.charts}
+                          views={outStep.views}
                           attachments={outStep.attachments}
                           meta={outStep.meta}
                           savedFileUrls={outStep.saved_file_urls}
@@ -4045,128 +3763,33 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         {detachedOutputNodeId && (() => {
           const outNode = nodes.find((n) => n.id === detachedOutputNodeId);
           if (!outNode) return null;
-          const outStep = nodeOutputs[detachedOutputNodeId];
           return (
-            <div
-              ref={detachedOutputRef}
-              data-detached-output="true"
-              onClick={(e) => e.stopPropagation()}
-              style={{
-                width: "440px",
-                maxHeight: "calc(100% - 76px)",
-                ...(detachedOutputPos
-                  ? { left: `${detachedOutputPos.x}px`, top: `${detachedOutputPos.y}px` }
-                  : { right: "16px", top: "56px" }),
+            <DetachedOutputWindow
+              outNode={outNode}
+              outStep={nodeOutputs[detachedOutputNodeId]}
+              windowRef={detachedOutputRef}
+              pos={detachedOutputPos}
+              onStartDrag={startDetachedDrag}
+              isBelowPinned={pinnedBelowNodeIds.includes(outNode.id)}
+              onToggleBelowPin={() => {
+                if (!pinnedBelowNodeIds.includes(outNode.id)) {
+                  toggleBelowPin(outNode.id);
+                  setDetachedOutputNodeId(null);
+                } else {
+                  toggleBelowPin(outNode.id);
+                }
               }}
-              className="absolute z-30 bg-white/98 backdrop-blur-md border border-zinc-200/90 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
-            >
-              <div
-                onMouseDown={startDetachedDrag}
-                title="按住标题栏拖动窗口（可上下左右移动）"
-                className="px-3.5 py-2.5 bg-zinc-50/90 border-b border-zinc-200/80 flex items-center justify-between gap-2 shrink-0 cursor-move select-none"
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <Terminal className="w-3.5 h-3.5 text-violet-600 shrink-0" />
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-zinc-900 truncate">
-                      {outNode.data.label || outNode.data.action} · 节点输出
-                    </div>
-                    <div className="text-[10px] font-mono text-zinc-400 truncate">
-                      {outNode.data.action} · #{outNode.id}
-                    </div>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  {outStep && (
-                    <span
-                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold whitespace-nowrap ${
-                        (outStep.ok ?? true) ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700"
-                      }`}
-                    >
-                      {(outStep.ok ?? true) ? "完成" : "失败"}
-                      {typeof outStep.duration_ms === "number" ? ` · ${outStep.duration_ms.toFixed(1)}ms` : ""}
-                    </span>
-                  )}
-                  <button
-                    type="button"
-                    title={
-                      pinnedBelowNodeIds.includes(outNode.id)
-                        ? "取消节点下方固定"
-                        : "固定到节点下方实时查看"
-                    }
-                    onClick={() => {
-                      if (!pinnedBelowNodeIds.includes(outNode.id)) {
-                        toggleBelowPin(outNode.id);
-                        setDetachedOutputNodeId(null);
-                      } else {
-                        toggleBelowPin(outNode.id);
-                      }
-                    }}
-                    className={`inline-flex items-center gap-0.5 px-1.5 py-1 rounded-md text-[10.5px] whitespace-nowrap transition-colors ${
-                      pinnedBelowNodeIds.includes(outNode.id)
-                        ? "text-emerald-700 bg-emerald-50 hover:bg-emerald-100"
-                        : "text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60"
-                    }`}
-                  >
-                    {pinnedBelowNodeIds.includes(outNode.id) ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
-                    {pinnedBelowNodeIds.includes(outNode.id) ? "取消固定" : "固定节点"}
-                  </button>
-                  <button
-                    type="button"
-                    title="打开该节点属性栏"
-                    onClick={() => {
-                      setInspectedNodeId(outNode.id);
-                      setShowOutputCol(false);
-                    }}
-                    className="px-1.5 py-1 rounded-md text-[10.5px] text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 whitespace-nowrap"
-                  >
-                    属性
-                  </button>
-                  <button
-                    type="button"
-                    title="关闭独立输出窗"
-                    onClick={() => setDetachedOutputNodeId(null)}
-                    className="p-1 rounded-md text-zinc-400 hover:text-zinc-700 hover:bg-zinc-200/60"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-              <div className="flex-1 overflow-auto p-3 bg-zinc-50/50">
-                {!outStep && outNode.data.status === "running" ? (
-                  <div className="py-4">
-                    <LiveWorkingBanner label="正在执行当前节点，结果将实时更新..." />
-                  </div>
-                ) : !outStep ? (
-                  <div className="h-44 flex flex-col items-center justify-center text-center text-[11px] text-zinc-400 gap-2">
-                    <Terminal className="w-5 h-5 text-zinc-300" />
-                    <div>尚未运行此节点</div>
-                  </div>
-                ) : (
-                  <StructuredOutputView
-                    value={outStep.meta?.body_json ?? outStep.actual ?? outStep.output ?? {}}
-                    saveAs={outNode.data.save_as}
-                    metrics={outStep.metrics}
-                    charts={outStep.meta?.charts}
-                    attachments={outStep.attachments}
-                    meta={outStep.meta}
-                    savedFileUrls={outStep.saved_file_urls}
-                    error={outStep.error}
-                    branch={outStep.branch}
-                    tokenPinned={pinnedTokenNodeIds.includes(outNode.id)}
-                    onTogglePinToken={() => togglePinTokenNode(outNode.id)}
-                    isRunning={outNode.data.status === "running"}
-                    nodeLabel={outNode.data.label || outNode.data.action}
-                    templatePrompt={String(outNode.data.params?.prompt || "")}
-                    onSendFollowUp={(txt) => {
-                      handleRun({ nodeId: outNode.id, prompt: txt });
-                    }}
-                    onResetSession={() => resetNodeSession(outNode.id)}
-                    onCopied={(txt) => showToast(`已复制 ${txt.slice(0, 32)}`)}
-                  />
-                )}
-              </div>
-            </div>
+              onOpenProperties={() => {
+                setInspectedNodeId(outNode.id);
+                setShowOutputCol(false);
+              }}
+              onClose={() => setDetachedOutputNodeId(null)}
+              tokenPinned={pinnedTokenNodeIds.includes(outNode.id)}
+              onTogglePinToken={() => togglePinTokenNode(outNode.id)}
+              onSendFollowUp={(txt) => handleRun({ nodeId: outNode.id, prompt: txt })}
+              onResetSession={() => resetNodeSession(outNode.id)}
+              onCopied={(txt) => showToast(`已复制 ${txt.slice(0, 32)}`)}
+            />
           );
         })()}
 
@@ -4197,163 +3820,55 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
 
         {/* Pinned Multi-Output Comparison Dock */}
         {pinnedDockOpen && pinnedNodeIds.length > 0 && (
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              width: pinnedCols === 2 && pinnedNodeIds.length > 1 ? "min(820px, calc(100% - 24px))" : "min(430px, calc(100% - 24px))",
+          <PinnedOutputsDock
+            pinnedNodeIds={pinnedNodeIds}
+            pinnedCols={pinnedCols}
+            onToggleCols={() => setPinnedCols((c) => (c === 2 ? 1 : 2))}
+            onClearAll={clearPinnedNodes}
+            onClose={() => setPinnedDockOpen(false)}
+            nodes={nodes}
+            nodeOutputs={nodeOutputs}
+            onSelectNode={(nid) => {
+              setSelectedNodeId(nid);
+              setInspectedNodeId(nid);
             }}
-            className="absolute top-14 right-3 bottom-3 z-20 bg-white/95 backdrop-blur border border-zinc-200/90 rounded-2xl shadow-xl shadow-zinc-900/10 flex flex-col overflow-hidden"
-          >
-            <div className="px-3.5 py-2.5 bg-zinc-50/95 border-b border-zinc-200/80 flex items-center justify-between gap-2 shrink-0">
-              <div className="flex items-center gap-2 min-w-0">
-                <Pin className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-                <span className="text-xs font-semibold text-zinc-900">固定输出看板</span>
-                <span className="px-1.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-mono">
-                  {pinnedNodeIds.length}
-                </span>
-                <span className="text-[10px] text-zinc-400 truncate hidden sm:inline">
-                  运行流程时自动同步最新数据
-                </span>
-              </div>
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setPinnedCols((c) => (c === 2 ? 1 : 2))}
-                  title={pinnedCols === 2 ? "切换为单列堆叠" : "切换为双列并排对比"}
-                  className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-800 hover:bg-zinc-200/60"
-                >
-                  {pinnedCols === 2 ? (
-                    <Rows2 className="w-3.5 h-3.5" />
-                  ) : (
-                    <Columns2 className="w-3.5 h-3.5" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={clearPinnedNodes}
-                  title="清空全部固定项"
-                  className="p-1.5 rounded-md text-zinc-400 hover:text-rose-600 hover:bg-rose-50"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPinnedDockOpen(false)}
-                  title="收起看板（保留固定列表）"
-                  className="p-1.5 rounded-md text-zinc-400 hover:text-zinc-700 hover:bg-zinc-200/60"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-3 bg-zinc-50/50">
-              <div
-                className={`grid gap-3 ${
-                  pinnedCols === 2 && pinnedNodeIds.length > 1
-                    ? "grid-cols-1 md:grid-cols-2"
-                    : "grid-cols-1"
-                }`}
-              >
-                {pinnedNodeIds.map((nid) => {
-                  const nodeObj = nodes.find((n) => n.id === nid);
-                  const stepOut = nodeOutputs[nid];
-                  const isOk = stepOut ? (stepOut.ok ?? true) : null;
-                  return (
-                    <div
-                      key={nid}
-                      className="bg-white border border-zinc-200/80 rounded-xl shadow-xs flex flex-col overflow-hidden min-w-0"
-                    >
-                      <div className="px-3 py-2 bg-zinc-50/80 border-b border-zinc-200/70 flex items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedNodeId(nid);
-                            setInspectedNodeId(nid);
-                          }}
-                          title="点击定位并编辑该节点"
-                          className="flex items-center gap-1.5 min-w-0 text-left hover:text-indigo-700"
-                        >
-                          <span
-                            className="w-2 h-2 rounded-full shrink-0"
-                            style={{ backgroundColor: nodeObj?.data?.color || "#4f46e5" }}
-                          />
-                          <span className="text-[11px] font-semibold text-zinc-800 truncate">
-                            {nodeObj?.data?.label || nodeObj?.data?.action || nid}
-                          </span>
-                          <span className="text-[10px] font-mono text-zinc-400 shrink-0">
-                            #{nid}
-                          </span>
-                        </button>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {isOk !== null && (
-                            <span
-                              className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                                isOk
-                                  ? "bg-emerald-50 text-emerald-700"
-                                  : "bg-rose-50 text-rose-700"
-                              }`}
-                            >
-                              {isOk ? (
-                                <CheckCircle2 className="w-2.5 h-2.5" />
-                              ) : (
-                                <XCircle className="w-2.5 h-2.5" />
-                              )}
-                              {isOk ? "完成" : "失败"}
-                            </span>
-                          )}
-                          {typeof stepOut?.duration_ms === "number" && (
-                            <span className="text-[10px] font-mono text-zinc-400">
-                              {stepOut.duration_ms.toFixed(1)}ms
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => togglePinNode(nid)}
-                            title="取消固定"
-                            className="p-0.5 rounded text-zinc-400 hover:text-zinc-700 hover:bg-zinc-200/70"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        </div>
-                      </div>
-                      <div className="p-2.5 overflow-auto max-h-[340px]">
-                        {!stepOut ? (
-                          <div className="py-6 text-center text-[11px] text-zinc-400">
-                            尚未运行，点击「运行」后自动刷新此节点输出
-                          </div>
-                        ) : (
-                          <StructuredOutputView
-                            value={stepOut.meta?.body_json ?? stepOut.actual ?? stepOut.output ?? {}}
-                            saveAs={nodeObj?.data?.save_as}
-                            metrics={stepOut.metrics}
-                            charts={stepOut.meta?.charts}
-                            attachments={stepOut.attachments}
-                            meta={stepOut.meta}
-                            savedFileUrls={stepOut.saved_file_urls}
-                            error={stepOut.error}
-                            branch={stepOut.branch}
-                            onCopied={(t) => showToast(`已复制 ${t.slice(0, 32)}`)}
-                          />
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
+            onUnpinNode={togglePinNode}
+            onCopied={(t) => showToast(`已复制 ${t.slice(0, 32)}`)}
+          />
         )}
 
         <ReactFlow
           nodes={nodes.map((n) => {
             const st = nodeOutputs[n.id];
+            const effProv = resolveEffectiveProvider(n.data?.params, flowDoc?.vars, st?.actual);
+            const decorations = resolveNodeDecorations({
+              nodeId: n.id,
+              action: String(n.data?.action || ""),
+              params: n.data?.params || {},
+              status: String(n.data?.status || "idle"),
+              effectiveProvider: effProv,
+              latestOutput: st?.actual && typeof st.actual === "object" ? st.actual : null,
+              durationMs: typeof st?.duration_ms === "number" ? st.duration_ms : undefined,
+              isQuotaHidden: hiddenQuotaNodeIds.includes(n.id),
+              siwcQuota,
+              onOpenSiwcQuota: () => {
+                setSiwcQuotaOpen(true);
+                void refreshSiwcQuota();
+              },
+            });
             return {
               ...n,
               data: {
                 ...n.data,
                 hasOutput: Boolean(st),
                 liveActivity: nodeLiveActivity[n.id] || "",
+                decorations,
+                onOpenContextMenu: (ev: React.MouseEvent) => {
+                  const nodeEl = (ev.target as HTMLElement | null)?.closest?.(
+                    ".react-flow__node"
+                  ) as HTMLElement | null;
+                  openNodeContextMenuAt(n.id, ev.clientX, ev.clientY, nodeEl);
+                },
                 onOpenOutputOnly: () => {
                   setDetachedOutputNodeId(n.id);
                   if (inspectedNodeId === n.id) setShowOutputCol(false);
@@ -4507,97 +4022,21 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         </ReactFlow>
 
         {/* Manual Decide Node-Anchored Floating Popover (non-blocking) */}
-        {pendingDecision && (
-          <div
-            style={
-              decisionAnchor.placement === "dock"
-                ? undefined
-                : { left: `${decisionAnchor.left}px`, top: `${decisionAnchor.top}px` }
-            }
-            className={`${
-              decisionAnchor.placement === "dock" ? "absolute bottom-4 right-4" : "absolute"
-            } z-40 w-[360px] max-h-[68vh] bg-white rounded-xl shadow-2xl border border-amber-300/90 overflow-hidden flex flex-col`}
-          >
-            <div className="px-3.5 py-2.5 bg-amber-50/85 border-b border-amber-200/80 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse shrink-0" />
-                <h3 className="text-xs font-semibold text-zinc-900 truncate">
-                  {pendingDecision.title}
-                </h3>
-              </div>
-              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 shrink-0">
-                等待决策
-              </span>
-            </div>
-
-            <div className="p-3.5 overflow-y-auto space-y-3">
-              {pendingDecision.message && (
-                <div className="text-[11.5px] text-zinc-700 whitespace-pre-wrap break-words leading-relaxed bg-zinc-50 border border-zinc-200/70 rounded-lg px-2.5 py-2 max-h-32 overflow-y-auto">
-                  {pendingDecision.message}
-                </div>
-              )}
-
-              {pendingDecision.options.length > 0 && (
-                <div className="space-y-1.5">
-                  {pendingDecision.options.map((opt) => {
-                    const selected = decisionChoice === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        onClick={() => setDecisionChoice(opt.value)}
-                        className={`w-full text-left px-2.5 py-2 rounded-lg border transition-all ${
-                          selected
-                            ? "bg-indigo-50/75 border-indigo-400 ring-1 ring-indigo-300"
-                            : "bg-white border-zinc-200 hover:bg-zinc-50"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11.5px] font-medium text-zinc-900">{opt.label}</span>
-                          <code className="text-[9.5px] font-mono text-zinc-400">{opt.value}</code>
-                        </div>
-                        {opt.description && (
-                          <div className="text-[10.5px] text-zinc-500 mt-0.5 leading-snug">
-                            {opt.description}
-                          </div>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              {pendingDecision.allow_input && (
-                <textarea
-                  rows={2}
-                  value={decisionComment}
-                  onChange={(e) => setDecisionComment(e.target.value)}
-                  placeholder={pendingDecision.input_placeholder}
-                  className="w-full px-2.5 py-1.5 text-[11.5px] border border-zinc-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-indigo-500 resize-none"
-                />
-              )}
-            </div>
-
-            <div className="px-3.5 py-2.5 bg-zinc-50 border-t border-zinc-200 flex items-center justify-between gap-2">
-              <button
-                type="button"
-                disabled={decisionSubmitting}
-                onClick={() => handleSubmitDecision("reject")}
-                className="px-2.5 py-1 rounded-md bg-white border border-rose-200 text-rose-700 text-[11px] font-medium hover:bg-rose-50 disabled:opacity-50"
-              >
-                {pendingDecision.reject_label}
-              </button>
-              <button
-                type="button"
-                disabled={decisionSubmitting}
-                onClick={() => handleSubmitDecision("confirm")}
-                className="px-3 py-1 rounded-md bg-zinc-900 text-white text-[11px] font-medium hover:bg-zinc-800 disabled:opacity-50"
-              >
-                {decisionSubmitting ? "提交中..." : pendingDecision.confirm_label}
-              </button>
-            </div>
-          </div>
-        )}
+        {pendingDecision && (() => {
+          const PromptComp = getPromptRenderer((pendingDecision as any).kind);
+          return (
+          <PromptComp
+            pendingDecision={pendingDecision}
+            decisionAnchor={decisionAnchor}
+            decisionChoice={decisionChoice}
+            setDecisionChoice={setDecisionChoice}
+            decisionComment={decisionComment}
+            setDecisionComment={setDecisionComment}
+            decisionSubmitting={decisionSubmitting}
+            onSubmit={handleSubmitDecision}
+          />
+          );
+        })()}
       </div>
     </div>
   );

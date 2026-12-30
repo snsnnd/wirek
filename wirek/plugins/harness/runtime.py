@@ -10,17 +10,20 @@ from pathlib import Path
 from typing import Any
 
 from wirek.core.contracts import Metric, StepResult
+from wirek.sdk.views import table_view, view as output_view
 from wirek.core.utils import validate_params
 
 from .compaction import compact_context_in_place, spill_tool_output_if_needed
 from .graph_binder import CapabilityGraphRuntime
-from .providers import StreamChunk, call_provider, resolve_llm_config
+from .providers import StreamChunk, call_provider, resolve_llm_config, resolve_llm_fallbacks
 from .providers.base import is_cancelled
 from .state import (
     build_trace_from_context,
     estimate_context_tokens,
     extract_total_tokens,
+    prepare_cache_friendly_context,
     resolve_harness_storage_dir,
+    save_session_context,
 )
 
 
@@ -94,6 +97,21 @@ class AgentRuntime:
         return default
 
     def _emit_stream(self, ev: dict[str, Any]) -> None:
+        if hasattr(self.ctx, "emit_stream"):
+            extra = dict(ev)
+            if self.owner_node_id:
+                extra["node_id"] = self.owner_node_id
+            try:
+                self.ctx.emit_stream(
+                    "harness",
+                    ev,
+                    kind=str(ev.get("event") or "stream"),
+                    harness=self.harness_tag,
+                    **extra,
+                )
+            except Exception:
+                pass
+            return
         on_progress = getattr(self.ctx, "on_progress", None)
         if not callable(on_progress):
             return
@@ -115,6 +133,22 @@ class AgentRuntime:
             return ledger
         return {"tokens": 0, "calls": 0}
 
+    def _checkpoint_session(self, turn_idx: int) -> None:
+        """每轮结束后将持久化会话增量落盘（readonly 只读分叉不落盘），支持中断后从断点续跑。"""
+        meta = self.hctx.get("meta")
+        if not isinstance(meta, dict):
+            return
+        if meta.get("readonly") or not meta.get("persisted"):
+            return
+        if not self.hctx.get("session_id"):
+            return
+        meta["checkpoint_turn"] = int(turn_idx)
+        try:
+            storage_dir = resolve_harness_storage_dir(self.root_dir, self.project_id)
+            save_session_context(self.hctx, storage_dir)
+        except Exception:
+            pass
+
     def run(self) -> StepResult:
         t0 = time.monotonic()
         cancel_token = getattr(self.ctx, "cancel_token", None)
@@ -126,13 +160,15 @@ class AgentRuntime:
         parallel_tools = bool(self.params.get("parallel_tools", True))
         stream_enabled = bool(self.params.get("stream", True))
         output_schema = self.params.get("output_schema") if isinstance(self.params.get("output_schema"), dict) else None
-        fallbacks = self.params.get("fallbacks") if isinstance(self.params.get("fallbacks"), list) else None
+        fallbacks = resolve_llm_fallbacks(self.ctx, self.params) or None
+        max_retries = max(0, int(self._cfg("max_retries", "llm_max_retries", 2) or 2))
         allowed = set(str(x).strip() for x in (self.params.get("allowed_tools") or []) if str(x).strip()) or None
         blocked = set(str(x).strip() for x in (self.params.get("blocked_tools") or []) if str(x).strip()) or None
         mock_script = self.params.get("mock_script") if isinstance(self.params.get("mock_script"), list) else []
 
         budget_ledger = self._get_budget_ledger()
         hooks_log: list[dict[str, Any]] = []
+        turn_traces: list[dict[str, Any]] = []
         total_usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "cached_tokens": 0}
         final_text = ""
         parsed_data: Any = None
@@ -200,17 +236,15 @@ class AgentRuntime:
                     hooks_log=hooks_log,
                 )
 
-            # 3. 构造本轮请求上下文（动态附加渐进目录，不污染持久化 system）
+            # 3. 构造本轮请求上下文（Prompt Caching 友好排序：静态块前置、动态块后置、工具按名稳定排序）
+            turn_t0 = time.monotonic()
+            turn_hooks_before = len(hooks_log)
             eff_tools = self.cap_runtime.get_effective_tools()
             dir_prompt = self.cap_runtime.build_directory_prompt()
-            call_ctx = self.hctx
-            if dir_prompt:
-                call_ctx = {
-                    **self.hctx,
-                    "system": list(self.hctx.get("system") or []) + [
-                        {"text": dir_prompt, "source": "harness:directory", "cache": False}
-                    ],
-                }
+            extra_sys = [{"text": dir_prompt, "source": "harness:directory", "cache": False}] if dir_prompt else None
+            call_ctx, eff_tools = prepare_cache_friendly_context(
+                self.hctx, extra_system=extra_sys, tools=eff_tools
+            )
 
             temp_raw = self._cfg("temperature", "llm_temperature", None)
             temperature = float(temp_raw) if temp_raw not in (None, "") else None
@@ -243,6 +277,7 @@ class AgentRuntime:
                     stream=stream_enabled,
                     on_chunk=_on_chunk if stream_enabled else None,
                     cancel_token=cancel_token,
+                    max_retries=max_retries,
                     fallbacks=fallbacks,
                     mock_response=turn_mock,
                 )
@@ -336,11 +371,25 @@ class AgentRuntime:
                         total_usage=total_usage,
                         budget_ledger=budget_ledger,
                         hooks_log=hooks_log,
+                        turn_traces=turn_traces,
                     )
+                turn_blocked = sum(1 for h in hooks_log[turn_hooks_before:] if h.get("allowed") is False)
+                turn_traces.append({
+                    "turn": turn_idx,
+                    "latency_ms": int((time.monotonic() - turn_t0) * 1000),
+                    "in_tokens": int(turn.usage.get("input_tokens") or 0),
+                    "out_tokens": int(turn.usage.get("output_tokens") or 0),
+                    "cached_tokens": int(turn.usage.get("cached_tokens") or 0),
+                    "tools": "-",
+                    "hooks_blocked": turn_blocked,
+                    "stop_reason": stop_reason or "stop",
+                })
+                self._checkpoint_session(turn_idx)
                 break
 
             # 5. 执行本轮工具调用（多工具支持并发，带钩子时串行保证审批顺序）
-            has_tool_hooks = bool(self.cap_runtime.hooks.get("before_tool") or self.cap_runtime.hooks.get("after_tool"))
+            turn_tool_names = [str(tc.get("name") or "").strip() for tc in turn.tool_calls if isinstance(tc, dict)]
+            has_tool_hooks = self.cap_runtime.has_matching_tool_hooks(turn_tool_names)
             use_parallel = parallel_tools and len(turn.tool_calls) > 1 and not has_tool_hooks
 
             def _run_one_tool(idx_tc: tuple[int, dict[str, Any]]) -> dict[str, Any]:
@@ -353,7 +402,7 @@ class AgentRuntime:
 
                 allowed_go = True
                 reject_reason = ""
-                if self.cap_runtime.hooks.get("before_tool"):
+                if self.cap_runtime.has_matching_tool_hooks([tname], event="before_tool"):
                     allowed_go, reject_reason, patch = self.cap_runtime.run_hooks(
                         "before_tool",
                         {
@@ -387,7 +436,7 @@ class AgentRuntime:
                 if unlocked_list:
                     raw_out += f"\n[已自动解锁下游能力: {', '.join(unlocked_list)}]"
 
-                if self.cap_runtime.hooks.get("after_tool"):
+                if self.cap_runtime.has_matching_tool_hooks([tname], event="after_tool"):
                     _, _, patch_after = self.cap_runtime.run_hooks(
                         "after_tool",
                         {
@@ -455,7 +504,19 @@ class AgentRuntime:
                     "content": "[系统提示] 检测到连续 3 次以相同参数调用工具均失败，请改变思路或直接总结当前受阻原因，勿重复相同调用。",
                 })
 
+            turn_blocked = sum(1 for h in hooks_log[turn_hooks_before:] if h.get("allowed") is False)
+            turn_traces.append({
+                "turn": turn_idx,
+                "latency_ms": int((time.monotonic() - turn_t0) * 1000),
+                "in_tokens": int(turn.usage.get("input_tokens") or 0),
+                "out_tokens": int(turn.usage.get("output_tokens") or 0),
+                "cached_tokens": int(turn.usage.get("cached_tokens") or 0),
+                "tools": ", ".join(r["name"] for r in results) or "-",
+                "hooks_blocked": turn_blocked,
+                "stop_reason": stop_reason or "tool_calls",
+            })
             self.hctx["meta"]["estimated_tokens"] = estimate_context_tokens(self.hctx)
+            self._checkpoint_session(turn_idx)
 
         return self._finish(
             ok=True,
@@ -467,6 +528,7 @@ class AgentRuntime:
             total_usage=total_usage,
             budget_ledger=budget_ledger,
             hooks_log=hooks_log,
+            turn_traces=turn_traces,
         )
 
     def run_single_model_turn(self) -> StepResult:
@@ -478,8 +540,10 @@ class AgentRuntime:
         keep_recent = max(2, int(self._cfg("keep_recent", "context_keep_recent", 6) or 6))
         stream_enabled = bool(self.params.get("stream", True))
         output_schema = self.params.get("output_schema") if isinstance(self.params.get("output_schema"), dict) else None
-        fallbacks = self.params.get("fallbacks") if isinstance(self.params.get("fallbacks"), list) else None
+        fallbacks = resolve_llm_fallbacks(self.ctx, self.params) or None
+        max_retries = max(0, int(self._cfg("max_retries", "llm_max_retries", 2) or 2))
         mock_script = self.params.get("mock_script") if isinstance(self.params.get("mock_script"), list) else []
+        turn_traces: list[dict[str, Any]] = []
 
         budget_ledger = self._get_budget_ledger()
         hooks_log: list[dict[str, Any]] = []
@@ -528,26 +592,13 @@ class AgentRuntime:
 
         eff_tools = self.cap_runtime.get_effective_tools()
         dir_prompt = self.cap_runtime.build_directory_prompt()
-        call_ctx = self.hctx
-        if dir_prompt:
-            call_ctx = {
-                **self.hctx,
-                "system": list(self.hctx.get("system") or []) + [
-                    {"text": dir_prompt, "source": "harness:directory", "cache": False}
-                ],
-            }
+        extra_sys = [{"text": dir_prompt, "source": "harness:directory", "cache": False}] if dir_prompt else None
 
         temp_raw = self._cfg("temperature", "llm_temperature", None)
         temperature = float(temp_raw) if temp_raw not in (None, "") else None
         max_tok_raw = self._cfg("max_tokens", "llm_max_tokens", None)
         max_tokens = int(max_tok_raw) if max_tok_raw not in (None, "") else None
         timeout_s = float(self._cfg("timeout_s", "llm_timeout_s", 120.0) or 120.0)
-        script_idx = turn_idx - 1
-        turn_mock = (
-            mock_script[script_idx]
-            if 0 <= script_idx < len(mock_script) and isinstance(mock_script[script_idx], dict)
-            else None
-        )
 
         def _on_chunk(chunk: StreamChunk) -> None:
             if chunk.kind == "thinking" and chunk.text:
@@ -555,64 +606,97 @@ class AgentRuntime:
             elif chunk.kind == "text" and chunk.text:
                 self._emit_stream({"event": "text", "text": chunk.text, "turn": turn_idx})
 
-        try:
-            turn = call_provider(
-                provider=self.provider,
-                model=self.model,
-                hctx=call_ctx,
-                tools=eff_tools,
-                api_key=self.llm_cfg["api_key"],
-                base_url=self.llm_cfg["base_url"],
-                temperature=temperature,
-                max_tokens=max_tokens,
-                timeout_s=timeout_s,
-                stream=stream_enabled,
-                on_chunk=_on_chunk if stream_enabled else None,
-                cancel_token=cancel_token,
-                fallbacks=fallbacks,
-                mock_response=turn_mock,
-            )
-        except Exception as exc:
-            return self._finish(
-                ok=False, t0=t0, error=str(exc), final_text="", parsed_data=None,
-                stop_reason="provider_error", total_usage=total_usage, budget_ledger=budget_ledger,
-                hooks_log=hooks_log, extra={"has_tool_calls": False, "tool_calls": []},
-            )
-
-        assistant_msg: dict[str, Any] = {"role": "assistant", "content": turn.text}
-        if turn.thinking:
-            assistant_msg["thinking"] = turn.thinking
-        if turn.tool_calls:
-            assistant_msg["tool_calls"] = turn.tool_calls
-        self.hctx["messages"].append(assistant_msg)
-        self.hctx["meta"]["turns"] = turn_idx
-
-        used = extract_total_tokens(turn.usage)
-        budget_ledger["tokens"] = int(budget_ledger.get("tokens", 0)) + used
-        budget_ledger["calls"] = int(budget_ledger.get("calls", 0)) + 1
-        for k in ("input_tokens", "output_tokens", "cached_tokens"):
-            total_usage[k] += int(turn.usage.get(k) or 0)
-        total_usage["total_tokens"] += used
-        for k in total_usage:
-            self.hctx["meta"]["usage"][k] = int(self.hctx["meta"]["usage"].get(k) or 0) + int(turn.usage.get(k) or 0)
-
         parsed_data: Any = None
-        if not turn.tool_calls and output_schema is not None:
-            cand = _extract_json_from_text(turn.text)
-            val_err = (
-                "输出不是合法 JSON 对象"
-                if not isinstance(cand, dict)
-                else validate_params(output_schema, cand)
+        turn = None
+        max_schema_attempts = 3 if output_schema is not None else 1
+        for attempt_idx in range(max_schema_attempts):
+            attempt_t0 = time.monotonic()
+            call_ctx, ordered_tools = prepare_cache_friendly_context(
+                self.hctx, extra_system=extra_sys, tools=eff_tools
             )
-            if val_err:
-                return self._finish(
-                    ok=False, t0=t0, error=f"结构化输出校验失败: {val_err}",
-                    final_text=turn.text, parsed_data=cand, stop_reason="schema_validation_failed",
-                    total_usage=total_usage, budget_ledger=budget_ledger, hooks_log=hooks_log,
-                    extra={"has_tool_calls": False, "tool_calls": []},
+            script_idx = (turn_idx - 1) + attempt_idx
+            turn_mock = (
+                mock_script[script_idx]
+                if 0 <= script_idx < len(mock_script) and isinstance(mock_script[script_idx], dict)
+                else None
+            )
+            try:
+                turn = call_provider(
+                    provider=self.provider,
+                    model=self.model,
+                    hctx=call_ctx,
+                    tools=ordered_tools,
+                    api_key=self.llm_cfg["api_key"],
+                    base_url=self.llm_cfg["base_url"],
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    timeout_s=timeout_s,
+                    stream=stream_enabled,
+                    on_chunk=_on_chunk if stream_enabled else None,
+                    cancel_token=cancel_token,
+                    max_retries=max_retries,
+                    fallbacks=fallbacks,
+                    mock_response=turn_mock,
                 )
-            parsed_data = cand
+            except Exception as exc:
+                return self._finish(
+                    ok=False, t0=t0, error=str(exc), final_text="", parsed_data=None,
+                    stop_reason="provider_error", total_usage=total_usage, budget_ledger=budget_ledger,
+                    hooks_log=hooks_log, turn_traces=turn_traces, extra={"has_tool_calls": False, "tool_calls": []},
+                )
 
+            assistant_msg: dict[str, Any] = {"role": "assistant", "content": turn.text}
+            if turn.thinking:
+                assistant_msg["thinking"] = turn.thinking
+            if turn.tool_calls:
+                assistant_msg["tool_calls"] = turn.tool_calls
+            self.hctx["messages"].append(assistant_msg)
+            self.hctx["meta"]["turns"] = turn_idx + attempt_idx
+
+            used = extract_total_tokens(turn.usage)
+            budget_ledger["tokens"] = int(budget_ledger.get("tokens", 0)) + used
+            budget_ledger["calls"] = int(budget_ledger.get("calls", 0)) + 1
+            for k in ("input_tokens", "output_tokens", "cached_tokens"):
+                total_usage[k] += int(turn.usage.get(k) or 0)
+            total_usage["total_tokens"] += used
+            for k in total_usage:
+                self.hctx["meta"]["usage"][k] = int(self.hctx["meta"]["usage"].get(k) or 0) + int(turn.usage.get(k) or 0)
+
+            turn_traces.append({
+                "turn": turn_idx + attempt_idx,
+                "latency_ms": int((time.monotonic() - attempt_t0) * 1000),
+                "in_tokens": int(turn.usage.get("input_tokens") or 0),
+                "out_tokens": int(turn.usage.get("output_tokens") or 0),
+                "cached_tokens": int(turn.usage.get("cached_tokens") or 0),
+                "tools": ", ".join(str(tc.get("name") or "") for tc in (turn.tool_calls or [])) or "-",
+                "hooks_blocked": 0,
+                "stop_reason": turn.stop_reason or ("tool_calls" if turn.tool_calls else "stop"),
+            })
+
+            if not turn.tool_calls and output_schema is not None:
+                cand = _extract_json_from_text(turn.text)
+                val_err = (
+                    "输出不是合法 JSON 对象"
+                    if not isinstance(cand, dict)
+                    else validate_params(output_schema, cand)
+                )
+                if val_err:
+                    if attempt_idx + 1 < max_schema_attempts:
+                        self.hctx["messages"].append({
+                            "role": "user",
+                            "content": f"[结构化输出校验失败] {val_err}。请严格仅输出符合 JSON Schema 的合法 JSON 对象。",
+                        })
+                        continue
+                    return self._finish(
+                        ok=False, t0=t0, error=f"结构化输出校验失败: {val_err}",
+                        final_text=turn.text, parsed_data=cand, stop_reason="schema_validation_failed",
+                        total_usage=total_usage, budget_ledger=budget_ledger, hooks_log=hooks_log,
+                        turn_traces=turn_traces, extra={"has_tool_calls": False, "tool_calls": []},
+                    )
+                parsed_data = cand
+            break
+
+        assert turn is not None
         executed_tools: list[dict[str, Any]] = []
         if turn.tool_calls and bool(self.params.get("execute_tools", True)):
             act_res = self.run_tool_calls_turn()
@@ -621,10 +705,12 @@ class AgentRuntime:
                 if isinstance(act_res.actual.get("hooks_log"), list):
                     hooks_log.extend(act_res.actual["hooks_log"])
 
+        self._checkpoint_session(self.hctx["meta"]["turns"])
         return self._finish(
             ok=True, t0=t0, error="", final_text=turn.text, parsed_data=parsed_data,
             stop_reason=turn.stop_reason or ("tool_calls" if turn.tool_calls else "stop"),
             total_usage=total_usage, budget_ledger=budget_ledger, hooks_log=hooks_log,
+            turn_traces=turn_traces,
             extra={
                 "has_tool_calls": bool(turn.tool_calls),
                 "tool_calls": list(turn.tool_calls or []),
@@ -667,7 +753,8 @@ class AgentRuntime:
                 extra={"executed_count": 0, "all_ok": True, "results": [], "has_tool_calls": False},
             )
 
-        has_tool_hooks = bool(self.cap_runtime.hooks.get("before_tool") or self.cap_runtime.hooks.get("after_tool"))
+        pending_tool_names = [str(tc.get("name") or "").strip() for tc in pending_tcs if isinstance(tc, dict)]
+        has_tool_hooks = self.cap_runtime.has_matching_tool_hooks(pending_tool_names)
         use_parallel = parallel_tools and len(pending_tcs) > 1 and not has_tool_hooks
 
         def _exec_one(idx_tc: tuple[int, dict[str, Any]]) -> dict[str, Any]:
@@ -679,7 +766,7 @@ class AgentRuntime:
             self._emit_stream({"event": "action_start", "id": tc_id, "tool": tname, "input": targs, "turn": turn_idx})
             allowed_go = True
             reject_reason = ""
-            if self.cap_runtime.hooks.get("before_tool"):
+            if self.cap_runtime.has_matching_tool_hooks([tname], event="before_tool"):
                 allowed_go, reject_reason, patch = self.cap_runtime.run_hooks(
                     "before_tool",
                     {
@@ -713,7 +800,7 @@ class AgentRuntime:
             if unlocked_list:
                 raw_out += f"\n[已自动解锁下游能力: {', '.join(unlocked_list)}]"
 
-            if self.cap_runtime.hooks.get("after_tool"):
+            if self.cap_runtime.has_matching_tool_hooks([tname], event="after_tool"):
                 _, _, patch_after = self.cap_runtime.run_hooks(
                     "after_tool",
                     {
@@ -784,6 +871,7 @@ class AgentRuntime:
         total_usage: dict[str, int],
         budget_ledger: dict[str, int],
         hooks_log: list[dict[str, Any]],
+        turn_traces: list[dict[str, Any]] | None = None,
         extra: dict[str, Any] | None = None,
     ) -> StepResult:
         dur_ms = int((time.monotonic() - t0) * 1000)
@@ -805,6 +893,7 @@ class AgentRuntime:
             "usage": total_usage,
             "budget_state": dict(budget_ledger),
             "hooks_log": hooks_log,
+            "turn_traces": list(turn_traces or []),
             "context": self.hctx,
         }
         if extra:
@@ -830,4 +919,17 @@ class AgentRuntime:
                 "actions": len(actions_list),
             },
             measurements=measurements,
+            views=[
+                output_view(
+                    "harness_chat",
+                    data=payload,
+                    title=f"{self.provider}/{self.model or 'default'}",
+                    fallback=final_text or stop_reason,
+                ),
+                *(
+                    [table_view(turn_traces, title="Turn 时间线 & Token 明细")]
+                    if turn_traces
+                    else []
+                ),
+            ],
         )

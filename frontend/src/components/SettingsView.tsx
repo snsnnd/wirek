@@ -2,6 +2,8 @@ import React, { useEffect, useState } from "react";
 import { Keyboard, Plus, RotateCcw, Save, Trash2 } from "lucide-react";
 import { api, ProjectSummary } from "../api";
 import { Select } from "./Select";
+import { findShortcutConflicts } from "../registries/commandRegistry";
+import { listSettingsSections } from "../registries/settingsSectionRegistry";
 import {
   DEFAULT_SHORTCUTS,
   eventToShortcut,
@@ -31,7 +33,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onProjectCreated,
   onProjectDeleted,
 }) => {
-  const [section, setSection] = useState<"project" | "shortcuts">("project");
+  const [section, setSection] = useState<string>("project");
+  const pluginSections = listSettingsSections();
+  const activePluginSection = pluginSections.find((s) => s.id === section) || null;
+  const shortcutConflicts = findShortcutConflicts(shortcuts as unknown as Record<string, string>);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [defaultEnv, setDefaultEnv] = useState("");
@@ -166,6 +171,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <Keyboard className="w-3.5 h-3.5" />
           快捷键
         </button>
+        {pluginSections.map((ps) => (
+          <button
+            key={ps.id}
+            type="button"
+            onClick={() => setSection(ps.id)}
+            className={`w-full text-left px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+              section === ps.id
+                ? "bg-zinc-900 text-white"
+                : "text-zinc-600 hover:bg-zinc-200/60"
+            }`}
+          >
+            {ps.label}
+          </button>
+        ))}
       </aside>
 
       {/* Right Settings Content */}
@@ -175,12 +194,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="flex items-center justify-between pb-4 border-b border-zinc-200/80">
             <div>
               <h1 className="text-base font-semibold text-zinc-900">
-                {section === "project" ? "项目与工作区" : "快捷键设置"}
+                {section === "project"
+                  ? "项目与工作区"
+                  : section === "shortcuts"
+                  ? "快捷键设置"
+                  : activePluginSection?.label || "插件设置"}
               </h1>
               <p className="text-xs text-zinc-500 mt-0.5">
                 {section === "project"
                   ? "管理当前项目配置与工作区项目"
-                  : "点击任意按键即可重新录制快捷键，按 Esc 取消录制"}
+                  : section === "shortcuts"
+                  ? "点击任意按键即可重新录制快捷键，按 Esc 取消录制（已启用同作用域冲突检测）"
+                  : "由插件通过 settingsSectionRegistry 动态注册的扩展设置"}
               </p>
             </div>
             {toast && (
@@ -188,10 +213,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             )}
           </div>
 
-          {section === "shortcuts" ? (
+          {activePluginSection ? (
+            <div>{activePluginSection.render()}</div>
+          ) : section === "shortcuts" ? (
             <div className="space-y-4">
               <div className="flex items-center justify-between">
-                <div className="text-xs font-semibold text-zinc-700">工作台全局与画布快捷键</div>
+                <div className="flex items-center gap-2">
+                  <div className="text-xs font-semibold text-zinc-700">工作台全局与画布快捷键</div>
+                  {Object.keys(shortcutConflicts).length > 0 && (
+                    <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] text-amber-700">
+                      检测到 {Object.keys(shortcutConflicts).length} 项键位冲突
+                    </span>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => {

@@ -113,6 +113,39 @@ def append_system_block(hctx: dict[str, Any], text: str, *, source: str = "syste
     hctx["system"].append({"text": cleaned, "source": source, "cache": cache})
 
 
+def prepare_cache_friendly_context(
+    hctx: dict[str, Any],
+    *,
+    extra_system: list[dict[str, Any]] | None = None,
+    tools: list[dict[str, Any]] | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]] | None]:
+    """按 Prompt Caching 友好顺序整理上下文与工具：
+    - 静态可缓存 system 块（cache=True）稳定前置，动态块（cache=False，如渐进目录/轮前注入）后置；
+    - tools 按名称字典序稳定排序，避免跨轮抖动破坏 KV Prefix Cache。
+    """
+    raw_sys = list(hctx.get("system") or [])
+    if extra_system:
+        raw_sys.extend(extra_system)
+    static_blocks: list[Any] = []
+    dynamic_blocks: list[Any] = []
+    for blk in raw_sys:
+        if isinstance(blk, dict):
+            if blk.get("cache", True):
+                static_blocks.append(blk)
+            else:
+                dynamic_blocks.append(blk)
+        elif isinstance(blk, str) and blk.strip():
+            static_blocks.append({"text": blk.strip(), "source": "system", "cache": True})
+    ordered_sys = static_blocks + dynamic_blocks
+    call_ctx = {**hctx, "system": ordered_sys}
+    ordered_tools = (
+        sorted(tools, key=lambda t: str((t or {}).get("name") or ""))
+        if isinstance(tools, list)
+        else tools
+    )
+    return call_ctx, ordered_tools
+
+
 def get_system_texts(hctx: dict[str, Any]) -> list[str]:
     out: list[str] = []
     for blk in hctx.get("system") or []:

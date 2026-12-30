@@ -23,7 +23,9 @@ from wirek.core.contracts import StepPlugin, StepResult
 from wirek.core.registry import get_default_registry
 
 from .compaction import compact_context_in_place
+from wirek.sdk.views import kv_view, table_view
 from .graph_binder import CapabilityGraphRuntime
+from .memory import HarnessMemoryStore, format_memories_for_context
 from .providers import resolve_llm_config
 from .runtime import AgentRuntime
 from .state import (
@@ -102,7 +104,7 @@ def _run_with_scoped_system(
             ]
         if eff_sys:
             sr.actual["system_prompt"] = eff_sys
-    if hctx.get("session_id") and isinstance(hctx.get("meta"), dict) and hctx["meta"].get("persisted"):
+    if hctx.get("session_id") and isinstance(hctx.get("meta"), dict) and hctx["meta"].get("persisted") and not hctx["meta"].get("readonly"):
         try:
             root_dir = _resolve_root_dir(ctx)
             vars_map = getattr(ctx, "vars", None)
@@ -153,7 +155,7 @@ class HarnessAgentStep(StepPlugin):
             "provider": {
                 "type": "string",
                 "title": "覆盖模型提供商 (留空继承环境)",
-                "enum": ["", "openai", "openai_compatible", "anthropic", "gemini", "mock"],
+                "enum": ["", "openai", "openai_compatible", "openai_siwc", "anthropic", "gemini", "mock"],
                 "x_advanced": True,
                 "default": "",
             },
@@ -174,49 +176,8 @@ class HarnessAgentStep(StepPlugin):
                 "title": "结构化输出 JSON Schema (可选)",
                 "x_advanced": True,
             },
-            "stream": {
-                "type": "boolean",
-                "title": "开启实时流式输出 (SSE)",
-                "x_advanced": True,
-                "default": True,
-            },
-            "parallel_tools": {
-                "type": "boolean",
-                "title": "单轮多工具并发执行",
-                "x_advanced": True,
-                "default": True,
-            },
-            "auto_compact_tokens": {
-                "type": "integer",
-                "title": "覆盖自动压缩 Token 阈值 (留空继承环境)",
-                "x_advanced": True,
-            },
-            "max_budget_tokens": {
-                "type": "integer",
-                "title": "覆盖 Flow 累计 Token 上限 (留空继承环境)",
-                "x_advanced": True,
-            },
             "temperature": {"type": "number", "title": "覆盖温度 (留空继承环境)", "x_advanced": True},
             "max_tokens": {"type": "integer", "title": "覆盖单次最大输出 Token", "x_advanced": True},
-            "timeout_s": {"type": "number", "title": "覆盖单次请求超时 (秒)", "x_advanced": True},
-            "fallbacks": {
-                "type": "array",
-                "title": "备选模型 Fallback 列表 (可选)",
-                "items": {"type": "object"},
-                "x_advanced": True,
-            },
-            "allowed_tools": {
-                "type": "array",
-                "title": "工具白名单 (可选)",
-                "items": {"type": "string"},
-                "x_advanced": True,
-            },
-            "blocked_tools": {
-                "type": "array",
-                "title": "工具黑名单 (可选)",
-                "items": {"type": "string"},
-                "x_advanced": True,
-            },
         },
     }
 
@@ -229,7 +190,14 @@ class HarnessAgentStep(StepPlugin):
         hctx = _resolve_context_input(params.get("context"), ctx)
         user_p = str(params.get("prompt") or "").strip()
         if user_p:
-            hctx["messages"].append({"role": "user", "content": user_p})
+            # 断点续跑时若最近一条 user 消息与本次 prompt 相同，避免重复追加
+            last_user = next(
+                (str(m.get("content") or "").strip() for m in reversed(hctx.get("messages") or []) if isinstance(m, dict) and m.get("role") == "user"),
+                "",
+            )
+            resuming_ckpt = bool(isinstance(hctx.get("meta"), dict) and hctx["meta"].get("checkpoint_turn"))
+            if not (resuming_ckpt and last_user == user_p):
+                hctx["messages"].append({"role": "user", "content": user_p})
 
         owner_nid = str(getattr(ctx, "current_node_id", "") or "")
         rt = AgentRuntime(
@@ -283,7 +251,7 @@ class HarnessModelStep(StepPlugin):
             "provider": {
                 "type": "string",
                 "title": "覆盖模型提供商 (留空继承环境)",
-                "enum": ["", "openai", "openai_compatible", "anthropic", "gemini", "mock"],
+                "enum": ["", "openai", "openai_compatible", "openai_siwc", "anthropic", "gemini", "mock"],
                 "x_advanced": True,
                 "default": "",
             },
@@ -304,21 +272,8 @@ class HarnessModelStep(StepPlugin):
                 "title": "结构化输出 JSON Schema (可选)",
                 "x_advanced": True,
             },
-            "stream": {
-                "type": "boolean",
-                "title": "开启实时流式输出 (SSE)",
-                "x_advanced": True,
-                "default": True,
-            },
             "temperature": {"type": "number", "title": "覆盖温度 (留空继承环境)", "x_advanced": True},
             "max_tokens": {"type": "integer", "title": "覆盖单次最大输出 Token", "x_advanced": True},
-            "timeout_s": {"type": "number", "title": "覆盖单次请求超时 (秒)", "x_advanced": True},
-            "fallbacks": {
-                "type": "array",
-                "title": "备选模型 Fallback 列表 (可选)",
-                "items": {"type": "object"},
-                "x_advanced": True,
-            },
         },
     }
 
@@ -375,6 +330,12 @@ class HarnessContextStep(StepPlugin):
                 "default": False,
                 "x_advanced": True,
             },
+            "readonly": {
+                "type": "boolean",
+                "title": "只读分叉（加载已有会话到内存副本，下游运行不覆写原会话文件）",
+                "default": False,
+                "x_advanced": True,
+            },
             "compact": {
                 "type": "boolean",
                 "title": "立即执行安全压缩 (Turn 边界对齐)",
@@ -391,19 +352,6 @@ class HarnessContextStep(StepPlugin):
                 "type": "integer",
                 "title": "保留最近消息条数 (留空继承环境)",
                 "x_visible_when": {"compact": True},
-            },
-            "compact_provider": {
-                "type": "string",
-                "title": "压缩专用模型提供商 (留空继承环境)",
-                "enum": ["", "openai", "openai_compatible", "anthropic", "gemini", "mock"],
-                "x_visible_when": {"compact": True},
-                "default": "",
-            },
-            "compact_model": {
-                "type": "string",
-                "title": "压缩专用模型名称 (留空继承环境)",
-                "x_visible_when": {"compact": True},
-                "default": "",
             },
             # ── 高级 ──
             "context": {
@@ -430,11 +378,12 @@ class HarnessContextStep(StepPlugin):
 
         storage_dir = resolve_harness_storage_dir(root_dir, project_id)
         req_sid = str(params.get("session_id") or "").strip()
-        should_persist = bool(params.get("persist")) or bool(req_sid)
+        is_readonly = bool(params.get("readonly", False))
+        should_persist = (not is_readonly) and (bool(params.get("persist")) or bool(req_sid))
         raw_ctx_arg = params.get("context")
         loaded_from_disk = False
 
-        if not raw_ctx_arg and req_sid and should_persist:
+        if not raw_ctx_arg and req_sid:
             disk_ctx = load_session_context(req_sid, storage_dir)
             if disk_ctx is not None:
                 hctx = disk_ctx
@@ -496,8 +445,12 @@ class HarnessContextStep(StepPlugin):
             )
 
         session_file = ""
-        if should_persist:
-            hctx.setdefault("meta", {})["persisted"] = True
+        if is_readonly:
+            hctx.setdefault("meta", {})["readonly"] = True
+            hctx["meta"]["persisted"] = False
+        elif should_persist:
+            hctx.setdefault("meta", {})["readonly"] = False
+            hctx["meta"]["persisted"] = True
             session_file = str(save_session_context(hctx, storage_dir))
 
         hctx["meta"]["estimated_tokens"] = estimate_context_tokens(hctx)
@@ -519,6 +472,18 @@ class HarnessContextStep(StepPlugin):
             next_port="out",
             actual=actual,
             output_var=hctx,
+            views=[
+                kv_view(
+                    {
+                        "session_id": hctx["session_id"],
+                        "messages": len(hctx["messages"]),
+                        "tools": len(hctx["capabilities"].get("active_tools") or []),
+                        "estimated_tokens": hctx["meta"]["estimated_tokens"],
+                        "persisted": bool(should_persist),
+                    },
+                    title="Harness 会话上下文",
+                )
+            ],
         )
 
 
@@ -629,3 +594,213 @@ class HarnessMcpStep(StepPlugin):
             next_port="out",
             actual={"tool": str(params.get("tool") or ""), "include_all": bool(params.get("include_all"))},
         )
+
+
+# ───────────────────────── 5. harness.memory（跨会话长期记忆节点 / 能力卡） ─────────────────────────
+
+class HarnessMemoryStep(StepPlugin):
+    action = "harness.memory"
+    label = "长期记忆 (Memory)"
+    group = "Agent Harness"
+    lane = "agent"
+    color = "#0f766e"
+    ports = ["out"]
+    description = (
+        "跨会话长期记忆节点：落盘在项目 .harness/memory.sqlite3，支持按关键词/标签检索（recall）、"
+        "写入/覆盖（store）、列举（list）与删除（delete）。既可横向放进流程（自动注入上下文），"
+        "也可挂到 Agent 顶部「能力」口让模型自主读写记忆"
+    )
+
+    params_schema = {
+        "type": "object",
+        "properties": {
+            "mode": {
+                "type": "string",
+                "title": "操作模式",
+                "enum": ["recall", "store", "list", "delete"],
+                "default": "recall",
+            },
+            "namespace": {
+                "type": "string",
+                "title": "命名空间（如 default / project_rules / user_prefs，* 表示全部）",
+                "default": "default",
+            },
+            "query": {
+                "type": "string",
+                "title": "检索关键词（recall 模式）",
+                "x_visible_when": {"mode": "recall"},
+                "default": "",
+            },
+            "content": {
+                "type": "string",
+                "title": "记忆内容（store 模式，支持 {{var}}）",
+                "x_widget": "textarea",
+                "x_visible_when": {"mode": "store"},
+                "default": "",
+            },
+            "key": {
+                "type": "string",
+                "title": "唯一键 / 记忆 ID（store 时同 key 覆盖，delete 时支持按 key 或 mem_xxx ID 删除）",
+                "default": "",
+            },
+            "tags": {
+                "type": "string",
+                "title": "标签（逗号分隔，用于归类或过滤）",
+                "default": "",
+            },
+            "top_k": {
+                "type": "integer",
+                "title": "最多返回条数",
+                "default": 5,
+                "minimum": 1,
+                "maximum": 50,
+                "x_advanced": True,
+            },
+            "inject_to_context": {
+                "type": "boolean",
+                "title": "recall 命中后自动注入上游上下文（供下游 Agent 继承）",
+                "default": True,
+                "x_advanced": True,
+            },
+        },
+    }
+
+    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        t0 = time.monotonic()
+        root_dir = _resolve_root_dir(ctx)
+        vars_map = getattr(ctx, "vars", None)
+        project_id = str((vars_map or {}).get("project_id") or "") if isinstance(vars_map, dict) else ""
+        storage_dir = resolve_harness_storage_dir(root_dir, project_id)
+        store = HarnessMemoryStore(storage_dir / "memory.sqlite3")
+
+        mode = str(params.get("mode") or "recall").strip().lower()
+        namespace = str(params.get("namespace") or "default").strip() or "default"
+        tags = params.get("tags")
+
+        try:
+            if mode == "store":
+                item = store.store(
+                    str(params.get("content") or ""),
+                    namespace=namespace,
+                    key=str(params.get("key") or ""),
+                    tags=tags,
+                    importance=float(params.get("importance") or 1.0),
+                )
+                dur = int((time.monotonic() - t0) * 1000)
+                return StepResult(
+                    ok=True,
+                    duration_ms=dur,
+                    next_port="out",
+                    actual=item,
+                    output_var=item,
+                    views=[
+                        kv_view(
+                            {
+                                "id": item["id"],
+                                "namespace": item["namespace"],
+                                "key": item["key"] or "-",
+                                "tags": ", ".join(item["tags"]) or "-",
+                                "action": "updated" if item.get("updated") else "created",
+                                "content": item["content"],
+                            },
+                            title="已写入长期记忆",
+                        )
+                    ],
+                )
+
+            if mode == "delete":
+                deleted = store.delete(
+                    mem_id=str(params.get("mem_id") or ""),
+                    key=str(params.get("key") or ""),
+                    namespace=namespace,
+                )
+                dur = int((time.monotonic() - t0) * 1000)
+                out = {"deleted": deleted, "namespace": namespace}
+                return StepResult(
+                    ok=True,
+                    duration_ms=dur,
+                    next_port="out",
+                    actual=out,
+                    output_var=out,
+                    views=[kv_view(out, title="删除长期记忆")],
+                )
+
+            if mode == "list":
+                items = store.list_items(
+                    namespace=namespace,
+                    tags=tags,
+                    limit=int(params.get("top_k") or 20),
+                )
+                dur = int((time.monotonic() - t0) * 1000)
+                out = {"namespace": namespace, "count": len(items), "items": items}
+                rows = [
+                    {
+                        "id": it["id"],
+                        "key": it["key"] or "-",
+                        "tags": ", ".join(it["tags"]),
+                        "content": it["content"],
+                        "hits": it["hit_count"],
+                    }
+                    for it in items
+                ]
+                return StepResult(
+                    ok=True,
+                    duration_ms=dur,
+                    next_port="out",
+                    actual=out,
+                    output_var=items,
+                    views=[table_view(rows, title=f"长期记忆列表 ({len(items)})")],
+                )
+
+            # default: recall
+            query = str(params.get("query") or "").strip()
+            top_k = max(1, int(params.get("top_k") or 5))
+            items = store.recall(query=query, namespace=namespace, tags=tags, top_k=top_k)
+            formatted = format_memories_for_context(items, namespace=namespace)
+
+            # 若上游存在 harness.context 且开启 inject_to_context，则注入并透传上下文
+            inject = bool(params.get("inject_to_context", True))
+            injected = False
+            hctx: dict[str, Any] | None = None
+            raw_ctx_arg = params.get("context")
+            has_upstream_ctx = bool(raw_ctx_arg) or (
+                isinstance(vars_map, dict) and looks_like_context(vars_map.get("last"))
+            )
+            if inject and has_upstream_ctx:
+                hctx = _resolve_context_input(raw_ctx_arg, ctx)
+                if formatted:
+                    append_system_block(hctx, formatted, source="harness:memory", cache=True)
+                    injected = True
+
+            dur = int((time.monotonic() - t0) * 1000)
+            actual: dict[str, Any] = {
+                "namespace": namespace,
+                "query": query,
+                "count": len(items),
+                "items": items,
+                "formatted": formatted,
+                "injected_to_context": injected,
+            }
+            if hctx is not None:
+                actual["context"] = hctx
+
+            rows = [
+                {
+                    "key": it["key"] or it["id"],
+                    "score": it.get("score", it["importance"]),
+                    "tags": ", ".join(it["tags"]),
+                    "content": it["content"],
+                }
+                for it in items
+            ]
+            return StepResult(
+                ok=True,
+                duration_ms=dur,
+                next_port="out",
+                actual=actual,
+                output_var=hctx if hctx is not None else items,
+                views=[table_view(rows, title=f"命中长期记忆 ({len(items)})")],
+            )
+        except Exception as exc:
+            dur = int((time.monotonic() - t0) * 1000)
+            return StepResult(ok=False, duration_ms=dur, next_port="out", error=str(exc))

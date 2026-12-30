@@ -51,7 +51,7 @@ class TestMCPWorkspaceLoop(unittest.TestCase):
 
         # 2. write_script + read_script + list_plugins sees @action
         code = (
-            "from wirek.plugins.logic import action\n\n"
+            "from wirek.sdk import action\n\n"
             "@action('agent.scale', label='缩放数值')\n"
             "def scale(ctx, value: int = 1, factor: int = 2):\n"
             "    return int(value) * int(factor)\n"

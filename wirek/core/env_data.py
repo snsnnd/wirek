@@ -60,6 +60,76 @@ def merge_env_into_plan(
     return merged_vars, merged_res
 
 
+_DATASET_LOADERS: dict[str, Any] = {}
+
+
+def register_dataset_loader(exts: list[str] | tuple[str, ...] | str, loader: Any) -> None:
+    """按文件扩展名注册自定义数据集加载器（如 .blf / .pcap / .dbc / .parquet）。"""
+    items = [exts] if isinstance(exts, str) else list(exts)
+    for raw in items:
+        ext = str(raw or "").strip().lower()
+        if not ext:
+            continue
+        if not ext.startswith("."):
+            ext = "." + ext
+        _DATASET_LOADERS[ext] = loader
+
+
+def list_dataset_extensions() -> list[str]:
+    """返回当前已注册的全部数据集扩展名。"""
+    return sorted(_DATASET_LOADERS.keys())
+
+
+def _load_csv_dataset(p: Path, path_str: str) -> list[dict[str, Any]]:
+    for enc in ("utf-8-sig", "gb18030"):
+        try:
+            with p.open("r", encoding=enc, newline="") as f:
+                return [dict(row) for row in csv.DictReader(f)]
+        except UnicodeDecodeError:
+            continue
+    raise ValueError(f"CSV 编码无法识别: {path_str}")
+
+
+def _load_json_dataset(p: Path, path_str: str) -> list[dict[str, Any]]:
+    obj = json.loads(p.read_text(encoding="utf-8"))
+    return list(obj) if isinstance(obj, list) else [obj]
+
+
+def _load_yaml_dataset(p: Path, path_str: str) -> list[dict[str, Any]]:
+    obj = yaml.safe_load(p.read_text(encoding="utf-8")) or []
+    return list(obj) if isinstance(obj, list) else [obj]
+
+
+def _load_xlsx_dataset(p: Path, path_str: str) -> list[dict[str, Any]]:
+    from openpyxl import load_workbook
+    wb = load_workbook(p, read_only=True, data_only=True)
+    try:
+        ws = wb.active
+        rows = list(ws.iter_rows(values_only=True))
+        if not rows:
+            return []
+        headers = [
+            f"col_{i}" if (h is None or str(h).strip() == "") else str(h)
+            for i, h in enumerate(rows[0])
+        ]
+        out: list[dict[str, Any]] = []
+        for r in rows[1:]:
+            row_dict: dict[str, Any] = {}
+            for i, h in enumerate(headers):
+                val = r[i] if i < len(r) else ""
+                row_dict[h] = "" if val is None else val
+            out.append(row_dict)
+        return out
+    finally:
+        wb.close()
+
+
+register_dataset_loader(".csv", _load_csv_dataset)
+register_dataset_loader(".json", _load_json_dataset)
+register_dataset_loader([".yaml", ".yml"], _load_yaml_dataset)
+register_dataset_loader(".xlsx", _load_xlsx_dataset)
+
+
 def load_dataset_file(
     path_str: str,
     base_dir: Path | None = None,
@@ -84,40 +154,8 @@ def load_dataset_file(
         raise FileNotFoundError(f"未找到数据源文件: {path_str}")
 
     ext = p.suffix.lower()
-    if ext == ".csv":
-        for enc in ("utf-8-sig", "gb18030"):
-            try:
-                with p.open("r", encoding=enc, newline="") as f:
-                    return [dict(row) for row in csv.DictReader(f)]
-            except UnicodeDecodeError:
-                continue
-        raise ValueError(f"CSV 编码无法识别: {path_str}")
-    if ext == ".json":
-        obj = json.loads(p.read_text(encoding="utf-8"))
-        return list(obj) if isinstance(obj, list) else [obj]
-    if ext in (".yaml", ".yml"):
-        obj = yaml.safe_load(p.read_text(encoding="utf-8")) or []
-        return list(obj) if isinstance(obj, list) else [obj]
-    if ext == ".xlsx":
-        from openpyxl import load_workbook
-        wb = load_workbook(p, read_only=True, data_only=True)
-        try:
-            ws = wb.active
-            rows = list(ws.iter_rows(values_only=True))
-            if not rows:
-                return []
-            headers = [
-                f"col_{i}" if (h is None or str(h).strip() == "") else str(h)
-                for i, h in enumerate(rows[0])
-            ]
-            out: list[dict[str, Any]] = []
-            for r in rows[1:]:
-                row_dict: dict[str, Any] = {}
-                for i, h in enumerate(headers):
-                    val = r[i] if i < len(r) else ""
-                    row_dict[h] = "" if val is None else val
-                out.append(row_dict)
-            return out
-        finally:
-            wb.close()
-    raise ValueError(f"不支持的数据源格式: {ext}")
+    loader = _DATASET_LOADERS.get(ext)
+    if loader is None:
+        supported = " / ".join(list_dataset_extensions())
+        raise ValueError(f"不支持的数据源格式: {ext}（支持 {supported}）")
+    return loader(p, path_str)

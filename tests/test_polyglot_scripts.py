@@ -102,7 +102,7 @@ class TestPolyglotScripts(unittest.TestCase):
 
             # Save a .py script alongside to ensure backward compatibility
             py_content = (
-                "from wirek.plugins.logic import action\n"
+                "from wirek.sdk import action\n"
                 "@action('ops.double_py', label='Python 翻倍')\n"
                 "def double_py(x: int = 2):\n"
                 "    return {'val': x * 2}\n"

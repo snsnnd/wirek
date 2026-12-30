@@ -73,14 +73,43 @@ def resolve_var_path(vars_map: dict[str, Any], expr: str) -> Any:
 class CancelToken:
     """线程安全的运行取消令牌（供 CLI Ctrl+C、Web UI 停止按钮、超时控制器使用）。"""
 
-    def __init__(self) -> None:
+    def __init__(self, _parent: "CancelToken | None" = None) -> None:
         self._ev = threading.Event()
+        self._lock = threading.Lock()
+        self._children: list[CancelToken] = []
+        self._parent: CancelToken | None = _parent
         self.reason: str = ""
 
     def cancel(self, reason: str = "用户取消") -> None:
-        if not self.reason:
-            self.reason = reason
-        self._ev.set()
+        with self._lock:
+            if not self.reason:
+                self.reason = reason
+            self._ev.set()
+            children = list(self._children)
+        for child in children:
+            child.cancel(self.reason)
+
+    def derive(self) -> "CancelToken":
+        """派生子取消令牌：父级取消自动级联到子级，子级取消不影响父级。"""
+        child = CancelToken(_parent=self)
+        with self._lock:
+            if self._ev.is_set():
+                child.cancel(self.reason)
+            else:
+                self._children.append(child)
+        return child
+
+    def detach(self) -> None:
+        """从父令牌解绑（释放引用，防止长周期流程累积子令牌）。"""
+        parent = self._parent
+        if parent is None:
+            return
+        self._parent = None
+        with parent._lock:
+            try:
+                parent._children.remove(self)
+            except ValueError:
+                pass
 
     def wait(self, timeout_s: float) -> bool:
         """可中断等待；若等待期间被取消立即返回 True，超时返回 False。"""
@@ -127,10 +156,13 @@ class RunContext:
         self.listener_errors: list[str] = []
         self._emit_lock = threading.RLock()
         self._state_lock = threading.RLock()
+        self._events_cond = threading.Condition()
+        self._events: dict[str, dict[str, Any]] = {}
         self._call_depth: int = 0
         self._sub_step_stack: list[list[dict[str, Any]]] = []
         self.current_node_id: str = ""
         self.graph: dict[str, Any] = {}
+        self.node_outputs: dict[str, Any] = {}
 
     def spawn_branch(self) -> "RunContext":
         """为并行 fan-out 分支创建独立变量作用域（深拷贝可变容器，共享资源/监听器/取消令牌与锁）。"""
@@ -157,10 +189,21 @@ class RunContext:
         child.listener_errors = self.listener_errors
         child._emit_lock = self._emit_lock
         child._state_lock = self._state_lock
+        child._events_cond = self._events_cond
+        child._events = self._events
         child.last_ok = self.last_ok
         child.current_node_id = self.current_node_id
         child.graph = self.graph
+        child.node_outputs = self.node_outputs
         return child
+
+    def record_node_output(self, node_id: str, value: Any) -> None:
+        """线程安全地记录节点最近一次输出，供下游 control.merge 等汇合节点自动读取。"""
+        nid = str(node_id or "").strip()
+        if not nid:
+            return
+        with self._state_lock:
+            self.node_outputs[nid] = value
 
     @property
     def cancelled(self) -> bool:
@@ -175,6 +218,47 @@ class RunContext:
     def res(self, name: str | None = None) -> ResourcePlugin:
         """get_resource 的简短别名。"""
         return self.get_resource(name)
+
+    def emit_event(self, name: str, payload: Any = None) -> int:
+        """触发运行内命名事件，唤醒所有等待该事件的并行分支，返回事件版本号。"""
+        key = str(name or "").strip()
+        if not key:
+            raise ValueError("事件名不能为空")
+        with self._events_cond:
+            entry = self._events.get(key)
+            ver = (int(entry["version"]) + 1) if entry else 1
+            self._events[key] = {"set": True, "version": ver, "payload": payload}
+            self._events_cond.notify_all()
+            return ver
+
+    def wait_event(
+        self,
+        name: str,
+        timeout_s: float = 10.0,
+        *,
+        reset: bool = False,
+        cancel_token: CancelToken | None = None,
+    ) -> tuple[bool, Any]:
+        """等待运行内命名事件；支持超时与 CancelToken 即时中断，返回 (received, payload)。"""
+        key = str(name or "").strip()
+        if not key:
+            raise ValueError("事件名不能为空")
+        tok = cancel_token or self.cancel_token
+        deadline = time.perf_counter() + max(0.0, float(timeout_s))
+        with self._events_cond:
+            while True:
+                entry = self._events.get(key)
+                if entry and entry.get("set"):
+                    payload = entry.get("payload")
+                    if reset:
+                        entry["set"] = False
+                    return True, payload
+                if tok.cancelled:
+                    return False, None
+                remaining = deadline - time.perf_counter()
+                if remaining <= 0:
+                    return False, None
+                self._events_cond.wait(timeout=min(remaining, 0.05))
 
     def _begin_sub_steps(self) -> None:
         self._sub_step_stack.append([])
@@ -305,6 +389,47 @@ class RunContext:
                 lid = getattr(lis, "listener_id", "") or type(lis).__name__
                 self.listener_errors.append(f"{lid}.{hook}: {exc}")
                 return None
+
+    def request_input(
+        self,
+        payload: dict[str, Any],
+        *,
+        timeout_s: float = 0.0,
+    ) -> dict[str, Any]:
+        """通用节点级人工交互挂起接口：由步骤插件调用以唤起 Web 工作台弹窗并等待提交。"""
+        req_fn = getattr(self.cancel_token, "_request_input", None)
+        if not callable(req_fn):
+            return {"unsupported": True}
+        data = dict(payload or {})
+        if self.current_node_id and not data.get("node_id"):
+            data["node_id"] = self.current_node_id
+        return req_fn(data, timeout_s=float(timeout_s or 0.0))
+
+    def emit_stream(
+        self,
+        channel: str,
+        payload: Any = None,
+        *,
+        kind: str = "stream",
+        **extra: Any,
+    ) -> None:
+        """通用节点级流式推送接口（SSE phase=stream），供日志流、串口帧、采样点或 Agent 吐字复用。"""
+        if self.on_progress is None:
+            return
+        ev: dict[str, Any] = {
+            "phase": "stream",
+            "run_id": self.run_id,
+            "node_id": self.current_node_id,
+            "channel": str(channel or "default"),
+            "kind": str(kind or "stream"),
+            "payload": payload,
+            **extra,
+        }
+        with self._emit_lock:
+            try:
+                self.on_progress(ev)
+            except Exception:
+                pass
 
     def log(self, channel: str, message: str | None = None) -> None:
         if message is None:

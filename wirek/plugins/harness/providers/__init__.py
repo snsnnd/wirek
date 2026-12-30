@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from typing import Any, Callable
 
@@ -11,6 +12,7 @@ from .base import ModelTurnResult, StreamChunk, with_retries
 from .gemini import build_gemini_payload, invoke_gemini, parse_gemini_response
 from .mock import invoke_mock
 from .openai import build_openai_payload, invoke_openai, parse_openai_response
+from .openai_siwc import build_responses_payload, invoke_openai_siwc, parse_responses_sse_events
 
 
 def _first_nonempty(*vals: Any) -> str:
@@ -85,12 +87,14 @@ def resolve_llm_config(ctx: Any, params: dict[str, Any], *, role: str = "main") 
     key_names_map = {
         "openai": ("OPENAI_API_KEY",),
         "openai_compatible": ("OPENAI_API_KEY",),
+        "openai_siwc": ("OPENAI_SIWC_ACCESS_TOKEN",),
         "anthropic": ("ANTHROPIC_API_KEY",),
         "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
     }
     base_names_map = {
         "openai": ("OPENAI_BASE_URL",),
         "openai_compatible": ("OPENAI_BASE_URL",),
+        "openai_siwc": ("OPENAI_SIWC_BASE_URL",),
         "anthropic": ("ANTHROPIC_BASE_URL",),
     }
     provider_key = _first_nonempty(_v(f"{prov}_api_key", f"harness_{prov}_api_key"))
@@ -127,6 +131,20 @@ def _invoke_once(
     prov = (provider or "openai").strip().lower()
     if prov == "mock":
         return invoke_mock(hctx=hctx, mock_response=mock_response, on_chunk=on_chunk)
+    if prov in ("openai_siwc", "chatgpt_oauth", "siwc"):
+        return invoke_openai_siwc(
+            model=model,
+            hctx=hctx,
+            tools=tools,
+            api_key=api_key,
+            base_url=base_url,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            timeout_s=timeout_s,
+            stream=stream,
+            on_chunk=on_chunk,
+            cancel_token=cancel_token,
+        )
     if prov in ("openai", "openai_compatible"):
         return invoke_openai(
             provider=prov,
@@ -170,7 +188,34 @@ def _invoke_once(
             on_chunk=on_chunk,
             cancel_token=cancel_token,
         )
-    raise ValueError(f"不支持的模型提供商: {provider}（可选：openai / openai_compatible / anthropic / gemini / mock）")
+    raise ValueError(f"不支持的模型提供商: {provider}（可选：openai / openai_compatible / openai_siwc / anthropic / gemini / mock）")
+
+
+def resolve_llm_fallbacks(ctx: Any, params: dict[str, Any] | None = None) -> list[dict[str, str]]:
+    """从参数或环境配置（llm_fallbacks）解析统一主备模型链（支持 list[dict] 或 JSON 字符串）。"""
+    raw: Any = None
+    if isinstance(params, dict) and params.get("fallbacks") is not None:
+        raw = params.get("fallbacks")
+    else:
+        vars_map = getattr(ctx, "vars", None)
+        if isinstance(vars_map, dict) and vars_map.get("llm_fallbacks") not in (None, ""):
+            raw = vars_map.get("llm_fallbacks")
+    if isinstance(raw, str) and raw.strip():
+        try:
+            raw = json.loads(raw)
+        except Exception:
+            raw = None
+    out: list[dict[str, str]] = []
+    if isinstance(raw, list):
+        for fb in raw:
+            if isinstance(fb, dict) and fb.get("provider"):
+                out.append({
+                    "provider": str(fb.get("provider") or "").strip(),
+                    "model": str(fb.get("model") or "").strip(),
+                    "api_key": str(fb.get("api_key") or "").strip(),
+                    "base_url": str(fb.get("base_url") or "").strip(),
+                })
+    return out
 
 
 def call_provider(
@@ -246,4 +291,5 @@ __all__ = [
     "parse_gemini_response",
     "parse_openai_response",
     "resolve_llm_config",
+    "resolve_llm_fallbacks",
 ]

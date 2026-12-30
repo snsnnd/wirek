@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import json
+import re
+from datetime import datetime
 import sys
 from pathlib import Path
 from typing import Any
@@ -228,6 +230,123 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["name"],
         },
     },
+    {
+        "name": "write_skill",
+        "description": "在项目 skills/<name>/SKILL.md 中创建或更新项目级 Agent Skill，供所有 Agent 按需学习复用。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string", "description": "项目 ID"},
+                "name": {"type": "string", "description": "Skill 名称（字母、数字、下划线或连字符，如 api-smoke-guide）"},
+                "description": {"type": "string", "description": "一句话说明该 Skill 的适用场景", "default": ""},
+                "content": {"type": "string", "description": "Skill Markdown 正文（可带或不带 YAML frontmatter，未带时自动补全）"},
+            },
+            "required": ["project_id", "name", "content"],
+        },
+    },
+    {
+        "name": "rollback_flow",
+        "description": "将指定 Flow 回滚到 write_flow 自动保存的历史快照（留空 backup_id 默认回滚到最近一次备份）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string", "description": "项目 ID"},
+                "flow_id": {"type": "string", "description": "流程 ID"},
+                "backup_id": {"type": "string", "description": "可选备份文件名（留空则使用最新备份）", "default": ""},
+            },
+            "required": ["project_id", "flow_id"],
+        },
+    },
+    {
+        "name": "list_interfaces",
+        "description": "列出项目接口库（如 OpenAPI / 寄存器表 / 接口文档）中的所有条目。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string", "description": "项目 ID"},
+            },
+            "required": ["project_id"],
+        },
+    },
+    {
+        "name": "read_interface",
+        "description": "读取项目接口库中指定接口文件的完整内容。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string", "description": "项目 ID"},
+                "name": {"type": "string", "description": "接口名称/文件名"},
+                "source": {"type": "string", "description": "来源目录（默认 root）", "default": "root"},
+            },
+            "required": ["project_id", "name"],
+        },
+    },
+    {
+        "name": "list_datasets",
+        "description": "列出项目 datasets/ 或 data/ 目录下的可用数据集文件（CSV / JSON / YAML / XLSX 等）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string", "description": "项目 ID"},
+            },
+            "required": ["project_id"],
+        },
+    },
+    {
+        "name": "read_dataset",
+        "description": "读取项目数据集文件内容（返回总行数、字段列及前 limit 行预览）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string", "description": "项目 ID"},
+                "path": {"type": "string", "description": "数据集相对路径（如 datasets/cases.csv）"},
+                "limit": {"type": "integer", "description": "最多返回行数（默认 50，最大 200）", "default": 50},
+            },
+            "required": ["project_id", "path"],
+        },
+    },
+    {
+        "name": "schedule_flow",
+        "description": "预约后台自动执行指定 Flow（支持延迟单次唤醒、周期心跳调度与 stop_on_success 目标达成自动停机），让 Agent 具备自主驱动能力。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string", "description": "项目 ID"},
+                "flow_id": {"type": "string", "description": "目标流程 ID"},
+                "env": {"type": "string", "description": "可选环境名", "default": ""},
+                "vars": {"type": "object", "description": "可选变量覆盖（如传入 session_id 续跑）"},
+                "delay_s": {"type": "number", "description": "首次延迟执行秒数（默认 0）", "default": 0},
+                "interval_s": {"type": "number", "description": "周期执行间隔秒数（>0 为循环调度，0 为单次延迟）", "default": 0},
+                "max_runs": {"type": "integer", "description": "最大执行次数（单次默认 1，周期默认 0 表示不限）"},
+                "stop_on_success": {"type": "boolean", "description": "目标达成（summary.ok=true）后是否自动停止后续调度", "default": False},
+                "note": {"type": "string", "description": "调度说明/目标备注", "default": ""},
+            },
+            "required": ["project_id", "flow_id"],
+        },
+    },
+    {
+        "name": "list_triggers",
+        "description": "列出当前项目或全局的后台 Trigger 调度任务及其最近运行状态。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string", "description": "可选项目 ID 过滤", "default": ""},
+                "status": {"type": "string", "description": "可选状态过滤：active / completed / cancelled", "default": ""},
+                "limit": {"type": "integer", "description": "最多返回条数（默认 50）", "default": 50},
+            },
+        },
+    },
+    {
+        "name": "cancel_trigger",
+        "description": "取消指定 ID 的后台 Trigger 调度任务。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "trigger_id": {"type": "string", "description": "Trigger ID（如 trg_xxxxxxxxxxxx）"},
+            },
+            "required": ["trigger_id"],
+        },
+    },
 ]
 
 
@@ -314,15 +433,71 @@ class WirekMCPServer:
             })
         return out
 
+    def _collect_project_skills(self, project_id: str) -> list[dict[str, Any]]:
+        pid = str(project_id or "").strip()
+        if not pid:
+            return []
+        try:
+            proj_dir = _safe_child(self.root_dir / "projects", pid)
+        except Exception:
+            return []
+        skills_dir = proj_dir / "skills"
+        if not skills_dir.is_dir():
+            return []
+        out: list[dict[str, Any]] = []
+        for skill_md in sorted(skills_dir.glob("*/SKILL.md")):
+            if not skill_md.is_file():
+                continue
+            try:
+                raw = skill_md.read_text(encoding="utf-8-sig")
+            except Exception:
+                continue
+            parsed_name, parsed_desc = PluginRegistry._parse_skill_frontmatter(raw)
+            out.append({
+                "name": parsed_name or skill_md.parent.name,
+                "description": parsed_desc,
+                "pack_id": "",
+                "source": f"project:{pid}",
+                "path": str(skill_md.resolve()),
+            })
+        return out
+
+    def _flow_backup_dir(self, project_id: str, flow_id: str) -> Path:
+        proj_dir = _safe_child(self.root_dir / "projects", project_id)
+        safe_fid = re.sub(r"[^A-Za-z0-9._-]+", "__", str(flow_id).strip()).strip("_") or "flow"
+        return proj_dir / ".wirek_backups" / "flows" / safe_fid
+
+    def _backup_flow_if_exists(self, project_id: str, flow_id: str) -> dict[str, str] | None:
+        from ..flow_store import load_flow
+
+        try:
+            existing = load_flow(flow_id, project_id=project_id, root_dir=self.root_dir)
+        except Exception:
+            return None
+        bdir = self._flow_backup_dir(project_id, flow_id)
+        bdir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        bfile = bdir / f"{stamp}.json"
+        bfile.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
+        # 仅保留最近 10 份快照，避免备份目录无限增长
+        backups = sorted(bdir.glob("*.json"))
+        for old_f in backups[:-10]:
+            try:
+                old_f.unlink()
+            except Exception:
+                pass
+        return {"backup_id": bfile.name, "backup_path": str(bfile)}
+
     def _list_all_skills(self, project_id: str = "") -> list[dict[str, Any]]:
         allowed = set(self._safe_project_enabled(project_id) or []) if project_id else None
         if allowed is not None and len(allowed) == 0:
             allowed = None
+        proj_skills = self._collect_project_skills(project_id)
         core_skills = self._collect_core_skills()
         plugin_skills = self.registry.list_skills(pack_ids=allowed)
         seen: set[str] = set()
         merged: list[dict[str, Any]] = []
-        for item in core_skills + plugin_skills:
+        for item in proj_skills + core_skills + plugin_skills:
             if item["name"] in seen:
                 continue
             seen.add(item["name"])
@@ -437,9 +612,13 @@ class WirekMCPServer:
                 payload["vars"] = args["vars"]
             if isinstance(args.get("resources"), dict):
                 payload["resources"] = args["resources"]
+            backup_info = self._backup_flow_if_exists(pid, fid)
             saved = save_flow(payload, project_id=pid, root_dir=self.root_dir)
             audit_warnings = _audit_flow_anti_patterns(saved.get("nodes"), saved.get("edges"))
             resp: dict[str, Any] = {"ok": True, "flow": saved}
+            if backup_info:
+                resp["backup_id"] = backup_info["backup_id"]
+                resp["backup_path"] = backup_info["backup_path"]
             if audit_warnings:
                 resp["warnings"] = audit_warnings
             return resp
@@ -573,7 +752,7 @@ class WirekMCPServer:
             if not sname:
                 raise ValueError("name 不能为空")
             pid = str(args.get("project_id") or "").strip()
-            for item in self._collect_core_skills():
+            for item in self._collect_project_skills(pid) + self._collect_core_skills():
                 if item["name"] == sname:
                     return {
                         **item,
@@ -586,6 +765,192 @@ class WirekMCPServer:
             if found is not None:
                 return found
             raise FileNotFoundError(f"未找到 Skill: {sname}")
+
+        if name == "write_skill":
+            pid = str(args.get("project_id") or "").strip()
+            sname = str(args.get("name") or "").strip()
+            desc = str(args.get("description") or "").strip()
+            content = args.get("content")
+            if not pid or not sname or not isinstance(content, str) or not content.strip():
+                raise ValueError("project_id、name 与非空 content 均为必填")
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", sname):
+                raise ValueError("Skill 名称仅支持字母、数字、点、下划线与连字符")
+            proj_dir = _safe_child(self.root_dir / "projects", pid)
+            sdir = _safe_child(proj_dir / "skills", sname)
+            sdir.mkdir(parents=True, exist_ok=True)
+            sfile = sdir / "SKILL.md"
+            raw_text = content.strip()
+            if not raw_text.startswith("---"):
+                fm_lines = ["---", f"name: {sname}"]
+                if desc:
+                    fm_lines.append(f"description: {desc}")
+                fm_lines.append("---")
+                raw_text = "\n".join(fm_lines) + "\n\n" + raw_text
+            sfile.write_text(raw_text + "\n", encoding="utf-8")
+            return {
+                "ok": True,
+                "project_id": pid,
+                "name": sname,
+                "description": desc,
+                "path": str(sfile.resolve()),
+            }
+
+        if name == "rollback_flow":
+            from ..flow_store import save_flow
+
+            pid = str(args.get("project_id") or "").strip()
+            fid = str(args.get("flow_id") or "").strip()
+            bid = str(args.get("backup_id") or "").strip()
+            if not pid or not fid:
+                raise ValueError("project_id 与 flow_id 均不能为空")
+            bdir = self._flow_backup_dir(pid, fid)
+            if not bdir.is_dir():
+                raise FileNotFoundError(f"未找到流程 {fid!r} 的历史备份")
+            if bid:
+                bfile = _safe_child(bdir, bid)
+            else:
+                backups = sorted(bdir.glob("*.json"))
+                if not backups:
+                    raise FileNotFoundError(f"未找到流程 {fid!r} 的历史备份")
+                bfile = backups[-1]
+            if not bfile.is_file():
+                raise FileNotFoundError(f"备份文件不存在: {bfile.name}")
+            prev_payload = json.loads(bfile.read_text(encoding="utf-8"))
+            saved = save_flow(prev_payload, project_id=pid, root_dir=self.root_dir)
+            return {
+                "ok": True,
+                "flow_id": fid,
+                "restored_from": bfile.name,
+                "flow": saved,
+            }
+
+        if name == "list_interfaces":
+            from .projects.interfaces import list_project_interfaces
+
+            pid = str(args.get("project_id") or "").strip()
+            if not pid:
+                raise ValueError("project_id 不能为空")
+            return {"project_id": pid, "interfaces": list_project_interfaces(self.root_dir, pid)}
+
+        if name == "read_interface":
+            from .projects.interfaces import load_project_interface
+
+            pid = str(args.get("project_id") or "").strip()
+            iname = str(args.get("name") or "").strip()
+            src = str(args.get("source") or "root").strip() or "root"
+            if not pid or not iname:
+                raise ValueError("project_id 与 name 均不能为空")
+            return load_project_interface(self.root_dir, pid, iname, source=src)
+
+        if name == "list_datasets":
+            from .env_data import list_dataset_extensions
+
+            pid = str(args.get("project_id") or "").strip()
+            if not pid:
+                raise ValueError("project_id 不能为空")
+            proj_dir = _safe_child(self.root_dir / "projects", pid)
+            exts = set(list_dataset_extensions())
+            items: list[dict[str, Any]] = []
+            seen_rel: set[str] = set()
+            for sub in ("datasets", "data"):
+                d = proj_dir / sub
+                if not d.is_dir():
+                    continue
+                for f in sorted(d.rglob("*")):
+                    if not f.is_file() or f.suffix.lower() not in exts:
+                        continue
+                    rel = f.relative_to(proj_dir).as_posix()
+                    if rel in seen_rel:
+                        continue
+                    seen_rel.add(rel)
+                    items.append({
+                        "name": f.name,
+                        "path": rel,
+                        "size_bytes": f.stat().st_size,
+                    })
+            return {"project_id": pid, "datasets": items}
+
+        if name == "read_dataset":
+            from .env_data import load_dataset_file
+
+            pid = str(args.get("project_id") or "").strip()
+            rel_path = str(args.get("path") or "").strip()
+            limit = max(1, min(200, int(args.get("limit", 50) or 50)))
+            if not pid or not rel_path:
+                raise ValueError("project_id 与 path 均不能为空")
+            proj_dir = _safe_child(self.root_dir / "projects", pid)
+            rows = load_dataset_file(rel_path, base_dir=proj_dir)
+            cols = list(rows[0].keys()) if rows and isinstance(rows[0], dict) else []
+            return {
+                "project_id": pid,
+                "path": rel_path,
+                "total_rows": len(rows),
+                "columns": cols,
+                "rows": rows[:limit],
+            }
+
+        if name == "schedule_flow":
+            from .triggers import TriggerStore
+
+            pid = str(args.get("project_id") or "").strip()
+            fid = str(args.get("flow_id") or "").strip()
+            if not pid or not fid:
+                raise ValueError("project_id 与 flow_id 均不能为空")
+            sched = getattr(self, "trigger_scheduler", None)
+            if sched is not None:
+                trig = sched.schedule(
+                    project_id=pid,
+                    flow_id=fid,
+                    env=str(args.get("env") or ""),
+                    vars_override=args.get("vars") if isinstance(args.get("vars"), dict) else None,
+                    delay_s=float(args.get("delay_s") or 0.0),
+                    interval_s=float(args.get("interval_s") or 0.0),
+                    max_runs=args.get("max_runs"),
+                    stop_on_success=bool(args.get("stop_on_success", False)),
+                    note=str(args.get("note") or ""),
+                )
+            else:
+                store = TriggerStore(self.root_dir / ".wirek_triggers.sqlite3")
+                trig = store.create(
+                    project_id=pid,
+                    flow_id=fid,
+                    env=str(args.get("env") or ""),
+                    vars_override=args.get("vars") if isinstance(args.get("vars"), dict) else None,
+                    delay_s=float(args.get("delay_s") or 0.0),
+                    interval_s=float(args.get("interval_s") or 0.0),
+                    max_runs=args.get("max_runs"),
+                    stop_on_success=bool(args.get("stop_on_success", False)),
+                    note=str(args.get("note") or ""),
+                )
+            return {"ok": True, "trigger": trig}
+
+        if name == "list_triggers":
+            from .triggers import TriggerStore
+
+            sched = getattr(self, "trigger_scheduler", None)
+            store = sched.store if sched is not None else TriggerStore(self.root_dir / ".wirek_triggers.sqlite3")
+            items = store.list_triggers(
+                project_id=str(args.get("project_id") or "").strip(),
+                status=str(args.get("status") or "").strip(),
+                limit=int(args.get("limit") or 50),
+            )
+            return {"triggers": items}
+
+        if name == "cancel_trigger":
+            from .triggers import TriggerStore
+
+            tid = str(args.get("trigger_id") or "").strip()
+            if not tid:
+                raise ValueError("trigger_id 不能为空")
+            sched = getattr(self, "trigger_scheduler", None)
+            res = (
+                sched.cancel(tid)
+                if sched is not None
+                else TriggerStore(self.root_dir / ".wirek_triggers.sqlite3").cancel(tid)
+            )
+            if res is None:
+                raise FileNotFoundError(f"未找到 Trigger: {tid}")
+            return {"ok": True, "trigger": res}
 
         plugin_tool = self.registry.get_mcp_tool(name)
         if plugin_tool is not None:

@@ -107,8 +107,6 @@ PORT_LABELS: dict[str, str] = {
     "false": "不满足",
     "pass": "通过",
     "fail": "失败",
-    "cap": "能力",
-    "hook": "钩子",
 }
 
 
@@ -147,6 +145,126 @@ def _flow_path(fid: str, project_id: str, root_dir: Path | None = None) -> Path:
         raise ValueError(f"非法流程 ID: {fid!r}")
     return p
 
+NODE_LAYOUT_FIELDS: tuple[str, ...] = ("x", "y", "flip_x", "flip_y")
+FLOW_LAYOUT_FIELDS: tuple[str, ...] = ("viewport",)
+
+
+def _is_layout_file(p: Path) -> bool:
+    low = p.name.lower()
+    return low.endswith(".layout.yaml") or low.endswith(".layout.yml")
+
+
+def _iter_flow_yaml_files(fd: Path) -> list[Path]:
+    if not fd.is_dir():
+        return []
+    out: list[Path] = []
+    for p in sorted(fd.rglob("*.yaml")):
+        if not p.is_file() or _is_layout_file(p):
+            continue
+        if any(part.startswith(".") for part in p.relative_to(fd).parts):
+            continue
+        out.append(p)
+    return out
+
+
+LAYOUTS_DIRNAME = ".layouts"
+
+
+def _layouts_root(project_id: str, root_dir: Path | None = None) -> Path:
+    return (flows_dir(project_id, root_dir=root_dir).resolve() / LAYOUTS_DIRNAME).resolve()
+
+
+def _layout_path(fid: str, project_id: str, root_dir: Path | None = None) -> Path:
+    ld = _layouts_root(project_id, root_dir=root_dir)
+    safe = _safe_id(fid)
+    p = (ld / f"{safe}.layout.yaml").resolve()
+    if ld not in p.parents:
+        raise ValueError(f"非法流程 ID: {fid!r}")
+    return p
+
+
+def load_flow_layout(fid: str, project_id: str = "hub", root_dir: Path | None = None) -> dict[str, Any]:
+    lp = _layout_path(fid, project_id, root_dir=root_dir)
+    if not lp.is_file():
+        return {}
+    try:
+        raw = yaml.safe_load(lp.read_text(encoding="utf-8-sig")) or {}
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_flow_layout(fid: str, layout: dict[str, Any], project_id: str = "hub", root_dir: Path | None = None) -> None:
+    lp = _layout_path(fid, project_id, root_dir=root_dir)
+    nodes_map = layout.get("nodes") if isinstance(layout.get("nodes"), dict) else {}
+    extra = {k: layout[k] for k in FLOW_LAYOUT_FIELDS if k in layout and layout[k] is not None}
+    if not nodes_map and not extra:
+        if lp.is_file():
+            lp.unlink()
+        return
+    doc: dict[str, Any] = {"schema_version": 1, "nodes": nodes_map, **extra}
+    lp.parent.mkdir(parents=True, exist_ok=True)
+    lp.write_text(yaml.safe_dump(doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+
+def _extract_layout_from_payload(payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], bool]:
+    """剥离节点与顶层的纯 UI 布局字段，返回 (纯逻辑 payload, 布局字典, 是否包含显式节点布局)。"""
+    logic = dict(payload)
+    layout_nodes: dict[str, dict[str, Any]] = {}
+    has_explicit_node_layout = False
+
+    raw_nodes = logic.get("nodes")
+    if isinstance(raw_nodes, list):
+        clean_nodes: list[Any] = []
+        for nd in raw_nodes:
+            if not isinstance(nd, dict):
+                clean_nodes.append(nd)
+                continue
+            nd_clean = dict(nd)
+            nid = str(nd_clean.get("id") or "").strip()
+            nd_layout: dict[str, Any] = {}
+            for k in NODE_LAYOUT_FIELDS:
+                if k in nd_clean:
+                    v = nd_clean.pop(k)
+                    if v is not None:
+                        nd_layout[k] = v
+            if nid and nd_layout:
+                layout_nodes[nid] = nd_layout
+                has_explicit_node_layout = True
+            clean_nodes.append(nd_clean)
+        logic["nodes"] = clean_nodes
+
+    layout_extra: dict[str, Any] = {}
+    for k in FLOW_LAYOUT_FIELDS:
+        if k in logic:
+            v = logic.pop(k)
+            if v is not None:
+                layout_extra[k] = v
+
+    layout_doc: dict[str, Any] = {"nodes": layout_nodes, **layout_extra}
+    return logic, layout_doc, has_explicit_node_layout
+
+
+def _merge_layout_into_flow(flow_doc: dict[str, Any], layout: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(layout, dict) or not layout:
+        return flow_doc
+    nodes_map = layout.get("nodes") if isinstance(layout.get("nodes"), dict) else {}
+    nodes = flow_doc.get("nodes")
+    if isinstance(nodes, list) and nodes_map:
+        for nd in nodes:
+            if not isinstance(nd, dict):
+                continue
+            nid = str(nd.get("id") or "").strip()
+            nd_layout = nodes_map.get(nid)
+            if isinstance(nd_layout, dict):
+                for k in NODE_LAYOUT_FIELDS:
+                    if k in nd_layout and nd_layout[k] is not None:
+                        nd[k] = nd_layout[k]
+    for k in FLOW_LAYOUT_FIELDS:
+        if k in layout and layout[k] is not None:
+            flow_doc[k] = layout[k]
+    return flow_doc
+
 
 def create_flow_folder(folder_path: str, project_id: str = "hub") -> dict[str, Any]:
     fd = flows_dir(project_id).resolve()
@@ -169,6 +287,9 @@ def delete_flow_folder(folder_path: str, project_id: str = "hub", root_dir: Path
     if not target.is_dir():
         raise FileNotFoundError(f"流程文件夹不存在: {safe}")
     shutil.rmtree(target)
+    layout_target = (_layouts_root(project_id, root_dir=root_dir) / safe).resolve()
+    if _layouts_root(project_id, root_dir=root_dir) in layout_target.parents and layout_target.is_dir():
+        shutil.rmtree(layout_target, ignore_errors=True)
     return {"ok": True, "path": safe}
 
 
@@ -189,7 +310,7 @@ def propagate_flow_references(
     new_name_s = str(new_name or "").strip()
     changed_files = 0
     skip_ids = {str(new_id or ""), str(old_id or "")}
-    for p in sorted(fd.rglob("*.yaml")):
+    for p in _iter_flow_yaml_files(fd):
         if not p.is_file():
             continue
         fid = p.relative_to(fd).with_suffix("").as_posix()
@@ -308,7 +429,7 @@ def list_flows(q: str = "", project_id: str = "hub", root_dir: Path | None = Non
     cat_rank = {c: i for i, c in enumerate(cat_order)}
 
     out: list[dict[str, Any]] = []
-    for p in sorted(fd.rglob("*.yaml")):
+    for p in _iter_flow_yaml_files(fd):
         if not p.is_file():
             continue
         try:
@@ -378,6 +499,8 @@ def load_flow(fid: str, project_id: str = "hub", root_dir: Path | None = None) -
     d.pop("steps", None)
     if was_linear:
         d["_linear"] = True
+    layout = load_flow_layout(fid, project_id=project_id, root_dir=root_dir)
+    _merge_layout_into_flow(d, layout)
     return d
 
 
@@ -385,7 +508,7 @@ def _next_flow_order(project_id: str, root_dir: Path | None = None) -> int:
     fd = flows_dir(project_id, root_dir=root_dir)
     if not fd.is_dir():
         return 1
-    files = list(fd.rglob("*.yaml"))
+    files = _iter_flow_yaml_files(fd)
     explicit_orders: list[int] = []
     for p in files:
         try:
@@ -435,12 +558,37 @@ def save_flow(data: dict[str, Any], project_id: str = "hub", root_dir: Path | No
         payload.pop("order", None)
 
     payload["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    logic_payload, extracted_layout, has_explicit_node_layout = _extract_layout_from_payload(payload)
+
+    # 若本次保存未携带任何节点坐标（例如 MCP write_flow 或 CLI 纯逻辑修改），保留已有 .layout.yaml 中仍存在节点的排版
+    existing_layout = load_flow_layout(fid, project_id=project_id, root_dir=root_dir)
+    if has_explicit_node_layout:
+        effective_layout = extracted_layout
+        if "viewport" not in effective_layout and existing_layout.get("viewport") is not None:
+            effective_layout["viewport"] = existing_layout["viewport"]
+    else:
+        live_ids = {
+            str(n.get("id") or "").strip()
+            for n in (logic_payload.get("nodes") or [])
+            if isinstance(n, dict) and str(n.get("id") or "").strip()
+        }
+        prev_nodes = existing_layout.get("nodes") if isinstance(existing_layout.get("nodes"), dict) else {}
+        kept_nodes = {nid: pos for nid, pos in prev_nodes.items() if nid in live_ids}
+        effective_layout = {"nodes": kept_nodes}
+        vp = extracted_layout.get("viewport", existing_layout.get("viewport"))
+        if vp is not None:
+            effective_layout["viewport"] = vp
+
     fpath.parent.mkdir(parents=True, exist_ok=True)
     fpath.write_text(
-        yaml.safe_dump(payload, allow_unicode=True, sort_keys=False),
+        yaml.safe_dump(logic_payload, allow_unicode=True, sort_keys=False),
         encoding="utf-8",
     )
-    return payload
+    save_flow_layout(fid, effective_layout, project_id=project_id, root_dir=root_dir)
+
+    returned = dict(logic_payload)
+    returned["nodes"] = [dict(n) if isinstance(n, dict) else n for n in (logic_payload.get("nodes") or [])]
+    return _merge_layout_into_flow(returned, effective_layout)
 
 
 def delete_flow(fid: str, project_id: str = "hub") -> bool:
@@ -454,9 +602,12 @@ def delete_flow(fid: str, project_id: str = "hub") -> bool:
     except Exception:
         deleted_order = None
     p.unlink()
+    lp = _layout_path(fid, project_id)
+    if lp.is_file():
+        lp.unlink()
     if deleted_order is not None:
         fd = flows_dir(project_id)
-        for other in sorted(fd.rglob("*.yaml")):
+        for other in _iter_flow_yaml_files(fd):
             try:
                 od = yaml.safe_load(other.read_text(encoding="utf-8-sig")) or {}
                 cur_ord = _parse_order(od.get("order"))

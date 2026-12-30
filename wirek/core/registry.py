@@ -66,6 +66,25 @@ class PluginRegistry:
         self._skills: dict[str, dict[str, Any]] = {}
         self._mcp_tools: dict[str, dict[str, Any]] = {}
         self._packs: dict[str, dict[str, Any]] = {}
+        self._port_labels: dict[str, str] = {}
+        self._port_specs: dict[str, dict[str, Any]] = {
+            "in": {"port": "in", "label": "输入", "position": "left", "tone": "default", "dashed": False},
+            "out": {"port": "out", "label": "输出", "position": "right", "tone": "default", "dashed": False},
+            "pass": {"port": "pass", "label": "通过", "position": "right", "tone": "emerald", "dashed": False},
+            "fail": {"port": "fail", "label": "失败", "position": "right", "tone": "rose", "dashed": False},
+            "true": {"port": "true", "label": "是", "position": "right", "tone": "emerald", "dashed": False},
+            "false": {"port": "false", "label": "否", "position": "right", "tone": "rose", "dashed": False},
+            "error": {"port": "error", "label": "异常", "position": "right", "tone": "rose", "dashed": True},
+            "body": {"port": "body", "label": "循环体", "position": "right", "tone": "indigo", "dashed": False},
+            "done": {"port": "done", "label": "结束", "position": "right", "tone": "amber", "dashed": False},
+            "confirm": {"port": "confirm", "label": "确认", "position": "right", "tone": "emerald", "dashed": False},
+            "reject": {"port": "reject", "label": "拒绝", "position": "right", "tone": "rose", "dashed": False},
+        }
+        self._prompt_types: dict[str, dict[str, Any]] = {
+            "decision": {"kind": "decision", "label": "人工决策", "description": "单选/确认/备注人工审批弹窗", "schema": {}},
+        }
+        self._project_tree_hooks: dict[str, dict[str, Any]] = {}
+        self._watch_dir_hooks: dict[str, dict[str, Any]] = {}
         self._loaded_packages: set[str] = set()
         self._loaded_ep_groups: set[str] = set()
         self._ep_module_roots: set[str] = set()
@@ -117,6 +136,181 @@ class PluginRegistry:
             raise ValueError("register_cli_hook 缺少 hook_id")
         with self._lock:
             self._cli_hooks[hook_id] = registrar
+
+    def register_port_spec(
+        self,
+        port: str,
+        *,
+        label: str = "",
+        position: str = "right",
+        tone: str = "default",
+        dashed: bool = False,
+        description: str = "",
+    ) -> dict[str, Any]:
+        """注册端口规格（语义文案、位置 left/right/top/bottom、色系与线型），供画布零硬编码渲染。"""
+        key = str(port or "").strip()
+        if not key:
+            raise ValueError("port 不能为空")
+        spec = {
+            "port": key,
+            "label": str(label or key),
+            "position": str(position or "right"),
+            "tone": str(tone or "default"),
+            "dashed": bool(dashed),
+            "description": str(description or ""),
+        }
+        with self._lock:
+            self._port_specs[key] = spec
+            self._port_labels[key] = spec["label"]
+        return spec
+
+    def get_port_specs(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            return {k: dict(v) for k, v in self._port_specs.items()}
+
+    def register_port_labels(self, labels: dict[str, str]) -> None:
+        """注册插件自定义端口文案（同步合并到 port_specs 与 port_labels）。"""
+        if not isinstance(labels, dict):
+            return
+        with self._lock:
+            for k, v in labels.items():
+                key = str(k or "").strip()
+                if key:
+                    lbl = str(v or "")
+                    self._port_labels[key] = lbl
+                    cur = self._port_specs.get(key) or {
+                        "port": key,
+                        "position": "right",
+                        "tone": "default",
+                        "dashed": False,
+                        "description": "",
+                    }
+                    cur["label"] = lbl or cur.get("label") or key
+                    self._port_specs[key] = cur
+
+    def get_port_labels(self) -> dict[str, str]:
+        with self._lock:
+            out = {k: str(v.get("label") or k) for k, v in self._port_specs.items()}
+            out.update(self._port_labels)
+            return out
+
+    def register_view_type(
+        self,
+        kind: str,
+        *,
+        label: str = "",
+        description: str = "",
+        validator: Any = None,
+        html_renderer: Any = None,
+    ) -> Any:
+        """注册自定义输出视图类型（StepResult.views 的 kind），供插件扩展前端/报告渲染。"""
+        from ..sdk.views import register_view_type as _reg_vt
+        return _reg_vt(kind, label=label, description=description, validator=validator, html_renderer=html_renderer)
+
+    def list_view_types(self) -> list[dict[str, Any]]:
+        from ..sdk.views import list_view_types as _list_vt
+        return _list_vt()
+
+    def register_prompt_type(
+        self,
+        kind: str,
+        *,
+        label: str = "",
+        description: str = "",
+        schema: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """注册人工交互弹窗类型（ctx.request_input 的 kind），供插件扩展自定义交互卡片。"""
+        k = str(kind or "").strip()
+        if not k:
+            raise ValueError("prompt kind 不能为空")
+        spec = {
+            "kind": k,
+            "label": str(label or k),
+            "description": str(description or ""),
+            "schema": dict(schema or {}),
+        }
+        with self._lock:
+            self._prompt_types[k] = spec
+        return spec
+
+    def list_prompt_types(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [dict(v) for v in self._prompt_types.values()]
+
+    def register_project_tree_hook(
+        self,
+        hook_id: str,
+        provider: Callable[[Path, str, dict[str, Any]], dict[str, Any]],
+        *,
+        pack_id: str = "",
+    ) -> None:
+        """注册项目树扩展钩子：provider(root_dir, project_id, extra_ctx) -> dict 合并进 /api/projects/{id}/tree。"""
+        hid = str(hook_id or "").strip()
+        if not hid:
+            raise ValueError("register_project_tree_hook 缺少 hook_id")
+        if not callable(provider):
+            raise ValueError(f"register_project_tree_hook({hid}) provider 必须可调用")
+        with self._lock:
+            self._project_tree_hooks[hid] = {
+                "hook_id": hid,
+                "provider": provider,
+                "pack_id": str(pack_id or "").strip(),
+            }
+
+    def collect_project_tree_extras(
+        self,
+        root_dir: Path,
+        project_id: str,
+        *,
+        enabled_plugins: set[str] | None = None,
+        extra_ctx: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            hooks = list(self._project_tree_hooks.values())
+        merged: dict[str, Any] = {}
+        ctx = dict(extra_ctx or {})
+        for hk in hooks:
+            pid = hk.get("pack_id") or ""
+            if enabled_plugins is not None and pid and pid not in enabled_plugins:
+                continue
+            try:
+                res = hk["provider"](root_dir, project_id, ctx)
+                if isinstance(res, dict):
+                    merged.update(res)
+            except Exception as exc:
+                self.record_load_error(f"project_tree_hook:{hk['hook_id']}", str(exc))
+        return merged
+
+    def register_watch_dir_hook(
+        self,
+        hook_id: str,
+        rel_path: str,
+        glob_pattern: str = "*",
+        *,
+        pack_id: str = "",
+    ) -> None:
+        """注册项目 SSE 文件变更监听目录（相对于项目根目录）。"""
+        hid = str(hook_id or "").strip()
+        if not hid:
+            raise ValueError("register_watch_dir_hook 缺少 hook_id")
+        with self._lock:
+            self._watch_dir_hooks[hid] = {
+                "hook_id": hid,
+                "rel_path": str(rel_path or "").strip(),
+                "glob": str(glob_pattern or "*").strip() or "*",
+                "pack_id": str(pack_id or "").strip(),
+            }
+
+    def list_watch_dirs(self, enabled_plugins: set[str] | None = None) -> list[dict[str, str]]:
+        with self._lock:
+            hooks = list(self._watch_dir_hooks.values())
+        out: list[dict[str, str]] = []
+        for hk in hooks:
+            pid = hk.get("pack_id") or ""
+            if enabled_plugins is not None and pid and pid not in enabled_plugins:
+                continue
+            out.append({"rel_path": hk["rel_path"], "glob": hk["glob"], "pack_id": pid})
+        return out
 
     def register_router_hook(
         self,
@@ -537,6 +731,11 @@ class PluginRegistry:
             cloned._listener_meta = {k: dict(v) for k, v in self._listener_meta.items()}
             cloned._cli_hooks = dict(self._cli_hooks)
             cloned._router_hooks = dict(self._router_hooks)
+            cloned._port_labels = dict(self._port_labels)
+            cloned._port_specs = {k: dict(v) for k, v in self._port_specs.items()}
+            cloned._prompt_types = {k: dict(v) for k, v in self._prompt_types.items()}
+            cloned._project_tree_hooks = {k: dict(v) for k, v in self._project_tree_hooks.items()}
+            cloned._watch_dir_hooks = {k: dict(v) for k, v in self._watch_dir_hooks.items()}
             cloned._skills = {k: dict(v) for k, v in self._skills.items()}
             cloned._mcp_tools = {k: dict(v) for k, v in self._mcp_tools.items()}
             cloned._packs = {

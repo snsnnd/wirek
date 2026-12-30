@@ -516,6 +516,9 @@ PACK_META = {
 
 
 def register(registry: PluginRegistry) -> None:
+    from .extensions import build_http_openapi_router
+
     registry.register_resource(HttpResource)
     registry.register_step(HttpRequestStep())
     registry.register_importer(OpenApiImporter())
+    registry.register_router_hook("http_openapi_api", build_http_openapi_router)

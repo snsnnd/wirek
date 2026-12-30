@@ -2,6 +2,8 @@
 """通用命令行执行插件（UTF-8 安全解码、进程树超时清理、环境变量透传、结构化 JSON 结果契约）。"""
 from __future__ import annotations
 
+from ...sdk.views import code_view, kv_view
+
 import json
 import mimetypes
 import os
@@ -125,37 +127,34 @@ class ShellExecStep(StepPlugin):
                     result_path.unlink(missing_ok=True)
 
         env = _build_env(ctx, result_path)
+        from ...core.proc_exec import run_subprocess_managed
+
         t0 = time.perf_counter()
-        proc: subprocess.Popen[str] | None = None
         try:
-            proc = subprocess.Popen(
+            proc = run_subprocess_managed(
                 cmd,
                 shell=True,
+                timeout_s=float(timeout_s),
                 cwd=cwd,
                 env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
+                cancel_token=getattr(ctx, "cancel_token", None),
             )
-            try:
-                stdout_raw, stderr_raw = proc.communicate(timeout=timeout_s)
-            except subprocess.TimeoutExpired:
-                _kill_process_tree(proc)
-                try:
-                    proc.communicate(timeout=2)
-                except Exception:
-                    pass
+            if proc.cancelled:
+                return StepResult(
+                    ok=False,
+                    error="命令执行已取消，已终止整个进程树",
+                    duration_ms=proc.duration_ms,
+                )
+            if proc.timed_out:
                 return StepResult(
                     ok=False,
                     error=f"命令执行超时 (>{timeout_s}s)，已终止整个进程树",
-                    duration_ms=(time.perf_counter() - t0) * 1000.0,
+                    duration_ms=proc.duration_ms,
                 )
 
-            dt = (time.perf_counter() - t0) * 1000.0
-            stdout = (stdout_raw or "").strip()
-            stderr = (stderr_raw or "").strip()
+            dt = proc.duration_ms
+            stdout = (proc.stdout or "").strip()
+            stderr = (proc.stderr or "").strip()
             code_ok = proc.returncode == expect_code
             body_ok = (not expect_contains) or (expect_contains in stdout or expect_contains in stderr)
             passed = code_ok and body_ok
@@ -229,6 +228,16 @@ class ShellExecStep(StepPlugin):
                         passed = False
                         err_parts.append("结构化结果 JSON 顶层必须是对象")
 
+            views = [
+                kv_view([
+                    {"label": "exit_code", "value": proc.returncode, "tone": "emerald" if proc.returncode == 0 else "rose"},
+                    {"label": "duration_ms", "value": round(dt, 1)},
+                ], title="命令摘要"),
+            ]
+            if stdout:
+                views.append(code_view(stdout, language="text", title="stdout"))
+            if stderr:
+                views.append(code_view(stderr, language="text", title="stderr"))
             return StepResult(
                 ok=passed,
                 actual=actual_val,
@@ -239,6 +248,7 @@ class ShellExecStep(StepPlugin):
                 measurements=measurements,
                 attachments=attachments,
                 meta=meta,
+                views=views,
                 sub_steps=sub_steps,
             )
         except Exception as exc:

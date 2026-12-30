@@ -1,0 +1,180 @@
+{
+  "id": "harness_deepseek_coder_critic",
+  "name": "DeepSeek 双脑闭环：执行者(Chat) + 只读评审(Reasoner)",
+  "description": "deepseek-chat 负责高频调用工具落地执行，deepseek-reasoner 通过 readonly 分叉审查完整证据链并输出强校验 JSON 评分。",
+  "mode": "once",
+  "vars": {
+    "task_goal": "分析当前项目依赖并提出最小改动优化方案",
+    "session_id": "coder_critic_demo",
+    "OPENAI_BASE_URL": "https://api.deepseek.com/v1",
+    "OPENAI_API_KEY": "{{DEEPSEEK_API_KEY}}"
+  },
+  "steps": [
+    {
+      "id": "ctx_main",
+      "action": "harness.context",
+      "label": "主会话上下文（持久化+自动压缩）",
+      "save_as": "main_ctx",
+      "params": {
+        "session_id": "{{session_id}}",
+        "persist": true,
+        "readonly": false,
+        "compact": true,
+        "compact_strategy": "sliding",
+        "keep_recent": 8
+      }
+    },
+    {
+      "id": "mem_recall",
+      "action": "harness.memory",
+      "label": "召回历史经验",
+      "params": {
+        "mode": "search",
+        "namespace": "engineering",
+        "query": "{{task_goal}}",
+        "top_k": 5,
+        "inject_to_context": true
+      }
+    },
+    {
+      "id": "kit_tools",
+      "action": "harness.kit",
+      "label": "工程工具包（按需展开）",
+      "params": {
+        "name": "dev_tools",
+        "description": "本地命令执行与项目检查工具组"
+      }
+    },
+    {
+      "id": "tool_shell",
+      "action": "shell.exec",
+      "label": "执行只读检查命令",
+      "params": {
+        "cmd": "git status --short",
+        "timeout": 15
+      }
+    },
+    {
+      "id": "executor",
+      "action": "harness.agent",
+      "label": "执行 Agent（deepseek-chat）",
+      "save_as": "exec_res",
+      "params": {
+        "provider": "openai",
+        "model": "deepseek-chat",
+        "context": "{{main_ctx}}",
+        "system_prompt": "你是资深工程执行专家。先调用工具核实事实再给出改动方案，严禁臆测文件或命令输出。",
+        "prompt": "{{task_goal}}",
+        "max_turns": 10,
+        "temperature": 0.2
+      }
+    },
+    {
+      "id": "ctx_fork",
+      "action": "harness.context",
+      "label": "只读分叉读取执行轨迹",
+      "save_as": "critic_ctx",
+      "params": {
+        "session_id": "{{session_id}}",
+        "persist": true,
+        "readonly": true
+      }
+    },
+    {
+      "id": "critic",
+      "action": "harness.model",
+      "label": "只读评审（deepseek-reasoner）",
+      "save_as": "review",
+      "params": {
+        "provider": "openai",
+        "model": "deepseek-reasoner",
+        "context": "{{critic_ctx}}",
+        "system_prompt": "你是严格的独立评审员。基于上方完整工具调用与对话记录审查执行质量，必须严格按 output_schema 返回 JSON。",
+        "prompt": "请审查上述执行结果是否完整、证据充分、无遗漏风险，并给出 0~100 评分与修复建议。",
+        "execute_tools": false,
+        "output_schema": {
+          "type": "object",
+          "required": [
+            "passed",
+            "score",
+            "issues",
+            "fix_instruction"
+          ],
+          "properties": {
+            "passed": {
+              "type": "boolean"
+            },
+            "score": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "issues": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "fix_instruction": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "gate",
+      "action": "testing.assert_many",
+      "label": "评审质量门禁",
+      "params": {
+        "target": "{{review.data}}",
+        "rules": [
+          {
+            "name": "评审通过",
+            "path": "passed",
+            "op": "eq",
+            "expected": true
+          },
+          {
+            "name": "评分达标",
+            "path": "score",
+            "op": "gte",
+            "expected": 80
+          }
+        ]
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "ctx_main",
+      "to": "mem_recall"
+    },
+    {
+      "from": "mem_recall",
+      "to": "executor"
+    },
+    {
+      "from": "kit_tools",
+      "to": "executor",
+      "target_port": "cap"
+    },
+    {
+      "from": "tool_shell",
+      "to": "kit_tools",
+      "target_port": "cap"
+    },
+    {
+      "from": "executor",
+      "to": "ctx_fork"
+    },
+    {
+      "from": "ctx_fork",
+      "to": "critic"
+    },
+    {
+      "from": "critic",
+      "to": "gate"
+    }
+  ]
+}

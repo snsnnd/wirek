@@ -1,0 +1,126 @@
+{
+  "id": "harness_deepseek_self_arming_eval",
+  "name": "DeepSeek 自武装闭环：MCP 造流程 + 批量评测 + 基线防退化",
+  "description": "Agent 通过 Wirek MCP 创建/迭代子流程并热挂载自测，再由确定性 eval_suite 与 baseline 门禁验收后沉淀长期记忆。",
+  "mode": "once",
+  "vars": {
+    "target_flow_id": "demo_qa_flow",
+    "dataset_path": "datasets/eval_cases.csv",
+    "requirement": "优化 demo_qa_flow 的提示词与解析步骤，使数据集评测通过率达到 90% 以上",
+    "OPENAI_BASE_URL": "https://api.deepseek.com/v1",
+    "OPENAI_API_KEY": "{{DEEPSEEK_API_KEY}}"
+  },
+  "steps": [
+    {
+      "id": "ctx_builder",
+      "action": "harness.context",
+      "label": "构建者会话上下文",
+      "save_as": "builder_ctx",
+      "params": {
+        "session_id": "self_arming_builder",
+        "persist": true,
+        "compact": true
+      }
+    },
+    {
+      "id": "mcp_wirek",
+      "action": "harness.mcp",
+      "label": "挂载 Wirek 自身 MCP 能力",
+      "params": {
+        "include_all": true
+      }
+    },
+    {
+      "id": "builder_agent",
+      "action": "harness.agent",
+      "label": "自武装构建 Agent（deepseek-chat）",
+      "save_as": "build_out",
+      "params": {
+        "provider": "openai",
+        "model": "deepseek-chat",
+        "context": "{{builder_ctx}}",
+        "system_prompt": "你是 Wirek 自动化架构师。你可以调用 MCP 工具读取现有 Flow、数据集和 Skill，调用 write_flow 修改目标子流程（自动备份），并用 harness_mount_flow 热挂载验证。完成后简述改动点。",
+        "prompt": "目标流程：{{target_flow_id}}\n数据集：{{dataset_path}}\n需求：{{requirement}}",
+        "max_turns": 15,
+        "temperature": 0.2
+      }
+    },
+    {
+      "id": "eval_run",
+      "action": "testing.eval_suite",
+      "label": "数据集批量评测",
+      "save_as": "eval_res",
+      "params": {
+        "flow_id": "{{target_flow_id}}",
+        "dataset": "{{dataset_path}}",
+        "actual_path": "text",
+        "op": "contains",
+        "min_pass_rate": 90.0
+      }
+    },
+    {
+      "id": "baseline_gate",
+      "action": "testing.baseline",
+      "label": "黄金基线防退化门禁",
+      "params": {
+        "mode": "record_if_missing",
+        "name": "{{target_flow_id}}_eval_baseline",
+        "metrics": {
+          "pass_rate": "{{eval_res.pass_rate}}",
+          "avg_ms": "{{eval_res.avg_ms}}"
+        },
+        "rules": {
+          "pass_rate": {
+            "direction": "higher_is_better",
+            "max_delta": 2.0
+          },
+          "avg_ms": {
+            "direction": "lower_is_better",
+            "max_pct": 20.0
+          }
+        },
+        "update_on_pass": true
+      }
+    },
+    {
+      "id": "mem_save",
+      "action": "harness.memory",
+      "label": "沉淀通过验收的优化经验",
+      "params": {
+        "mode": "write",
+        "namespace": "self_arming",
+        "key": "{{target_flow_id}}_latest",
+        "content": "流程 {{target_flow_id}} 优化通过基线验收：通过率 {{eval_res.pass_rate}}%，平均耗时 {{eval_res.avg_ms}}ms。改动：{{build_out.text}}",
+        "tags": [
+          "eval_passed",
+          "deepseek"
+        ]
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "ctx_builder",
+      "to": "builder_agent"
+    },
+    {
+      "from": "mcp_wirek",
+      "to": "builder_agent",
+      "target_port": "cap"
+    },
+    {
+      "from": "builder_agent",
+      "to": "eval_run"
+    },
+    {
+      "from": "eval_run",
+      "to": "baseline_gate",
+      "source_port": "pass"
+    },
+    {
+      "from": "baseline_gate",
+      "to": "mem_save",
+      "source_port": "pass"
+    }
+  ]
+}

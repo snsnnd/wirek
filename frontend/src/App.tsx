@@ -142,7 +142,7 @@ echo {"ok": true, "actual": {"echo": "%WIREK_PARAM_VALUE%"}}
 `;
   }
   if (ext === ".py") {
-    return `from wirek.plugins.logic import action
+    return `from wirek.sdk import action
 
 @action("custom.${slug}", label="${slug}")
 def run(ctx, value: str = "hello"):
@@ -254,8 +254,9 @@ export function App() {
 
   // Whether optional "reporters" plugin is enabled for the active project
   const reportersEnabled = useMemo(() => {
-    const rep = packs.find((p) => p.id === "reporters");
-    return Boolean(rep?.enabled);
+    return packs.some(
+      (p) => Boolean(p.enabled) && ((p.listener_ids?.length ?? 0) > 0 || p.id === "reporters")
+    );
   }, [packs]);
 
   // If reporters gets disabled while viewing Runs, jump back to Explorer

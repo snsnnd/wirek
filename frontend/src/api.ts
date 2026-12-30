@@ -20,6 +20,7 @@ export interface PluginPack {
   enabled: boolean;
   order: number;
   step_prefixes: string[];
+  listener_ids?: string[];
   skill_ids?: string[];
   mcp_tool_ids?: string[];
 }

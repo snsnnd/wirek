@@ -1,6 +1,8 @@
 import React, { useEffect } from "react";
 import { Handle, Position, NodeProps, useStore, useUpdateNodeInternals } from "@xyflow/react";
-import { ArrowUpRight, CheckCircle2, Code2, GitBranch, Loader2, Play, Terminal, XCircle } from "lucide-react";
+import { getPortTopStyle } from "../registries/portRegistry";
+import { NodeDecorationBadge } from "../registries/nodeDecorationRegistry";
+import { ArrowUpRight, CheckCircle2, Code2, GitBranch, Loader2, MoreHorizontal, Play, Terminal, XCircle } from "lucide-react";
 
 export interface FlowNodeData extends Record<string, unknown> {
   label: string;
@@ -21,6 +23,8 @@ export interface FlowNodeData extends Record<string, unknown> {
   flipX?: boolean;
   flipY?: boolean;
   isStart?: boolean;
+  onOpenContextMenu?: (e: React.MouseEvent) => void;
+  decorations?: NodeDecorationBadge[];
 }
 
 export const FlowNodeCard: React.FC<NodeProps> = ({ id, data, selected, dragging }) => {
@@ -202,8 +206,70 @@ export const FlowNodeCard: React.FC<NodeProps> = ({ id, data, selected, dragging
             {d.status === "running" && <Loader2 className="w-4 h-4 text-blue-500 animate-spin" />}
             {d.status === "ok" && <CheckCircle2 className="w-4 h-4 text-emerald-500" />}
             {d.status === "error" && <XCircle className="w-4 h-4 text-rose-500" />}
+            {d.onOpenContextMenu && (
+              <button
+                type="button"
+                title="节点菜单（右键亦可打开）"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  d.onOpenContextMenu?.(e);
+                }}
+                className={`p-0.5 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-all ${
+                  selected ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+                }`}
+              >
+                <MoreHorizontal className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
+
+        {Array.isArray(d.decorations) && d.decorations.length > 0 && (
+          <div className="mt-2 space-y-1">
+            {d.decorations.map((dec) => (
+              <button
+                key={dec.id}
+                type="button"
+                title={dec.title || dec.label}
+                onClick={(e) => {
+                  if (!dec.onClick) return;
+                  e.stopPropagation();
+                  dec.onClick();
+                }}
+                className={`w-full flex items-center justify-between gap-1.5 px-2 py-1 rounded-md border text-[10px] font-medium transition-colors ${
+                  dec.onClick ? "cursor-pointer" : "cursor-default"
+                } ${
+                  dec.tone === "danger"
+                    ? "bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100"
+                    : dec.tone === "warn"
+                    ? "bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100"
+                    : dec.tone === "info"
+                    ? "bg-sky-50 border-sky-200 text-sky-700 hover:bg-sky-100"
+                    : dec.tone === "ok"
+                    ? "bg-emerald-50/90 border-emerald-200 text-emerald-700 hover:bg-emerald-100"
+                    : "bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100"
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5 truncate">
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      dec.tone === "danger"
+                        ? "bg-rose-500"
+                        : dec.tone === "warn"
+                        ? "bg-amber-500"
+                        : dec.tone === "info"
+                        ? "bg-sky-500"
+                        : dec.tone === "ok"
+                        ? "bg-emerald-500"
+                        : "bg-slate-400"
+                    }`}
+                  />
+                  <span className="truncate font-mono">{dec.label}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
 
         {d.save_as && (
           <div className="mt-2 pt-1.5 border-t border-slate-100 flex items-center justify-between text-[11px]">

@@ -70,22 +70,20 @@ class SubprocessStepPlugin(StepPlugin):
         timeout = float(params.get("timeout_s") or self.timeout_s)
         env = self.build_env(ctx, params)
 
+        from ..core.proc_exec import run_subprocess_managed
+
+        cancel_tok = getattr(ctx, "cancel_token", None) if ctx is not None else None
         t0 = time.perf_counter()
         try:
-            proc = subprocess.run(
+            proc = run_subprocess_managed(
                 cmd,
-                input=stdin_text,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=max(0.1, timeout),
+                shell=False,
+                input_text=stdin_text,
+                timeout_s=max(0.1, timeout),
                 cwd=self.cwd,
                 env=env,
+                cancel_token=cancel_tok,
             )
-        except subprocess.TimeoutExpired:
-            dur = (time.perf_counter() - t0) * 1000
-            return StepResult(ok=False, error=f"外部插件执行超时 ({timeout}s)", duration_ms=dur)
         except FileNotFoundError as exc:
             dur = (time.perf_counter() - t0) * 1000
             return StepResult(ok=False, error=f"找不到外部插件可执行文件: {cmd[0]} ({exc})", duration_ms=dur)
@@ -93,7 +91,11 @@ class SubprocessStepPlugin(StepPlugin):
             dur = (time.perf_counter() - t0) * 1000
             return StepResult(ok=False, error=f"启动外部插件失败: {exc}", duration_ms=dur)
 
-        dur = (time.perf_counter() - t0) * 1000
+        dur = proc.duration_ms
+        if proc.cancelled:
+            return StepResult(ok=False, error="外部插件已取消（已终止整个进程树）", duration_ms=dur)
+        if proc.timed_out:
+            return StepResult(ok=False, error=f"外部插件执行超时 ({timeout}s)，已终止整个进程树", duration_ms=dur)
         raw_out = (proc.stdout or "").strip()
         if proc.returncode != 0:
             err_msg = (proc.stderr or raw_out or f"退出码 {proc.returncode}").strip()
@@ -159,6 +161,7 @@ class SubprocessStepPlugin(StepPlugin):
             next_port=str(data.get("next_port") or ("out" if ok_flag else "fail")),
             metrics=dict(data.get("metrics") or {}),
             meta=meta,
+            views=list(data.get("views") or []) if isinstance(data.get("views"), list) else [],
             attachments=attachments,
             duration_ms=dur,
         )

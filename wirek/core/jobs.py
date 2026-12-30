@@ -19,6 +19,8 @@ from urllib.parse import quote
 
 from .context import CancelToken
 from .contracts import ResultListener
+from pathlib import Path
+from .runtime_db import RuntimeStore
 
 
 class _JobStartProgressListener(ResultListener):
@@ -86,11 +88,27 @@ class _JobState:
 
 
 class JobManager:
-    def __init__(self, max_history: int = 100) -> None:
+    def __init__(
+        self,
+        max_history: int = 100,
+        *,
+        store: RuntimeStore | None = None,
+        db_path: str | Path | None = None,
+    ) -> None:
         self._max_history = max(10, int(max_history))
         self._lock = threading.RLock()
         self._jobs: dict[str, _JobState] = {}
         self._order: deque[str] = deque()
+        if store is not None:
+            self._store: RuntimeStore | None = store
+        elif db_path is not None:
+            self._store = RuntimeStore(db_path)
+        else:
+            self._store = None
+
+    @property
+    def store(self) -> RuntimeStore | None:
+        return self._store
 
     def _evict_if_needed(self) -> None:
         while len(self._order) > self._max_history:
@@ -149,6 +167,52 @@ class JobManager:
                     pass
 
         run_kwargs["on_progress"] = _on_progress
+        user_ckpt_cb = run_kwargs.pop("on_checkpoint", None)
+        completed_nodes: dict[str, dict[str, Any]] = dict(
+            (run_kwargs.get("resume_from") or {}).get("completed_nodes") or {}
+        )
+        ckpt_lock = threading.RLock()
+
+        if self._store is not None:
+            try:
+                self._store.save_job(
+                    job_id=job_id,
+                    project_id=project_id,
+                    plan_id=plan_id,
+                    plan_name=plan_name,
+                    status="queued",
+                    plan_snapshot=plan,
+                    created_at=st.created_at,
+                )
+            except Exception:
+                pass
+
+        def _on_checkpoint(ev: dict[str, Any]) -> None:
+            nid = str(ev.get("node_id") or "").strip()
+            with ckpt_lock:
+                if nid and ev.get("ok"):
+                    completed_nodes[nid] = {"next_port": str(ev.get("next_port") or "out")}
+                snap_completed = dict(completed_nodes)
+            if self._store is not None:
+                try:
+                    self._store.save_checkpoint(
+                        job_id=job_id,
+                        step_seq=int(ev.get("step_seq") or 0),
+                        node_id=nid,
+                        next_port=str(ev.get("next_port") or "out"),
+                        ok=bool(ev.get("ok")),
+                        vars_map=dict(ev.get("vars") or {}),
+                        completed_nodes=snap_completed,
+                    )
+                except Exception:
+                    pass
+            if callable(user_ckpt_cb):
+                try:
+                    user_ckpt_cb(ev)
+                except Exception:
+                    pass
+
+        run_kwargs["on_checkpoint"] = _on_checkpoint
         # 注入内部 listener 捕获步骤开始事件，供前端实时高亮“正在执行”节点
         base_listeners = list(run_kwargs.get("listeners") or [])
         base_listeners.append(
@@ -187,6 +251,11 @@ class JobManager:
                 st.status = "running"
                 st.started_at = time.time()
                 st.cond.notify_all()
+            if self._store is not None:
+                try:
+                    self._store.update_job_status(job_id, "running")
+                except Exception:
+                    pass
             try:
                 res = engine.run(plan, **run_kwargs)
                 s_map = res.get("summary") or {}
@@ -199,6 +268,16 @@ class JobManager:
                     # done 作为持久事件入队，保证断线重连时 ID 稳定且只投递一次。
                     st.events.append(_done_payload())
                     st.cond.notify_all()
+                if self._store is not None:
+                    try:
+                        self._store.update_job_status(
+                            job_id,
+                            final_status,
+                            pending_input=None,
+                            finished_at=st.finished_at,
+                        )
+                    except Exception:
+                        pass
             except Exception as exc:
                 with st.cond:
                     st.error = f"{type(exc).__name__}: {exc}"
@@ -207,6 +286,17 @@ class JobManager:
                     st.done = True
                     st.events.append(_done_payload())
                     st.cond.notify_all()
+                if self._store is not None:
+                    try:
+                        self._store.update_job_status(
+                            job_id,
+                            "error",
+                            pending_input=None,
+                            error=st.error,
+                            finished_at=st.finished_at,
+                        )
+                    except Exception:
+                        pass
 
         t = threading.Thread(target=_worker, daemon=True, name=f"wirek-job-{job_id}")
         t.start()
@@ -230,6 +320,49 @@ class JobManager:
             ids = list(reversed(self._order))[: max(1, int(limit))]
             jobs = [self._jobs[jid] for jid in ids if jid in self._jobs]
         return [j.snapshot(include_result=False) for j in jobs]
+
+    def list_recoverable(self, project_id: str | None = None) -> list[dict[str, Any]]:
+        """列出 SQLite 中可从断点续跑的任务（含最新 Checkpoint 元信息）。"""
+        if self._store is None:
+            return []
+        jobs = self._store.list_recoverable_jobs(project_id=project_id)
+        out: list[dict[str, Any]] = []
+        for j in jobs:
+            ckpt = self._store.get_latest_checkpoint(j["job_id"])
+            out.append({
+                "job_id": j["job_id"],
+                "project_id": j["project_id"],
+                "plan_id": j["plan_id"],
+                "plan_name": j["plan_name"],
+                "status": j["status"],
+                "pending_input": j["pending_input"],
+                "error": j["error"],
+                "updated_at": j["updated_at"],
+                "checkpoint_step": ckpt["step_seq"] if ckpt else 0,
+                "completed_count": len(ckpt["completed_nodes"]) if ckpt else 0,
+            })
+        return out
+
+    def resume(
+        self,
+        job_id: str,
+        engine: Any,
+        **run_kwargs: Any,
+    ) -> dict[str, Any]:
+        """从 SQLite 中恢复任务快照与最新 Checkpoint，跳过已完成节点继续执行。"""
+        if self._store is None:
+            raise RuntimeError("JobManager 未启用 SQLite RuntimeStore，无法断点续跑")
+        saved = self._store.get_job(job_id)
+        if saved is None:
+            raise KeyError(f"找不到可续跑的历史任务: {job_id}")
+        ckpt = self._store.get_latest_checkpoint(job_id)
+        resume_from = {
+            "source_job_id": job_id,
+            "vars": ckpt["vars"] if ckpt else {},
+            "completed_nodes": ckpt["completed_nodes"] if ckpt else {},
+        }
+        run_kwargs["resume_from"] = resume_from
+        return self.start(engine, saved["plan_snapshot"], **run_kwargs)
 
     def cancel(self, job_id: str, reason: str = "用户取消") -> bool:
         with self._lock:
@@ -282,6 +415,11 @@ class JobManager:
             st.status = "waiting_input"
             st.events.append({"type": "waiting_input", "job_id": job_id, "prompt": prompt_obj})
             st.cond.notify_all()
+            if self._store is not None:
+                try:
+                    self._store.update_job_status(job_id, "waiting_input", pending_input=prompt_obj)
+                except Exception:
+                    pass
 
             try:
                 while st._input_response is None and not st.cancel_token.cancelled and not st.done:

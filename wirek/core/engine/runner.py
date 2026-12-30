@@ -1,25 +1,10 @@
 # -*- coding: utf-8 -*-
-"""
-通用执行引擎 v3（零硬件/协议耦合、零 Mock 耦合）
-能力清单：
-  - validate_plan() 静态预检（唯一 ID、环路检测、必填 action、数值配置、边引用、Schema）
-  - 同时支持 DAG 节点图（nodes + edges）与线性步骤列表（steps）
-  - 3 种通用运行策略：once / repeat / dataset（行间完整变量作用域隔离）
-  - setup / teardown 生命周期钩子（即使主流程失败/异常/被取消，teardown 依然保证执行）
-  - CancelToken 线程安全取消令牌（穿透 retry / retry_delay / repeat.interval / sleep）
-  - on_step_start / on_progress 实时进度回调与异常隔离监听器分发
-  - control.call_flow 完整子计划复用（支持子计划 setup/teardown/mode/on_error/vars）
-  - control.loop 图级循环节点（严格上限告警、参与汇合去重防重入）
-  - join 节点防重复执行（支持 join_mode: any | all）
-  - 步骤级超时（timeout_s + 晚写隔离 + reset_on_timeout + 防止重试线程重叠）
-  - params_schema 校验（required / type / enum / min / max）与敏感参数脱敏
-  - 终态保证：无论任何异常，保证 on_run_end 落盘与 ResourcePlugin disconnect()
-"""
+"""通用 DAG 流程执行器（wirek.core.engine.runner）。"""
 from __future__ import annotations
 
-import base64
+import concurrent.futures
+import copy
 import json
-import mimetypes
 import platform
 import random
 import re
@@ -33,328 +18,34 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from .utils import redact_sensitive, validate_params
-from .context import _MISSING, _VAR_RE, CancelToken, RunContext, resolve_var_path
-from .contracts import ResourcePlugin, ResultListener, StepResult, record_ok
-from .env_data import load_dataset_file, load_env_profile, merge_env_into_plan
-from .expr import check_expr_syntax, safe_eval_expr
-from .registry import PluginRegistry, get_default_registry
-from .storage import compute_content_hash
-
-DEFAULT_MAX_STEPS = 500
-DEFAULT_MAX_LOOPS = 200
-HARD_MAX_LOOPS = 10000
-DEFAULT_MAX_CALL_DEPTH = 8
-MAX_GRAPH_DEPTH = 40
-DEFAULT_MAX_PARALLEL_WORKERS = 16
-
-_VALID_MODES = frozenset({"once", "repeat", "dataset"})
-_BUILTIN_ACTIONS = frozenset({"control.loop", "control.for_each", "control.while", "control.call_flow"})
-
-
-def _diff_snapshots(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any]]:
-    diff = []
-    for k in sorted(set(before.keys()) | set(after.keys())):
-        if before.get(k) != after.get(k):
-            diff.append({"key": k, "before": before.get(k), "after": after.get(k)})
-    return diff
-
-
-def _find_undefined_vars(obj: Any, vars_map: dict[str, Any]) -> list[str]:
-    missing: list[str] = []
-    seen: set[str] = set()
-
-    def _scan(val: Any) -> None:
-        if isinstance(val, str) and "{{" in val:
-            for m in _VAR_RE.finditer(val):
-                expr = m.group(1).strip()
-                if not expr or expr.startswith(("=", "expr:")) or expr in seen:
-                    continue
-                if resolve_var_path(vars_map, expr) is _MISSING:
-                    seen.add(expr)
-                    missing.append(expr)
-        elif isinstance(val, list):
-            for x in val:
-                _scan(x)
-        elif isinstance(val, dict):
-            for x in val.values():
-                _scan(x)
-
-    _scan(obj)
-    return missing
-
-
-def _is_template(val: Any) -> bool:
-    return isinstance(val, str) and "{{" in val and "}}" in val
-
-
-
-_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
-_MAX_INLINE_IMAGE_BYTES = 8 * 1024 * 1024
-
-
-def _guess_image_mime(name: str, content_type: str = "") -> str:
-    ct = (content_type or "").strip().lower()
-    if ct.startswith("image/"):
-        return ct
-    ext = Path(str(name or "")).suffix.lower()
-    if ext in _IMAGE_EXTS:
-        guessed, _ = mimetypes.guess_type(f"x{ext}")
-        return guessed or f"image/{ext.lstrip('.')}"
-    return ""
-
-
-def _enrich_image_previews(
-    rec: dict[str, Any],
-    attachments: list[Any],
-    per_att_saved: list[str],
-) -> None:
-    """为图片类附件补齐 data_url 与 saved_file，便于前端画布/输出面板即时预览。"""
-    att_metas = rec.get("attachments")
-    if not isinstance(att_metas, list):
-        att_metas = []
-        rec["attachments"] = att_metas
-
-    has_image = False
-    for idx, att in enumerate(attachments):
-        meta_item = att_metas[idx] if idx < len(att_metas) and isinstance(att_metas[idx], dict) else None
-        if meta_item is None:
-            continue
-        if idx < len(per_att_saved) and per_att_saved[idx]:
-            meta_item["saved_file"] = per_att_saved[idx]
-        ct = _guess_image_mime(getattr(att, "name", ""), getattr(att, "content_type", ""))
-        if not ct:
-            continue
-        content = getattr(att, "content", None)
-        if isinstance(content, (bytes, bytearray)) and 0 < len(content) <= _MAX_INLINE_IMAGE_BYTES:
-            b64 = base64.b64encode(bytes(content)).decode("ascii")
-            meta_item["content_type"] = ct
-            meta_item["data_url"] = f"data:{ct};base64,{b64}"
-            has_image = True
-        elif isinstance(content, str) and content.startswith("data:image/"):
-            meta_item["content_type"] = ct
-            meta_item["data_url"] = content
-            has_image = True
-
-    if has_image:
-        return
-
-    # 兜底：若外部插件把本地图片路径写在 meta（如 image_path / saved_path / path / images）中，自动读取生成预览
-    meta = rec.get("meta")
-    if not isinstance(meta, dict):
-        return
-    candidate_paths: list[str] = []
-    for k in ("image_path", "saved_path", "screenshot_path", "file_path", "output_path", "path"):
-        v = meta.get(k)
-        if isinstance(v, str) and v.strip():
-            candidate_paths.append(v.strip())
-    imgs = meta.get("images")
-    if isinstance(imgs, list):
-        for item in imgs:
-            if isinstance(item, str) and item.strip():
-                candidate_paths.append(item.strip())
-            elif isinstance(item, dict):
-                for k in ("path", "image_path", "file_path", "saved_path"):
-                    v = item.get(k)
-                    if isinstance(v, str) and v.strip():
-                        candidate_paths.append(v.strip())
-    seen: set[str] = set()
-    for raw_p in candidate_paths:
-        if raw_p in seen:
-            continue
-        seen.add(raw_p)
-        ct = _guess_image_mime(raw_p)
-        if not ct:
-            continue
-        try:
-            fp = Path(raw_p)
-            if not fp.is_file():
-                continue
-            size = fp.stat().st_size
-            if 0 < size <= _MAX_INLINE_IMAGE_BYTES:
-                b64 = base64.b64encode(fp.read_bytes()).decode("ascii")
-                att_metas.append({
-                    "name": fp.name,
-                    "content_type": ct,
-                    "size": size,
-                    "path": raw_p,
-                    "data_url": f"data:{ct};base64,{b64}",
-                })
-        except OSError:
-            continue
-
-
-def normalize_graph(plan: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
-    """统一将线性 steps 转换为 nodes + edges（容错缺失 action/id，由 validate_plan 报错）。"""
-    if plan.get("nodes"):
-        return list(plan["nodes"]), list(plan.get("edges") or [])
-    steps = plan.get("steps") or []
-    nodes: list[dict[str, Any]] = []
-    edges: list[dict[str, str]] = []
-    prev_id = ""
-    for i, st in enumerate(steps, 1):
-        if not isinstance(st, dict):
-            nodes.append({"id": f"n{i}", "action": "", "label": f"n{i}", "params": {}})
-            continue
-        nid = str(st.get("id") or f"n{i}")
-        action = str(st.get("action") or "")
-        node: dict[str, Any] = {
-            "id": nid,
-            "action": action,
-            "label": st.get("label") or action or nid,
-            "params": st.get("params") or {},
-            "save_as": st.get("save_as") or "",
-            "resource": st.get("resource") or "",
-        }
-        for k in ("timeout_s", "retry", "retry_delay_ms", "retry_backoff", "retry_max_delay_ms", "retry_jitter", "retry_on_status", "on_error", "join", "join_mode", "parallel", "max_workers", "when", "skip_if_undefined"):
-            if k in st:
-                node[k] = st[k]
-        nodes.append(node)
-        if prev_id:
-            edges.append({"from": prev_id, "to": nid, "port": "out"})
-        prev_id = nid
-    return nodes, edges
-
-
-
-def _detect_cycles(node_ids: list[str], out_edges: dict[str, dict[str, list[str]]]) -> list[str]:
-    """3 色 DFS 检测全部有向环（含孤立环）。"""
-    color: dict[str, int] = {nid: 0 for nid in node_ids}  # 0=white, 1=gray, 2=black
-    cycles: list[str] = []
-
-    def _dfs(u: str) -> None:
-        color[u] = 1
-        for tgts in out_edges.get(u, {}).values():
-            for v in tgts:
-                if v not in color:
-                    continue
-                if color[v] == 1:
-                    cycles.append(f"{u} -> {v}")
-                elif color[v] == 0:
-                    _dfs(v)
-        color[u] = 2
-
-    for nid in node_ids:
-        if color[nid] == 0:
-            _dfs(nid)
-    return cycles
-
-
-def _nearest_rank_percentile(values: list[float], percentile: int) -> float:
-    """Nearest-rank 百分位：返回排序后第 ceil(p/100 * N) 个样本。"""
-    if not values:
-        return 0.0
-    ordered = sorted(values)
-    rank = max(1, (int(percentile) * len(ordered) + 99) // 100)
-    return ordered[min(len(ordered) - 1, rank - 1)]
-
-
-class _GuardedVars(dict):
-    """超时后阻止孤儿线程继续写入 ctx.vars。"""
-
-    def __init__(self, backing: dict[str, Any], expired: threading.Event) -> None:
-        super().__init__(backing)
-        self._backing = backing
-        self._expired = expired
-
-    def __setitem__(self, key: Any, value: Any) -> None:
-        if not self._expired.is_set():
-            super().__setitem__(key, value)
-            self._backing[key] = value
-
-    def __delitem__(self, key: Any) -> None:
-        if self._expired.is_set():
-            return
-        if key in self:
-            super().__delitem__(key)
-        self._backing.pop(key, None)
-
-    def pop(self, key: Any, *args: Any) -> Any:
-        if self._expired.is_set():
-            return args[0] if args else None
-        super().pop(key, None)
-        return self._backing.pop(key, *args)
-
-    def clear(self) -> None:
-        if self._expired.is_set():
-            return
-        super().clear()
-        self._backing.clear()
-
-    def setdefault(self, key: Any, default: Any = None) -> Any:
-        if key in self:
-            return self[key]
-        if self._expired.is_set():
-            return default
-        self[key] = default
-        return default
-
-    def update(self, *args: Any, **kwargs: Any) -> None:
-        if not self._expired.is_set():
-            super().update(*args, **kwargs)
-            self._backing.update(*args, **kwargs)
-
-    def popitem(self) -> tuple[Any, Any]:
-        if self._expired.is_set():
-            raise KeyError("step context expired")
-        item = super().popitem()
-        self._backing.pop(item[0], None)
-        return item
-
-
-class _GuardedCtx:
-    """步骤超时隔离包装器：超时事件置位后屏蔽孤儿线程对上下文的副作用写入。"""
-
-    def __init__(self, real: RunContext, expired: threading.Event) -> None:
-        self._real = real
-        self._expired = expired
-        self.vars = _GuardedVars(real.vars, expired)
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._real, name)
-
-    def log(self, channel: str, message: str) -> None:
-        if not self._expired.is_set():
-            self._real.log(channel, message)
-
-
-def _exec_with_timeout(
-    ctx: RunContext,
-    fn: Callable[[Any], StepResult],
-    timeout_s: float | None,
-) -> tuple[StepResult, bool, threading.Thread | None]:
-    """执行单步；返回 (result, timed_out, live_thread_if_timed_out)。"""
-    if not timeout_s or timeout_s <= 0:
-        return fn(ctx), False, None
-    done = threading.Event()
-    expired = threading.Event()
-    guarded = _GuardedCtx(ctx, expired)
-    box: dict[str, Any] = {}
-
-    def _runner() -> None:
-        try:
-            box["result"] = fn(guarded)
-        except Exception as exc:
-            box["error"] = exc
-        finally:
-            done.set()
-
-    t = threading.Thread(target=_runner, daemon=True, name="wirek-step-timeout")
-    t.start()
-    if not done.wait(timeout=timeout_s):
-        expired.set()
-        return (
-            StepResult(
-                ok=False,
-                error=f"步骤执行超时 (>{timeout_s}s)",
-                meta={"timed_out": True},
-            ),
-            True,
-            t,
-        )
-    if "error" in box:
-        raise box["error"]
-    return box["result"], False, None
+from ..assertions import eval_condition
+from ..context import CancelToken, RunContext, _MISSING, _VAR_RE, resolve_var_path
+from ..contracts import Attachment, Metric, ResourcePlugin, ResultListener, StepResult, record_ok
+from ..env_data import load_dataset_file, load_env_profile, merge_env_into_plan
+from ..expr import check_expr_syntax, safe_eval_expr
+from ..registry import PluginRegistry, get_default_registry
+from ..resource_locks import derive_resource_lock_key, get_resource_lock_manager
+from ..storage import compute_content_hash
+from ..utils import redact_sensitive, validate_params
+from .graph import (
+    DEFAULT_MAX_CALL_DEPTH,
+    DEFAULT_MAX_LOOPS,
+    DEFAULT_MAX_PARALLEL_WORKERS,
+    DEFAULT_MAX_STEPS,
+    HARD_MAX_LOOPS,
+    MAX_GRAPH_DEPTH,
+    _BUILTIN_ACTIONS,
+    _VALID_MODES,
+    _detect_cycles,
+    _diff_snapshots,
+    _enrich_image_previews,
+    _exec_with_timeout,
+    _find_undefined_vars,
+    _is_template,
+    _nearest_rank_percentile,
+    normalize_graph,
+)
+from .validator import validate_plan_graph
 
 
 class GenericEngine:
@@ -373,192 +64,7 @@ class GenericEngine:
         plan: dict[str, Any],
         resources_config: dict[str, dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        """静态预检测试计划（可在连接资源前独立调用 / --dry-run）。"""
-        errors: list[str] = []
-        warnings: list[str] = []
-        if not isinstance(plan, dict):
-            return {"ok": False, "errors": ["plan 必须为字典对象"], "warnings": []}
-
-        mode = str(plan.get("mode") or "once")
-        if mode not in _VALID_MODES:
-            errors.append(f"不支持的运行模式: {mode!r}（可选: once / repeat / dataset）")
-
-        if "max_steps" in plan and plan["max_steps"] is not None:
-            try:
-                if int(plan["max_steps"]) < 1:
-                    errors.append("max_steps 必须为正整数")
-            except (TypeError, ValueError):
-                errors.append(f"max_steps 非法数值: {plan['max_steps']!r}")
-
-        if mode == "repeat":
-            rcfg = plan.get("repeat") or {}
-            if not isinstance(rcfg, dict):
-                errors.append("repeat 配置必须为字典对象")
-            else:
-                for key in ("count", "interval_ms"):
-                    if key in rcfg and rcfg[key] is not None:
-                        try:
-                            val = int(rcfg[key])
-                            if key == "count" and val < 1:
-                                errors.append("repeat.count 必须 >= 1")
-                            if key == "interval_ms" and val < 0:
-                                errors.append("repeat.interval_ms 不能为负数")
-                        except (TypeError, ValueError):
-                            errors.append(f"repeat.{key} 非法数值: {rcfg[key]!r}")
-
-        nodes, edges = normalize_graph(plan)
-        seen_ids: set[str] = set()
-        node_ids: list[str] = []
-        node_map: dict[str, dict[str, Any]] = {}
-        for i, n in enumerate(nodes, 1):
-            if not isinstance(n, dict):
-                errors.append(f"第 {i} 个节点必须为字典对象")
-                continue
-            nid = str(n.get("id") or "").strip()
-            if not nid:
-                errors.append(f"第 {i} 个节点缺少 id")
-                continue
-            if nid in seen_ids:
-                errors.append(f"节点 id 重复: {nid!r}")
-                continue
-            seen_ids.add(nid)
-            node_ids.append(nid)
-            node_map[nid] = n
-
-            action = str(n.get("action") or "").strip()
-            if not action:
-                errors.append(f"节点 {nid!r} 缺少 action")
-            elif action not in _BUILTIN_ACTIONS and not self.registry.has_step(action):
-                warnings.append(f"节点 {nid!r} 引用的插件尚未注册: {action!r}")
-
-            if "retry" in n and n["retry"] is not None:
-                try:
-                    if int(n["retry"]) < 0:
-                        errors.append(f"节点 {nid!r} 的 retry 不能为负数")
-                except (TypeError, ValueError):
-                    errors.append(f"节点 {nid!r} 的 retry 非法数值: {n['retry']!r}")
-
-            if "retry_delay_ms" in n and n["retry_delay_ms"] is not None:
-                try:
-                    if int(n["retry_delay_ms"]) < 0:
-                        errors.append(f"节点 {nid!r} 的 retry_delay_ms 不能为负数")
-                except (TypeError, ValueError):
-                    errors.append(f"节点 {nid!r} 的 retry_delay_ms 非法数值: {n['retry_delay_ms']!r}")
-
-            if "retry_backoff" in n and n["retry_backoff"] is not None:
-                try:
-                    if float(n["retry_backoff"]) < 1.0:
-                        errors.append(f"节点 {nid!r} 的 retry_backoff 必须 >= 1.0")
-                except (TypeError, ValueError):
-                    errors.append(f"节点 {nid!r} 的 retry_backoff 非法数值: {n['retry_backoff']!r}")
-
-            if "retry_max_delay_ms" in n and n["retry_max_delay_ms"] is not None:
-                try:
-                    if int(n["retry_max_delay_ms"]) < 0:
-                        errors.append(f"节点 {nid!r} 的 retry_max_delay_ms 不能为负数")
-                except (TypeError, ValueError):
-                    errors.append(f"节点 {nid!r} 的 retry_max_delay_ms 非法数值: {n['retry_max_delay_ms']!r}")
-
-            if "retry_on_status" in n and n["retry_on_status"] is not None:
-                ros = n["retry_on_status"]
-                if not isinstance(ros, (list, tuple)):
-                    errors.append(f"节点 {nid!r} 的 retry_on_status 必须为状态码数组")
-                else:
-                    for code in ros:
-                        try:
-                            int(code)
-                        except (TypeError, ValueError):
-                            errors.append(f"节点 {nid!r} 的 retry_on_status 包含非法状态码: {code!r}")
-                            break
-
-            if "timeout_s" in n and n["timeout_s"] is not None:
-                try:
-                    if float(n["timeout_s"]) < 0:
-                        errors.append(f"节点 {nid!r} 的 timeout_s 不能为负数")
-                except (TypeError, ValueError):
-                    errors.append(f"节点 {nid!r} 的 timeout_s 非法数值: {n['timeout_s']!r}")
-
-            when_expr = n.get("when")
-            if when_expr not in (None, ""):
-                werr = check_expr_syntax(str(when_expr))
-                if werr:
-                    errors.append(f"节点 {nid!r} 的 when 表达式非法: {werr}")
-
-            if action == "control.loop":
-                lparams = n.get("params") or {}
-                cnt = lparams.get("count", 1)
-                if not _is_template(cnt):
-                    try:
-                        if int(cnt) < 0:
-                            errors.append(f"循环节点 {nid!r} 的 count 不能为负数")
-                    except (TypeError, ValueError):
-                        errors.append(f"循环节点 {nid!r} 的 count 非法数值: {cnt!r}")
-
-            if action == "control.for_each":
-                fparams = n.get("params") or {}
-                if "items" not in fparams:
-                    errors.append(f"遍历节点 {nid!r} 缺少必填参数: items")
-                if "max_items" in fparams and fparams["max_items"] is not None and not _is_template(fparams["max_items"]):
-                    try:
-                        if int(fparams["max_items"]) < 1:
-                            errors.append(f"遍历节点 {nid!r} 的 max_items 必须 >= 1")
-                    except (TypeError, ValueError):
-                        errors.append(f"遍历节点 {nid!r} 的 max_items 非法数值: {fparams['max_items']!r}")
-
-            if action == "control.while":
-                wparams = n.get("params") or {}
-                cond_s = str(wparams.get("condition") or "").strip()
-                if not cond_s:
-                    errors.append(f"条件循环节点 {nid!r} 缺少必填参数: condition")
-                elif not _is_template(cond_s):
-                    cerr = check_expr_syntax(cond_s)
-                    if cerr:
-                        errors.append(f"条件循环节点 {nid!r} 的 condition 非法: {cerr}")
-                for wk in ("max_iters", "interval_ms"):
-                    if wk in wparams and wparams[wk] is not None and not _is_template(wparams[wk]):
-                        try:
-                            wv = int(wparams[wk])
-                            if wk == "max_iters" and wv < 1:
-                                errors.append(f"条件循环节点 {nid!r} 的 max_iters 必须 >= 1")
-                            if wk == "interval_ms" and wv < 0:
-                                errors.append(f"条件循环节点 {nid!r} 的 interval_ms 不能为负数")
-                        except (TypeError, ValueError):
-                            errors.append(f"条件循环节点 {nid!r} 的 {wk} 非法数值: {wparams[wk]!r}")
-
-        out_edges: dict[str, dict[str, list[str]]] = {}
-        in_deg: dict[str, int] = {nid: 0 for nid in node_ids}
-        for e in edges:
-            if not isinstance(e, dict):
-                warnings.append("存在非字典格式的边定义")
-                continue
-            fr, to, port = str(e.get("from") or ""), str(e.get("to") or ""), str(e.get("port") or "out")
-            if fr not in node_map or to not in node_map:
-                warnings.append(f"边引用了不存在的节点: {fr!r} -> {to!r}")
-                continue
-            out_edges.setdefault(fr, {}).setdefault(port, []).append(to)
-            in_deg[to] = in_deg.get(to, 0) + 1
-
-        cycles = _detect_cycles(node_ids, out_edges)
-        for cyc in cycles:
-            errors.append(f"检测到有向环路: {cyc}（请改用 control.loop 节点表达循环）")
-
-        # 检查孤立节点或不可达节点（从入度为 0 的根出发）
-        roots = [nid for nid, deg in in_deg.items() if deg == 0]
-        if node_ids and roots and not cycles:
-            reached: set[str] = set()
-            stack = list(roots)
-            while stack:
-                cur = stack.pop()
-                if cur in reached:
-                    continue
-                reached.add(cur)
-                for tgts in out_edges.get(cur, {}).values():
-                    stack.extend(tgts)
-            for nid in node_ids:
-                if nid not in reached:
-                    warnings.append(f"节点 {nid!r} 不可达")
-
-        return {"ok": len(errors) == 0, "errors": errors, "warnings": warnings}
+        return validate_plan_graph(self.registry, plan, resources_config=resources_config)
 
     def run(
         self,
@@ -575,6 +81,8 @@ class GenericEngine:
         root_dir: Any = None,
         strict_vars: bool = False,
         allow_external_dataset: bool | None = None,
+        resume_from: dict[str, Any] | None = None,
+        on_checkpoint: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         plan_id = str(plan.get("id") or "custom")
         safe_id = re.sub(r"[^0-9A-Za-z_\-\u4e00-\u9fa5]+", "_", plan_id).strip("_") or "run"
@@ -613,11 +121,14 @@ class GenericEngine:
             "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }
 
+        merged_initial_vars = dict(initial_vars or {})
+        if isinstance(resume_from, dict) and isinstance(resume_from.get("vars"), dict):
+            merged_initial_vars = {**resume_from["vars"], **merged_initial_vars}
         ctx = RunContext(
             run_id=run_id,
             resources={},
             listeners=listeners or [],
-            initial_vars=initial_vars,
+            initial_vars=merged_initial_vars,
             interface_items=interface_items,
             cancel_token=tok,
             on_progress=on_progress,
@@ -625,6 +136,8 @@ class GenericEngine:
             env=str(env or "").strip(),
             registry=self.registry,
         )
+        setattr(ctx, "_resume_completed", dict((resume_from or {}).get("completed_nodes") or {}) if isinstance(resume_from, dict) else {})
+        setattr(ctx, "_on_checkpoint", on_checkpoint)
 
         # ---- Phase 0: 静态预检（无需连接外部资源） ----
         preflight = self.validate_plan(plan, resources_config=resources_config)
@@ -680,7 +193,11 @@ class GenericEngine:
                     inst.connect(cfg)
                     active_resources[name] = inst
                     ctx.resources[name] = inst
-                    ctx.resource_locks[name] = threading.RLock()
+                    if getattr(inst, "exclusive", False):
+                        from ..resource_locks import get_resource_lock_manager
+                        ctx.resource_locks[name] = get_resource_lock_manager().get_lock(inst.lock_key(cfg))
+                    else:
+                        ctx.resource_locks[name] = threading.RLock()
 
                 identities = {name: r.identity() for name, r in active_resources.items()}
                 manifest["resources"] = identities
@@ -809,6 +326,8 @@ class GenericEngine:
         total = len(records)
         if extra["error"]:
             exec_status = "error"
+        elif extra.get("timed_out"):
+            exec_status = "timed_out"
         elif extra["cancelled"]:
             exec_status = "cancelled"
         elif extra["truncated"]:
@@ -834,7 +353,10 @@ class GenericEngine:
             "duration_ms": round((time.perf_counter() - t_all) * 1000, 2),
             "config_changed_count": len(diff),
         }
-        if extra["cancelled"]:
+        if extra.get("timed_out"):
+            summary["timed_out"] = True
+            summary["cancel_reason"] = str(extra.get("timeout_reason") or ctx.cancel_token.reason)
+        elif extra["cancelled"]:
             summary["cancelled"] = True
             summary["cancel_reason"] = ctx.cancel_token.reason
         if extra["error"]:
@@ -907,29 +429,49 @@ class GenericEngine:
         def _br(tag: str) -> str:
             return f"{branch}/{tag}" if branch else tag
 
-        # ---- Setup ----
-        setup_failed = False
-        if plan.get("setup"):
-            s_recs, s_stop, s_trunc, s_conf = self._exec_once(
-                ctx, {"steps": plan["setup"]}, branch=_br("setup"), start_no=start_no + len(records),
-                max_steps=max(0, max_steps - len(records)), default_on_error="stop",
-                subflows=merged_subflows, call_depth=call_depth, ignore_cancel=ignore_cancel,
-                stop_event=stop_event, root_dir=root_dir, allow_external_dataset=allow_external_dataset,
-            )
-            records.extend(s_recs)
-            conflicts.extend(s_conf)
-            if s_stop or s_trunc or any(not record_ok(r) for r in s_recs):
-                setup_failed = True
-                aborted = True
-                truncated = truncated or s_trunc
+        # ---- 流程级总超时（plan.timeout_s）：派生子令牌，确保 teardown 仍可正常执行 ----
+        plan_timeout_raw = plan.get("timeout_s")
+        plan_timeout_s = float(plan_timeout_raw) if (plan_timeout_raw is not None and float(plan_timeout_raw) > 0) else 0.0
+        orig_cancel_tok = ctx.cancel_token
+        plan_cancel_tok: CancelToken | None = None
+        plan_timer: threading.Timer | None = None
+        plan_timed_out = threading.Event()
+        if plan_timeout_s > 0 and not ignore_cancel:
+            plan_cancel_tok = orig_cancel_tok.derive()
+            ctx.cancel_token = plan_cancel_tok
 
-        # ---- Main ----
+            def _on_plan_timeout() -> None:
+                plan_timed_out.set()
+                plan_cancel_tok.cancel(f"流程执行总超时 (>{plan_timeout_s}s)")
+
+            plan_timer = threading.Timer(plan_timeout_s, _on_plan_timeout)
+            plan_timer.daemon = True
+            plan_timer.start()
+
+        # ---- Setup & Main ----
+        setup_failed = False
         try:
+            if plan.get("setup"):
+                s_recs, s_stop, s_trunc, s_conf = self._exec_once(
+                    ctx, {"steps": plan["setup"]}, branch=_br("setup"), start_no=start_no + len(records),
+                    max_steps=max(0, max_steps - len(records)), default_on_error="stop",
+                    subflows=merged_subflows, call_depth=call_depth, ignore_cancel=ignore_cancel,
+                    stop_event=stop_event, root_dir=root_dir, allow_external_dataset=allow_external_dataset,
+                )
+                records.extend(s_recs)
+                conflicts.extend(s_conf)
+                if s_stop or s_trunc or any(not record_ok(r) for r in s_recs):
+                    setup_failed = True
+                    aborted = True
+                    truncated = truncated or s_trunc
             if not setup_failed:
                 if mode == "repeat":
                     repeat_cfg = plan.get("repeat") or {}
                     count = max(1, int(repeat_cfg.get("count", 1)))
                     interval_ms = max(0, int(repeat_cfg.get("interval_ms", 0)))
+                    fixed_rate = bool(repeat_cfg.get("fixed_rate", False))
+                    period_s = interval_ms / 1000.0
+                    next_deadline = time.perf_counter()
                     latencies: list[float] = []
                     for idx in range(1, count + 1):
                         if _is_cancelled():
@@ -956,11 +498,22 @@ class GenericEngine:
                             aborted = True
                             break
                         if interval_ms > 0 and idx < count:
-                            if not ignore_cancel and ctx.cancel_token.wait(interval_ms / 1000.0):
-                                cancelled = True
-                                break
-                            if ignore_cancel:
-                                time.sleep(interval_ms / 1000.0)
+                            if fixed_rate:
+                                next_deadline += period_s
+                                now = time.perf_counter()
+                                wait_s = next_deadline - now
+                                if wait_s < -period_s:
+                                    # 单轮超期超过完整周期：重置节拍基准，避免连续追赶爆发
+                                    next_deadline = now
+                                    wait_s = 0.0
+                            else:
+                                wait_s = period_s
+                            if wait_s > 0:
+                                if not ignore_cancel and ctx.cancel_token.wait(wait_s):
+                                    cancelled = True
+                                    break
+                                if ignore_cancel:
+                                    time.sleep(wait_s)
                     sl = sorted(latencies) or [0.0]
                     if extra_out is not None:
                         extra_out["repeat_stats"] = {
@@ -1025,6 +578,16 @@ class GenericEngine:
                     aborted = aborted or stop
                     truncated = truncated or trunc
         finally:
+            if plan_timer is not None:
+                plan_timer.cancel()
+            if plan_cancel_tok is not None:
+                if plan_timed_out.is_set():
+                    cancelled = True
+                    if extra_out is not None:
+                        extra_out["timed_out"] = True
+                        extra_out["timeout_reason"] = plan_cancel_tok.reason
+                plan_cancel_tok.detach()
+                ctx.cancel_token = orig_cancel_tok
             # ---- Teardown（始终执行，且不受 cancel 阻断） ----
             if plan.get("teardown"):
                 t_recs, _t_stop, _t_trunc, t_conf = self._exec_once(
@@ -1132,6 +695,8 @@ class GenericEngine:
                 rec["meta"] = redact_sensitive(rec["meta"])
             saved_files: list[str] = []
             per_att_saved: list[str] = []
+            if getattr(res, "views", None):
+                rec["views"] = [dict(v) for v in res.views if isinstance(v, dict)]
             for att in res.attachments:
                 att_saved = target_ctx.emit_attachment(att, step_no)
                 saved_files.extend(att_saved)
@@ -1144,6 +709,18 @@ class GenericEngine:
             target_ctx.emit_step(rec)
             for m in res.measurements:
                 target_ctx.emit_metric(m, step_no)
+            ckpt_cb = getattr(ctx, "_on_checkpoint", None)
+            if call_depth == 0 and callable(ckpt_cb) and not (isinstance(res.meta, dict) and res.meta.get("resumed")):
+                try:
+                    ckpt_cb({
+                        "step_seq": step_no,
+                        "node_id": nid,
+                        "next_port": res.next_port,
+                        "ok": res.ok,
+                        "vars": dict(target_ctx.vars),
+                    })
+                except Exception:
+                    pass
 
         def _merge_branch_vars(parent_ctx: RunContext, base_vars: dict[str, Any], branch_results: list[tuple[int, dict[str, Any]]]) -> None:
             written_by: dict[str, tuple[int, Any]] = {}
@@ -1347,6 +924,34 @@ class GenericEngine:
 
             # ---- 条件跳过：skip_if_undefined / when ----
             skip_reason = ""
+            resumed_map = getattr(ctx, "_resume_completed", None) if call_depth == 0 else None
+            if isinstance(resumed_map, dict) and nid in resumed_map:
+                saved_entry = resumed_map.get(nid) or {}
+                saved_port = str(saved_entry.get("next_port") or "out")
+                _emit_rec(
+                    v_ctx,
+                    nid,
+                    action,
+                    label,
+                    raw_params,
+                    StepResult(
+                        ok=True,
+                        actual="resumed (from checkpoint)",
+                        next_port=saved_port,
+                        meta={"skipped": True, "resumed": True},
+                    ),
+                    cur_branch,
+                )
+                edge_map = out_edges.get(nid, {})
+                next_tgts = edge_map.get(saved_port) or (edge_map.get("out") if saved_port != "out" else []) or []
+                _run_targets(
+                    v_ctx, next_tgts, cur_branch, depth + 1, from_nid=nid,
+                    parallel=bool(node.get("parallel", False)),
+                    max_workers=int(node.get("max_workers") or DEFAULT_MAX_PARALLEL_WORKERS),
+                    local_joined=local_joined, local_arrived=local_arrived, local_defer=local_defer,
+                )
+                return
+
             skip_cfg = node.get("skip_if_undefined")
             if skip_cfg:
                 if isinstance(skip_cfg, (list, tuple)):
@@ -1742,6 +1347,7 @@ class GenericEngine:
                     save_as = str(node.get("save_as") or params.get("save_as") or "").strip()
                     if save_as:
                         v_ctx.vars[save_as] = res.output_var
+                v_ctx.record_node_output(nid, res.output_var if res.output_var is not None else res.actual)
                 _emit_rec(v_ctx, nid, action, label, params, res, cur_branch)
                 if not res.is_ok and on_error == "stop":
                     with state_lock:
@@ -1890,6 +1496,7 @@ class GenericEngine:
                 save_as = str(node.get("save_as") or params.get("save_as") or "").strip()
                 if save_as:
                     v_ctx.vars[save_as] = res.output_var
+            v_ctx.record_node_output(nid, res.output_var if res.output_var is not None else res.actual)
 
             _emit_rec(v_ctx, nid, action, label, params, res, cur_branch)
 
@@ -1956,3 +1563,4 @@ class GenericEngine:
             max_workers=root_workers,
         )
         return records, state["stop"], state["truncated"], list(state["parallel_conflicts"])
+

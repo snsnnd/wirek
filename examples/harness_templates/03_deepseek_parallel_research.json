@@ -1,0 +1,211 @@
+{
+  "id": "harness_deepseek_parallel_research",
+  "name": "DeepSeek 并行多视角调研与结构化决策",
+  "description": "并行拆分事实核查、风险评估与本地记忆检索三个独立分支，control.merge 合流后由 deepseek-reasoner 输出结构化决策。",
+  "mode": "once",
+  "vars": {
+    "topic": "评估是否将核心批处理任务迁移到 Wirek 后台 Trigger 调度器",
+    "OPENAI_BASE_URL": "https://api.deepseek.com/v1",
+    "OPENAI_API_KEY": "{{DEEPSEEK_API_KEY}}"
+  },
+  "steps": [
+    {
+      "id": "branch_facts",
+      "action": "harness.model",
+      "label": "分支 A：收益与可行性分析（chat）",
+      "save_as": "facts_out",
+      "params": {
+        "provider": "openai",
+        "model": "deepseek-chat",
+        "system_prompt": "你只负责分析技术可行性、收益与实施路径，按 JSON Schema 输出。",
+        "prompt": "调研议题：{{topic}}",
+        "execute_tools": false,
+        "output_schema": {
+          "type": "object",
+          "required": [
+            "benefits",
+            "effort_level",
+            "key_steps"
+          ],
+          "properties": {
+            "benefits": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "effort_level": {
+              "type": "string",
+              "enum": [
+                "low",
+                "medium",
+                "high"
+              ]
+            },
+            "key_steps": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "branch_risks",
+      "action": "harness.model",
+      "label": "分支 B：反方风险与边界挑刺（chat）",
+      "save_as": "risks_out",
+      "params": {
+        "provider": "openai",
+        "model": "deepseek-chat",
+        "system_prompt": "你是红队评审，只负责找出故障模式、运维成本与回滚风险，按 JSON Schema 输出。",
+        "prompt": "请对以下议题做风险红队审查：{{topic}}",
+        "execute_tools": false,
+        "output_schema": {
+          "type": "object",
+          "required": [
+            "risks",
+            "mitigations"
+          ],
+          "properties": {
+            "risks": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "mitigations": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "branch_memory",
+      "action": "harness.memory",
+      "label": "分支 C：检索团队历史约束",
+      "save_as": "mem_out",
+      "params": {
+        "mode": "search",
+        "namespace": "architecture",
+        "query": "{{topic}}",
+        "top_k": 5,
+        "inject_to_context": false
+      }
+    },
+    {
+      "id": "merge_all",
+      "action": "control.merge",
+      "label": "合流三路结构化证据",
+      "save_as": "merged_evidence",
+      "params": {
+        "mode": "keyed"
+      }
+    },
+    {
+      "id": "synthesizer",
+      "action": "harness.model",
+      "label": "终审决策（deepseek-reasoner）",
+      "save_as": "decision",
+      "params": {
+        "provider": "openai",
+        "model": "deepseek-reasoner",
+        "system_prompt": "综合正方收益、反方风险和历史约束，做出可落地决策并严格按 JSON Schema 输出。",
+        "prompt": "议题：{{topic}}\n\n三方合流证据：\n{{merged_evidence}}",
+        "execute_tools": false,
+        "output_schema": {
+          "type": "object",
+          "required": [
+            "verdict",
+            "rationale",
+            "action_plan"
+          ],
+          "properties": {
+            "verdict": {
+              "type": "string",
+              "enum": [
+                "go",
+                "go_with_guardrails",
+                "no_go"
+              ]
+            },
+            "rationale": {
+              "type": "string"
+            },
+            "action_plan": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "schema_gate",
+      "action": "testing.schema_check",
+      "label": "终审输出契约校验",
+      "params": {
+        "data": "{{decision.data}}",
+        "schema": {
+          "type": "object",
+          "required": [
+            "verdict",
+            "rationale",
+            "action_plan"
+          ],
+          "properties": {
+            "verdict": {
+              "type": "string",
+              "enum": [
+                "go",
+                "go_with_guardrails",
+                "no_go"
+              ]
+            },
+            "rationale": {
+              "type": "string",
+              "minLength": 10
+            },
+            "action_plan": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "branch_facts",
+      "to": "merge_all"
+    },
+    {
+      "from": "branch_risks",
+      "to": "merge_all"
+    },
+    {
+      "from": "branch_memory",
+      "to": "merge_all"
+    },
+    {
+      "from": "merge_all",
+      "to": "synthesizer"
+    },
+    {
+      "from": "synthesizer",
+      "to": "schema_gate"
+    }
+  ]
+}

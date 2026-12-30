@@ -99,6 +99,7 @@ class StepResult:
     measurements: list[Metric] = field(default_factory=list)
     attachments: list[Attachment] = field(default_factory=list)
     meta: dict[str, Any] = field(default_factory=dict)
+    views: list[dict[str, Any]] = field(default_factory=list)
     sub_steps: list[dict[str, Any]] = field(default_factory=list)
     # 仅作入参兼容：旧外部插件仍可传 passed=，合并到唯一字段 ok，不存储第二个字段
     passed: InitVar[bool | None] = None
@@ -179,6 +180,12 @@ class ResourcePlugin(ABC):
     def drain_logs(self) -> list[str]:
         """拉取运行期间主动上报的日志（若有）。"""
         return []
+
+    def lock_key(self, config: dict[str, Any] | None = None) -> str:
+        """返回跨 Job 互斥锁键（exclusive=True 时由 ResourceLockManager 按该键全局串行化）。"""
+        from .resource_locks import derive_resource_lock_key
+
+        return derive_resource_lock_key(self.resource_type, config)
 
     def reset_on_timeout(self) -> None:
         """步骤超时后的安全清理/断开钩子，防止后续步骤复用已错乱的连接。"""

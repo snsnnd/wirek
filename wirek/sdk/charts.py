@@ -222,34 +222,69 @@ def bar_compare(
     return spec
 
 
+_CHART_VALIDATORS: dict[str, Any] = {}
+
+
+def register_chart_type(chart_type: str, validator: Any) -> None:
+    """注册图表类型校验器（支持第三方插件扩展自定义图表，如眼图、频谱图、时序图）。"""
+    ct = str(chart_type or "").strip().lower()
+    if not ct:
+        raise ValueError("chart_type 不能为空")
+    _CHART_VALIDATORS[ct] = validator
+
+
+def list_chart_types() -> list[str]:
+    """返回当前已注册的全部图表类型。"""
+    return sorted(_CHART_VALIDATORS.keys())
+
+
+def _validate_series_chart(spec: dict[str, Any]) -> list[str]:
+    issues: list[str] = []
+    series = spec.get("series")
+    vals = spec.get("values")
+    if not (isinstance(series, list) and len(series) > 0) and not (isinstance(vals, list) and len(vals) > 0):
+        issues.append("waveform/line 图表至少需要非空 series 或 values")
+    elif isinstance(series, list):
+        for idx, s in enumerate(series):
+            if not isinstance(s, dict):
+                issues.append(f"series[{idx}] 必须是 dict")
+                continue
+            sv = s.get("values") if s.get("values") is not None else s.get("data")
+            if not isinstance(sv, list) or len(sv) == 0:
+                issues.append(f"series[{idx}] 缺少非空 values 数值列表")
+    return issues
+
+
+def _validate_histogram_chart(spec: dict[str, Any]) -> list[str]:
+    if not isinstance(spec.get("values"), list) or len(spec["values"]) == 0:
+        return ["histogram 图表缺少非空 values 列表"]
+    return []
+
+
+def _validate_bar_chart(spec: dict[str, Any]) -> list[str]:
+    if not isinstance(spec.get("items"), list) or len(spec["items"]) == 0:
+        return ["bar 图表缺少非空 items 列表"]
+    return []
+
+
+register_chart_type("waveform", _validate_series_chart)
+register_chart_type("line", _validate_series_chart)
+register_chart_type("histogram", _validate_histogram_chart)
+register_chart_type("bar", _validate_bar_chart)
+
+
 def validate_chart(spec: Any) -> list[str]:
-    """校验图表字典是否符合标准图表协议，返回问题列表（空列表表示合规）。"""
+    """校验图表字典是否符合标准图表协议（按已注册图表类型动态分发），返回问题列表。"""
     issues: list[str] = []
     if not isinstance(spec, dict):
         return ["图表规格必须是 dict"]
-    ctype = str(spec.get("type") or "").lower()
-    if ctype not in ("waveform", "line", "histogram", "bar"):
-        issues.append(f"未知图表类型 type={ctype!r}（支持 waveform / line / histogram / bar）")
+    ctype = str(spec.get("type") or "").strip().lower()
+    validator = _CHART_VALIDATORS.get(ctype)
+    if validator is None:
+        supported = " / ".join(list_chart_types())
+        issues.append(f"未知图表类型 type={ctype!r}（支持 {supported}）")
     if not str(spec.get("title") or "").strip():
         issues.append("缺少 title 字段")
-
-    if ctype in ("waveform", "line"):
-        series = spec.get("series")
-        vals = spec.get("values")
-        if not (isinstance(series, list) and len(series) > 0) and not (isinstance(vals, list) and len(vals) > 0):
-            issues.append("waveform/line 图表至少需要非空 series 或 values")
-        elif isinstance(series, list):
-            for idx, s in enumerate(series):
-                if not isinstance(s, dict):
-                    issues.append(f"series[{idx}] 必须是 dict")
-                    continue
-                sv = s.get("values") if s.get("values") is not None else s.get("data")
-                if not isinstance(sv, list) or len(sv) == 0:
-                    issues.append(f"series[{idx}] 缺少非空 values 数值列表")
-    elif ctype == "histogram":
-        if not isinstance(spec.get("values"), list) or len(spec["values"]) == 0:
-            issues.append("histogram 图表缺少非空 values 列表")
-    elif ctype == "bar":
-        if not isinstance(spec.get("items"), list) or len(spec["items"]) == 0:
-            issues.append("bar 图表缺少非空 items 列表")
+    if validator is not None:
+        issues.extend(validator(spec))
     return issues

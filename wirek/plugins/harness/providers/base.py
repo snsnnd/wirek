@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import random
 import time
 import urllib.error
 import urllib.request
@@ -129,6 +130,8 @@ def with_retries(
     *,
     max_retries: int = 2,
     base_delay_s: float = 0.8,
+    max_delay_s: float = 16.0,
+    jitter_ratio: float = 0.2,
     cancel_token: Any = None,
 ) -> ModelTurnResult:
     last_exc: Exception | None = None
@@ -141,7 +144,9 @@ def with_retries(
             last_exc = exc
             if attempt >= max_retries:
                 break
-            delay = base_delay_s * (2 ** attempt)
+            raw_delay = min(max_delay_s, base_delay_s * (2 ** attempt))
+            jitter = raw_delay * max(0.0, float(jitter_ratio)) * random.random()
+            delay = raw_delay + jitter
             if cancel_token is not None and hasattr(cancel_token, "wait"):
                 if cancel_token.wait(delay):
                     raise RuntimeError("任务已取消") from exc

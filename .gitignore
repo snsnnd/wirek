@@ -26,7 +26,7 @@ Thumbs.db
 .idea/
 
 # Project-specific local data (source-only repo)
-projects/
+/projects/
 docs/*
 !docs/flow-authoring-guide.md
 profiles/
@@ -39,3 +39,6 @@ interfaces/
 # Harness local sessions & artifacts
 .harness/
 projects/*/.harness/
+
+# Local runtime SQLite state
+.wirek_runtime.db*

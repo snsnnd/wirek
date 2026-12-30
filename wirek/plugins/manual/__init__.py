@@ -14,35 +14,7 @@ from typing import Any
 
 from ...core.contracts import StepPlugin, StepResult
 from ...core.registry import PluginRegistry
-
-
-def _normalize_options(raw: Any) -> list[dict[str, str]]:
-    """把任意形式的 options（字符串数组、对象数组、JSON 字符串）统一为 [{value, label, description}]。"""
-    if raw is None or raw == "":
-        return []
-    if isinstance(raw, str):
-        s = raw.strip()
-        if not s:
-            return []
-        try:
-            parsed = json.loads(s)
-            raw = parsed
-        except Exception:
-            raw = [line.strip() for line in s.splitlines() if line.strip()]
-    if not isinstance(raw, list):
-        return []
-    out: list[dict[str, str]] = []
-    for idx, item in enumerate(raw):
-        if isinstance(item, dict):
-            val = str(item.get("value") if item.get("value") is not None else item.get("id") or item.get("label") or f"opt_{idx + 1}")
-            lbl = str(item.get("label") if item.get("label") is not None else item.get("title") or val)
-            desc = str(item.get("description") or item.get("desc") or "")
-            out.append({"value": val, "label": lbl, "description": desc})
-        else:
-            s = str(item).strip()
-            if s:
-                out.append({"value": s, "label": s, "description": ""})
-    return out
+from ...sdk.helpers import normalize_options as _normalize_options
 
 
 class ManualCheckStep(StepPlugin):
@@ -185,11 +157,10 @@ class ManualDecideStep(StepPlugin):
             }
             return StepResult(ok=True, actual=out, output_var=out, next_port="confirm", meta={"mode": "auto"})
 
-        # 2. Web 工作台挂起等待弹窗（通过 JobManager 注入到 cancel_token._request_input）
-        cancel_tok = getattr(ctx, "cancel_token", None)
-        req_fn = getattr(cancel_tok, "_request_input", None) if cancel_tok is not None else None
-        if callable(req_fn):
-            resp = req_fn(
+        # 2. Web 工作台挂起等待弹窗（优先使用核心 RunContext.request_input 公共接口）
+        req_method = getattr(ctx, "request_input", None)
+        if callable(req_method):
+            resp = req_method(
                 {
                     "kind": "manual.decide",
                     "title": title,
@@ -202,6 +173,27 @@ class ManualDecideStep(StepPlugin):
                 },
                 timeout_s=float(timeout_s),
             )
+        else:
+            cancel_tok = getattr(ctx, "cancel_token", None)
+            req_fn = getattr(cancel_tok, "_request_input", None) if cancel_tok is not None else None
+            resp = (
+                req_fn(
+                    {
+                        "kind": "manual.decide",
+                        "title": title,
+                        "message": message,
+                        "options": options,
+                        "allow_input": allow_input,
+                        "input_placeholder": input_placeholder,
+                        "confirm_label": confirm_label,
+                        "reject_label": reject_label,
+                    },
+                    timeout_s=float(timeout_s),
+                )
+                if callable(req_fn)
+                else {"unsupported": True}
+            )
+        if isinstance(resp, dict) and not resp.get("unsupported"):
             if not isinstance(resp, dict) or resp.get("cancelled"):
                 return StepResult(
                     ok=False,

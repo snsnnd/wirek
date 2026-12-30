@@ -21,6 +21,7 @@ from .steps import (
     HarnessContextStep,
     HarnessKitStep,
     HarnessMcpStep,
+    HarnessMemoryStep,
     HarnessModelStep,
     HarnessSkillStep,
 )
@@ -34,12 +35,27 @@ PACK_META = {
 
 
 def register(registry: PluginRegistry) -> None:
+    from wirek.sdk.views import register_view_type
+    from .extensions import build_harness_router, collect_harness_sessions_tree, register_harness_cli
+
     registry.register_step(HarnessAgentStep())
     registry.register_step(HarnessModelStep())
     registry.register_step(HarnessContextStep())
     registry.register_step(HarnessKitStep())
+    registry.register_step(HarnessMemoryStep())
     registry.register_step(HarnessSkillStep())
     registry.register_step(HarnessMcpStep())
+    registry.register_port_spec("cap", label="能力", position="top", tone="violet", dashed=False, description="挂载能力工具/Skill/MCP")
+    register_view_type(
+        "harness_chat",
+        label="Agent 对话与轨迹",
+        description="Harness Agent/Model 的对话回复、思考过程、工具调用轨迹与 Token 用量",
+    )
+    registry.register_port_spec("hook", label="钩子", position="top", tone="amber", dashed=True, description="挂载工具执行前/后拦截钩子")
+    registry.register_router_hook("harness_sessions_api", build_harness_router)
+    registry.register_cli_hook("harness_cli", register_harness_cli)
+    registry.register_project_tree_hook("harness_sessions", collect_harness_sessions_tree, pack_id="harness")
+    registry.register_watch_dir_hook("harness_sessions", ".harness/sessions", "*.json", pack_id="harness")
 
 
 __all__ = [
@@ -48,6 +64,7 @@ __all__ = [
     "HarnessModelStep",
     "HarnessContextStep",
     "HarnessKitStep",
+    "HarnessMemoryStep",
     "HarnessSkillStep",
     "HarnessMcpStep",
     "register",

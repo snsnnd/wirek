@@ -29,6 +29,11 @@ from wirek.core.engine import normalize_graph
 from wirek.core.utils import validate_params
 
 from .flow_runner import _load_plan, run_flow_by_id
+from .hooks import (
+    execute_hook_chain,
+    has_matching_tool_hooks as _has_matching_tool_hooks,
+    resolve_hook_spec,
+)
 from .state import append_system_block
 
 _AI_SLOT_RE = re.compile(r"^\{\{\s*ai(?:\s*:\s*(.*?))?\s*\}\}$", re.DOTALL)
@@ -62,8 +67,31 @@ READ_ARTIFACT_TOOL_DEF: dict[str, Any] = {
     "source": "builtin",
 }
 
+MOUNT_FLOW_TOOL_DEF: dict[str, Any] = {
+    "name": "harness_mount_flow",
+    "description": "将项目中已保存的子流程（例如刚通过 write_flow 创建的新流程）动态热挂载为当前 Agent 的原生工具，下一轮即可直接调用。",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "flow_id": {"type": "string", "description": "要动态挂载的子流程 ID"},
+            "tool_name": {"type": "string", "description": "可选自定义工具名（留空自动生成 flow_<id>）"},
+            "description": {"type": "string", "description": "可选工具描述（留空自动读取流程 description）"},
+        },
+        "required": ["flow_id"],
+    },
+    "source": "builtin",
+}
 
-def load_skill_doc(name: str, reg: Any, root_dir: Path) -> dict[str, str] | None:
+
+def load_skill_doc(name: str, reg: Any, root_dir: Path, project_id: str = "") -> dict[str, str] | None:
+    if project_id:
+        proj_file = root_dir / "projects" / project_id / "skills" / name / "SKILL.md"
+        if proj_file.is_file():
+            try:
+                raw = proj_file.read_text(encoding="utf-8-sig")
+                return {"name": name, "source": f"project:{project_id}", "description": "", "content": raw}
+            except Exception:
+                pass
     found = reg.get_skill(name)
     if found and found.get("content"):
         return {
@@ -183,23 +211,8 @@ def _compile_partial_tool_schema(step: Any, preset_params: dict[str, Any]) -> tu
 
 
 def _infer_hook_event(node: dict[str, Any], edge_meta: dict[str, Any] | None = None) -> str:
-    """推断挂在 hook 端口上的节点对应的钩子时机。"""
-    params = node.get("params") if isinstance(node.get("params"), dict) else {}
-    explicit = str(
-        node.get("hook_event")
-        or params.get("hook_event")
-        or (edge_meta or {}).get("hook_event")
-        or (edge_meta or {}).get("label")
-        or ""
-    ).strip().lower()
-    if explicit in ("before_model", "before_tool", "after_tool", "finish"):
-        return explicit
-    action = str(node.get("action") or "").strip().lower()
-    if action in ("manual.decide", "manual.check"):
-        return "before_tool"
-    if action.startswith("testing.") or action in ("shell.exec",):
-        return "finish"
-    return "before_tool"
+    """解析挂在 hook 端口上的节点对应的钩子时机（委托 hooks.resolve_hook_spec）。"""
+    return str(resolve_hook_spec(node, edge_meta)["event"])
 
 
 class CapabilityGraphRuntime:
@@ -285,13 +298,16 @@ class CapabilityGraphRuntime:
             nd = nodes.get(tid)
             if not isinstance(nd, dict):
                 continue
-            ev = _infer_hook_event(nd, edge_lookup.get((owner_nid, tid)))
+            spec = resolve_hook_spec(nd, edge_lookup.get((owner_nid, tid)))
+            ev = spec["event"]
             hook_item = {
                 "node_id": tid,
                 "action": str(nd.get("action") or ""),
                 "label": str(nd.get("label") or nd.get("action") or tid),
-                "params": copy.deepcopy(nd.get("params") or {}),
+                "params": spec["params"],
                 "event": ev,
+                "event_source": spec["event_source"],
+                "match_tools": spec["match_tools"],
             }
             if not any(h["node_id"] == tid and h["event"] == ev for h in self.hooks[ev]):
                 self.hooks[ev].append(hook_item)
@@ -574,12 +590,67 @@ class CapabilityGraphRuntime:
             self._sync_to_hctx()
         return newly
 
+    def mount_flow_tool(
+        self,
+        flow_id: str,
+        *,
+        tool_name: str = "",
+        description: str = "",
+    ) -> tuple[bool, dict[str, Any]]:
+        """运行时将指定子流程热挂载为当前 Agent 的原生 subflow_tool。"""
+        from wirek.flow_store import load_flow
+
+        fid = str(flow_id or "").strip()
+        if not fid:
+            return False, {"ok": False, "error": "flow_id 不能为空"}
+        try:
+            flow_obj = load_flow(fid, project_id=self.project_id or "default", root_dir=self.root_dir)
+        except Exception as exc:
+            return False, {"ok": False, "error": f"加载子流程 {fid!r} 失败: {exc}"}
+
+        raw_name = str(tool_name or "").strip() or f"flow_{fid}"
+        tname = re.sub(r"[^A-Za-z0-9_]+", "_", raw_name).strip("_") or "flow_tool"
+        desc = str(description or flow_obj.get("description") or flow_obj.get("name") or f"调用子流程 {fid}").strip()
+        entry_key = f"dynamic_flow::{tname}"
+        tool_def: dict[str, Any] = {
+            "name": tname,
+            "description": desc,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "vars": {"type": "object", "description": "传入子流程的变量键值对（可选）"},
+                },
+            },
+            "source": f"dynamic_flow:{fid}",
+        }
+        self.entries[entry_key] = {
+            "key": entry_key,
+            "kind": "subflow_tool",
+            "node_id": f"dyn_{tname}",
+            "action": "control.call_flow",
+            "label": str(flow_obj.get("name") or fid),
+            "params": {"flow_id": fid},
+            "tool_name": tname,
+            "tool_def": tool_def,
+        }
+        self.active_tool_map[tname] = entry_key
+        self.active_tool_defs = [d for d in self.active_tool_defs if d.get("name") != tname]
+        self.active_tool_defs.append(tool_def)
+        self._sync_to_hctx()
+        return True, {"ok": True, "flow_id": fid, "tool_name": tname, "description": desc, "unlocked": [tname]}
+
     def get_effective_tools(self) -> list[dict[str, Any]]:
         tools = list(self.active_tool_defs)
         if self.openable_map:
             tools.append(OPEN_TOOL_DEF)
         if self.hctx.get("artifacts"):
             tools.append(READ_ARTIFACT_TOOL_DEF)
+        if (
+            "write_flow" in self.active_tool_map
+            or "run_flow" in self.active_tool_map
+            or self.hctx.get("capabilities", {}).get("dynamic_mount_enabled")
+        ):
+            tools.append(MOUNT_FLOW_TOOL_DEF)
         return tools
 
     def build_directory_prompt(self) -> str:
@@ -620,6 +691,14 @@ class CapabilityGraphRuntime:
 
         if tname == "harness_read_artifact":
             return self._exec_read_artifact(targs)
+
+        if tname == "harness_mount_flow":
+            ok, obj = self.mount_flow_tool(
+                str(targs.get("flow_id") or ""),
+                tool_name=str(targs.get("tool_name") or ""),
+                description=str(targs.get("description") or ""),
+            )
+            return ok, obj, obj.get("unlocked", []) if isinstance(obj, dict) else []
 
         entry_key = self.active_tool_map.get(tname)
         if not entry_key or entry_key not in self.entries:
@@ -716,92 +795,22 @@ class CapabilityGraphRuntime:
         unlocked = self.unlock_downstream_of_tool(tname) if ok_flag else []
         return ok_flag, result_obj, unlocked
 
+    def has_matching_tool_hooks(self, tool_names: list[str], *, event: str | None = None) -> bool:
+        """检查给定工具列表中是否存在至少一个命中 before_tool/after_tool 钩子的工具。"""
+        return _has_matching_tool_hooks(self.hooks, tool_names, event=event)
+
     def run_hooks(self, event: str, extra_vars: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
-        """顺序执行挂在 `hook` 端口下对应事件的所有钩子节点/子流程（链式）。"""
-        chain = self.hooks.get(event) or []
-        if not chain:
-            return True, "", {}
-
-        merged_patch: dict[str, Any] = {}
-        for h in chain:
-            nid = h.get("node_id") or ""
-            action = h.get("action") or ""
-            label = h.get("label") or action
-            params = copy.deepcopy(h.get("params") or {})
-
-            self._emit_node_progress(nid, "start", action=action, label=label)
-            t0 = time.perf_counter()
-            ok_flag = True
-            actual_dict: dict[str, Any] = {}
-            err_msg = ""
-            try:
-                if action == "control.call_flow":
-                    fid = str(params.get("flow_id") or "").strip()
-                    hr = run_flow_by_id(
-                        fid,
-                        ctx=self.ctx,
-                        root_dir=self.root_dir,
-                        project_id=self.project_id,
-                        registry=self.reg,
-                        extra_vars=extra_vars,
-                    )
-                    ok_flag = bool(hr.get("ok"))
-                    actual_dict = hr.get("last_actual") if isinstance(hr.get("last_actual"), dict) else {}
-                    err_msg = str(hr.get("error") or "")
-                elif self.reg.has_step(action):
-                    # 临时把 hook_* 变量注入 ctx.vars 供模板插值
-                    vars_map = getattr(self.ctx, "vars", None)
-                    saved_keys: dict[str, Any] = {}
-                    if isinstance(vars_map, dict):
-                        for k, v in extra_vars.items():
-                            if k in vars_map:
-                                saved_keys[k] = vars_map[k]
-                            vars_map[k] = v
-                    try:
-                        interp_params = self.ctx.interpolate(params) if hasattr(self.ctx, "interpolate") else params
-                        if hasattr(self.ctx, "call") and getattr(self.ctx, "registry", None) is not None:
-                            sres: StepResult = self.ctx.call(action, interp_params)
-                        else:
-                            sres = self.reg.get_step(action).execute(self.ctx, interp_params)
-                        ok_flag = bool(sres.ok)
-                        actual_dict = sres.actual if isinstance(sres.actual, dict) else {}
-                        err_msg = str(sres.error or "")
-                    finally:
-                        if isinstance(vars_map, dict):
-                            for k in extra_vars:
-                                if k in saved_keys:
-                                    vars_map[k] = saved_keys[k]
-                                else:
-                                    vars_map.pop(k, None)
-            except Exception as exc:
-                ok_flag = False
-                err_msg = str(exc)
-            finally:
-                dur_ms = round((time.perf_counter() - t0) * 1000, 2)
-                self._emit_node_progress(nid, "end", action=action, label=label, ok=ok_flag, duration_ms=dur_ms, actual=actual_dict)
-
-            rejected = (
-                not ok_flag
-                or str(actual_dict.get("action") or "").lower() == "reject"
-                or str(actual_dict.get("decision") or "").lower() in ("reject", "deny", "block")
-                or actual_dict.get("allow") is False
-                or actual_dict.get("approved") is False
-            )
-            reason = str(
-                actual_dict.get("reason")
-                or actual_dict.get("feedback")
-                or actual_dict.get("comment")
-                or err_msg
-                or ""
-            ).strip()
-            if isinstance(actual_dict.get("modified_args"), dict):
-                merged_patch["modified_args"] = actual_dict["modified_args"]
-            if isinstance(actual_dict.get("modified_output"), str):
-                merged_patch["modified_output"] = actual_dict["modified_output"]
-            if rejected:
-                return False, reason, merged_patch
-
-        return True, "", merged_patch
+        """顺序执行挂在 `hook` 端口下对应事件的所有钩子节点/子流程（工具钩子按 match_tools 选择性触发）。"""
+        return execute_hook_chain(
+            self.hooks.get(event) or [],
+            event,
+            extra_vars,
+            ctx=self.ctx,
+            reg=self.reg,
+            root_dir=self.root_dir,
+            project_id=self.project_id,
+            emit_progress=self._emit_node_progress,
+        )
 
     def _exec_read_artifact(self, targs: dict[str, Any]) -> tuple[bool, Any, list[str]]:
         art_id = str(targs.get("artifact_id") or "").strip()

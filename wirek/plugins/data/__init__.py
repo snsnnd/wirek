@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+from ...sdk.views import table_view
+
 import csv
 import json
 from pathlib import Path
@@ -207,10 +209,16 @@ class DataLoadFileStep(StepPlugin):
             else:
                 actual = data
 
+            views = (
+                [table_view(data[:200], columns=columns if 'columns' in locals() else None, title=p.name, total=len(data))]
+                if isinstance(data, list) and data and isinstance(data[0], dict)
+                else []
+            )
             return StepResult(
                 ok=True,
                 actual=actual,
                 output_var=data,
+                views=views,
                 metrics=metrics,
                 meta={"path": str(p), "format": fmt, "columns": columns},
             )

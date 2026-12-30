@@ -16,13 +16,9 @@ from wirek.core import (
     StepResult,
     get_default_registry,
 )
-from wirek.plugins.logic import (
-    LogicScriptStep,
-    action,
-    infer_params_schema,
-    load_project_scripts,
-    port,
-)
+from wirek.plugins.logic import LogicScriptStep, load_project_scripts
+from wirek.sdk import action, port
+from wirek.sdk.action import infer_params_schema
 
 
 class _EchoStep(StepPlugin):
@@ -239,7 +235,7 @@ class TestLogicPluginAndBus(unittest.TestCase):
             sdir = Path(td) / "scripts"
             sdir.mkdir()
             (sdir / "biz_calc.py").write_text(
-                "from wirek.plugins.logic import action\n\n"
+                "from wirek.sdk import action\n\n"
                 "@action('biz.add', label='加法计算', group='业务')\n"
                 "def add_nums(ctx, a: int, b: int = 10) -> int:\n"
                 "    '''计算两数之和'''\n"
@@ -273,7 +269,7 @@ class TestLogicPluginAndBus(unittest.TestCase):
             sdir_a = root / "projects" / "proj_a" / "scripts"
             self.assertTrue(sdir_a.is_dir())
             (sdir_a / "good.py").write_text(
-                "from wirek.plugins.logic import action\n\n"
+                "from wirek.sdk import action\n\n"
                 "@action('proj_a.double', label='翻倍')\n"
                 "def dbl(ctx, x: int) -> int:\n"
                 "    return x * 2\n",
@@ -311,7 +307,7 @@ class TestLogicPluginAndBus(unittest.TestCase):
             save_project(root, {"id": "alpha", "name": "Alpha", "enabled_plugins": ["control", "logic", "reporters"]})
             save_project(root, {"id": "beta", "name": "Beta", "enabled_plugins": ["control", "logic", "reporters"]})
             (root / "projects" / "alpha" / "scripts" / "calc.py").write_text(
-                "from wirek.plugins.logic import action\n\n"
+                "from wirek.sdk import action\n\n"
                 "@action('alpha.mul', label='乘法')\n"
                 "def mul(ctx, a: int, b: int = 3) -> int:\n"
                 "    return a * b\n",
@@ -439,7 +435,7 @@ class TestLogicPluginAndBus(unittest.TestCase):
 
                 # 保存合法脚本并返回自动推导的 actions_meta
                 code_v1 = (
-                    "from wirek.plugins.logic import action\n\n"
+                    "from wirek.sdk import action\n\n"
                     "@action('demo.square', label='求平方')\n"
                     "def sq(ctx, n: int) -> int:\n"
                     "    return n * n\n"
