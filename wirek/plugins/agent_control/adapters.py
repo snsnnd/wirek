@@ -114,6 +114,13 @@ def build_agent_spec(
     mcp_config_path: str = "",
     resume_session_id: str = "",
     plain_fallback: bool = False,
+    allowed_tools: list[str] | None = None,
+    disallowed_tools: list[str] | None = None,
+    effort: str = "",
+    fallback_model: str = "",
+    json_schema: Any = None,
+    add_dirs: list[str] | None = None,
+    strict_mcp: bool = False,
 ) -> AgentCliSpec:
     kind = str(harness or "claude").strip().lower()
     extras = [str(x) for x in (extra_args or []) if str(x)]
@@ -137,6 +144,28 @@ def build_agent_spec(
             argv.extend(["--permission-mode", permission_mode])
         if mcp_config_path:
             argv.extend(["--mcp-config", mcp_config_path])
+        if strict_mcp:
+            argv.append("--strict-mcp-config")
+        if allowed_tools:
+            clean_at = [str(x).strip() for x in allowed_tools if str(x).strip()]
+            if clean_at:
+                argv.extend(["--allowedTools", *clean_at])
+        if disallowed_tools:
+            clean_dt = [str(x).strip() for x in disallowed_tools if str(x).strip()]
+            if clean_dt:
+                argv.extend(["--disallowedTools", *clean_dt])
+        if effort:
+            argv.extend(["--effort", str(effort).strip()])
+        if fallback_model:
+            argv.extend(["--fallback-model", str(fallback_model).strip()])
+        if json_schema:
+            schema_str = json.dumps(json_schema, ensure_ascii=False) if isinstance(json_schema, (dict, list)) else str(json_schema).strip()
+            if schema_str:
+                argv.extend(["--json-schema", schema_str])
+        if add_dirs:
+            clean_dirs = [str(d).strip() for d in add_dirs if str(d).strip()]
+            if clean_dirs:
+                argv.extend(["--add-dir", *clean_dirs])
         argv.extend(extras)
         # 通过 stdin 传入 prompt，避免 Windows cmd.exe 解析 < > | & 及命令行长度限制
         return AgentCliSpec(argv=argv, stdin_text=prompt, binary=argv[0], streaming=not plain_fallback)
@@ -421,10 +450,25 @@ class StreamEventAccumulator:
                 text = _THINK_TAG_RE.sub("", text).strip()
 
         data: Any = None
-        if str(output_format or "text").strip().lower() == "json":
-            data = extract_json_payload(text)
-        elif self.structured_output is not None:
+        if self.structured_output is not None:
             data = self.structured_output
+        elif str(output_format or "text").strip().lower() == "json":
+            data = extract_json_payload(text)
+
+        # 标准化 Claude Code 缓存 Token 字段，让 UI 统一的「缓存 XX%」和总 Token 统计生效
+        norm_usage = dict(self.usage) if isinstance(self.usage, dict) else {}
+        if norm_usage:
+            cache_read = int(norm_usage.get("cache_read_input_tokens") or 0)
+            cache_create = int(norm_usage.get("cache_creation_input_tokens") or 0)
+            raw_in = int(norm_usage.get("input_tokens") or 0)
+            raw_out = int(norm_usage.get("output_tokens") or 0)
+            if (cache_read > 0 or cache_create > 0) and "cached_tokens" not in norm_usage:
+                eff_in = raw_in + cache_read + cache_create
+                norm_usage["cached_tokens"] = cache_read
+                norm_usage["input_tokens"] = eff_in
+                norm_usage.setdefault("total_tokens", eff_in + raw_out)
+            elif "total_tokens" not in norm_usage and (raw_in > 0 or raw_out > 0):
+                norm_usage["total_tokens"] = raw_in + raw_out
 
         return {
             "text": text,
@@ -433,7 +477,7 @@ class StreamEventAccumulator:
             "actions": self.actions,
             "trace": self.trace,
             "session_id": self.session_id,
-            "usage": self.usage,
+            "usage": norm_usage,
         }
 
 

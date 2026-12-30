@@ -13,6 +13,7 @@ import hmac
 import json
 import smtplib
 import ssl
+import tempfile
 import threading
 import time
 import urllib.error

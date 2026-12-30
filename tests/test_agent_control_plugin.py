@@ -152,6 +152,40 @@ class AgentControlPluginTests(unittest.TestCase):
         fb = build_agent_spec("claude", prompt="hi", plain_fallback=True)
         self.assertNotIn("stream-json", fb.argv)
 
+    def test_claude_native_flags_and_usage_normalization(self):
+        spec = build_agent_spec(
+            "claude",
+            prompt="audit",
+            allowed_tools=["Read", "Grep"],
+            disallowed_tools=["Bash"],
+            effort="medium",
+            fallback_model="claude-haiku",
+            json_schema={"type": "object", "properties": {"score": {"type": "integer"}}, "required": ["score"]},
+            add_dirs=["/tmp/extra"],
+            strict_mcp=True,
+        )
+        self.assertEqual(spec.stdin_text, "audit")
+        self.assertIn("--allowedTools", spec.argv)
+        self.assertIn("--disallowedTools", spec.argv)
+        self.assertIn("--effort", spec.argv)
+        self.assertIn("--fallback-model", spec.argv)
+        self.assertIn("--json-schema", spec.argv)
+        self.assertIn("--add-dir", spec.argv)
+        self.assertIn("--strict-mcp-config", spec.argv)
+
+        raw = json.dumps({
+            "type": "result",
+            "session_id": "s_cc",
+            "result": "fallback text",
+            "structured_output": {"score": 95},
+            "usage": {"input_tokens": 100, "cache_read_input_tokens": 300, "output_tokens": 20},
+        })
+        parsed = parse_agent_output("claude", raw, output_format="json")
+        self.assertEqual(parsed["data"], {"score": 95})
+        self.assertEqual(parsed["usage"]["cached_tokens"], 300)
+        self.assertEqual(parsed["usage"]["input_tokens"], 400)
+        self.assertEqual(parsed["usage"]["total_tokens"], 420)
+
 
 if __name__ == "__main__":
     unittest.main()

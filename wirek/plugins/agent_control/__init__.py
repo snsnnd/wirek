@@ -425,6 +425,53 @@ class AgentControlRunStep(StepPlugin):
                 "title": "附加环境变量（可选）",
                 "default": {},
             },
+            # ── 高级硬边界控制（默认折叠，Claude Code 原生参数） ──
+            "allowed_tools": {
+                "type": "array",
+                "title": "工具白名单 (--allowedTools)",
+                "items": {"type": "string"},
+                "x_advanced": True,
+                "default": [],
+            },
+            "disallowed_tools": {
+                "type": "array",
+                "title": "工具黑名单 (--disallowedTools)",
+                "items": {"type": "string"},
+                "x_advanced": True,
+                "default": [],
+            },
+            "effort": {
+                "type": "string",
+                "title": "推理力度 (--effort)",
+                "enum": ["", "low", "medium", "high"],
+                "x_advanced": True,
+                "default": "",
+            },
+            "fallback_model": {
+                "type": "string",
+                "title": "降级模型 (--fallback-model)",
+                "x_advanced": True,
+                "default": "",
+            },
+            "json_schema": {
+                "type": "object",
+                "title": "结构化输出 Schema (--json-schema)",
+                "x_advanced": True,
+                "default": {},
+            },
+            "add_dirs": {
+                "type": "array",
+                "title": "附加访问目录 (--add-dir)",
+                "items": {"type": "string"},
+                "x_advanced": True,
+                "default": [],
+            },
+            "strict_mcp": {
+                "type": "boolean",
+                "title": "仅使用注入的 MCP (--strict-mcp-config)",
+                "x_advanced": True,
+                "default": False,
+            },
         },
         "required": ["prompt"],
     }
@@ -791,6 +838,13 @@ class AgentControlRunStep(StepPlugin):
                 command=command,
                 mcp_config_path=mcp_config_path,
                 resume_session_id=resume_session_id,
+                allowed_tools=params.get("allowed_tools") if isinstance(params.get("allowed_tools"), list) else None,
+                disallowed_tools=params.get("disallowed_tools") if isinstance(params.get("disallowed_tools"), list) else None,
+                effort=str(params.get("effort") or "").strip(),
+                fallback_model=str(params.get("fallback_model") or "").strip(),
+                json_schema=params.get("json_schema") or None,
+                add_dirs=params.get("add_dirs") if isinstance(params.get("add_dirs"), list) else None,
+                strict_mcp=bool(params.get("strict_mcp", False)),
             )
 
             if not spec.binary or (not Path(spec.binary).is_file() and shutil.which(spec.binary) is None):
