@@ -426,6 +426,54 @@ class TestHarnessUpgrades(unittest.TestCase):
             self.assertTrue(delete_session(root, "p1", "root_s", cascade_children=True))
             self.assertEqual(list_session_summaries(root, "p1"), [])
 
+    def test_session_overrides_persist_without_touching_flow_or_messages(self) -> None:
+        from wirek.plugins.harness.state import (
+            list_session_summaries,
+            load_session_detail,
+            save_session_context,
+            update_session_overrides,
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            storage_dir = root / "projects" / "p1" / ".harness"
+            save_session_context(
+                {
+                    "schema": "harness.context.v2",
+                    "session_id": "ses_ov",
+                    "system": [],
+                    "messages": [{"role": "user", "content": "hello"}],
+                    "artifacts": {},
+                    "capabilities": {},
+                    "meta": {"flow_id": "demo_flow", "turns": 1, "persisted": True},
+                },
+                storage_dir,
+            )
+            res = update_session_overrides(
+                root,
+                "p1",
+                "ses_ov",
+                env_override="deepseek",
+                vars_override={"workspace_dir": "D:\\hub"},
+            )
+            self.assertIsNotNone(res)
+            self.assertEqual(res["env_override"], "deepseek")
+            self.assertEqual(res["vars_override"], {"workspace_dir": "D:\\hub"})
+
+            detail = load_session_detail(root, "p1", "ses_ov")
+            self.assertEqual(detail["env_override"], "deepseek")
+            self.assertEqual(detail["vars_override"], {"workspace_dir": "D:\\hub"})
+            self.assertEqual(len(detail["messages"]), 1)
+
+            sums = {s["session_id"]: s for s in list_session_summaries(root, "p1")}
+            self.assertEqual(sums["ses_ov"]["env_override"], "deepseek")
+            self.assertEqual(sums["ses_ov"]["vars_override"], {"workspace_dir": "D:\\hub"})
+
+            # Clear overrides cleanly
+            cleared = update_session_overrides(root, "p1", "ses_ov", env_override="", vars_override={})
+            self.assertEqual(cleared["env_override"], "")
+            self.assertEqual(cleared["vars_override"], {})
+
 
 if __name__ == "__main__":
     unittest.main()

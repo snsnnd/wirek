@@ -224,6 +224,8 @@ export interface HarnessSessionSummary {
   flow_id?: string;
   parent_session_id?: string;
   role_label?: string;
+  env_override?: string;
+  vars_override?: Record<string, any>;
   usage?: Record<string, any>;
   updated_at?: string;
   mtime?: number;
@@ -338,6 +340,15 @@ export const api = {
     req<{ ok: boolean; session_id: string }>(
       `/api/projects/${encodeURIComponent(pid)}/harness/sessions/${encodeURIComponent(sessionId)}${cascade ? "?cascade=true" : ""}`,
       { method: "DELETE" }
+    ),
+  updateHarnessSessionOverrides: (
+    pid: string,
+    sessionId: string,
+    payload: { env_override?: string | null; vars_override?: Record<string, any> | null }
+  ) =>
+    req<{ ok: boolean; session_id: string; env_override: string; vars_override: Record<string, any> }>(
+      `/api/projects/${encodeURIComponent(pid)}/harness/sessions/${encodeURIComponent(sessionId)}`,
+      { method: "PATCH", body: JSON.stringify(payload) }
     ),
   renameItem: (pid: string, kind: "flow" | "script" | "env", oldId: string, newId: string) =>
     req<{ ok: boolean; kind: string; old_id: string; new_id: string }>(

@@ -19,6 +19,8 @@ export interface FlowSettingsPopoverProps {
   setVarsDraft: React.Dispatch<React.SetStateAction<string>>;
   varsError: string;
   setVarsError: React.Dispatch<React.SetStateAction<string>>;
+  sessionModeId?: string | null;
+  onSessionVarsChange?: (nextVars: Record<string, any>) => void;
   onClose: () => void;
 }
 
@@ -37,11 +39,22 @@ export const FlowSettingsPopover: React.FC<FlowSettingsPopoverProps> = ({
   setVarsDraft,
   varsError,
   setVarsError,
+  sessionModeId = null,
+  onSessionVarsChange,
   onClose,
 }) => (
   <div className="absolute top-14 left-3 z-30 w-88 max-h-[calc(100vh-120px)] overflow-y-auto bg-white border border-zinc-200 rounded-xl shadow-xl p-4 space-y-3">
     <div className="flex items-center justify-between">
-      <div className="text-xs font-semibold text-zinc-900">流程设置</div>
+      <div className="flex items-center gap-2 min-w-0">
+        <div className="text-xs font-semibold text-zinc-900 shrink-0">
+          {sessionModeId ? "会话参数覆盖" : "流程设置"}
+        </div>
+        {sessionModeId && (
+          <span className="px-1.5 py-0.5 rounded bg-violet-50 border border-violet-200 text-violet-700 font-mono text-[10px] truncate max-w-[140px]">
+            {sessionModeId}
+          </span>
+        )}
+      </div>
       <button
         type="button"
         onClick={onClose}
@@ -50,6 +63,11 @@ export const FlowSettingsPopover: React.FC<FlowSettingsPopoverProps> = ({
         <X className="w-3.5 h-3.5" />
       </button>
     </div>
+    {sessionModeId && (
+      <div className="px-2.5 py-1.5 rounded-lg bg-violet-50/70 border border-violet-200/80 text-[10.5px] text-violet-800 leading-relaxed">
+        当前处于会话模式：变量修改仅保存到 <span className="font-mono">{sessionModeId}</span>，不会改动 Flow 模板。如需修改共享流程，请直接点击左侧 <span className="font-mono">flows/</span>。
+      </div>
+    )}
     <div className="space-y-1.5">
       <label className="text-[11px] text-zinc-500">启动节点并发上限 (max_workers)</label>
       <div className="flex items-center gap-2">
@@ -254,7 +272,9 @@ export const FlowSettingsPopover: React.FC<FlowSettingsPopoverProps> = ({
     </div>
     <div className="space-y-1">
       <div className="flex items-center justify-between">
-        <label className="text-[11px] text-zinc-500">初始变量 (vars JSON)</label>
+        <label className="text-[11px] text-zinc-500">
+          {sessionModeId ? "会话变量 (vars JSON · 仅存本会话)" : "初始变量 (vars JSON)"}
+        </label>
         {varsError && <span className="text-[10px] text-rose-500">{varsError}</span>}
       </div>
       <textarea
@@ -267,8 +287,12 @@ export const FlowSettingsPopover: React.FC<FlowSettingsPopoverProps> = ({
             const parsed = raw.trim() ? JSON.parse(raw) : {};
             if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
               setVarsError("");
-              setDirty(true);
-              setFlowDoc((d) => (d ? { ...d, vars: parsed } : d));
+              if (sessionModeId && onSessionVarsChange) {
+                onSessionVarsChange(parsed);
+              } else {
+                setDirty(true);
+                setFlowDoc((d) => (d ? { ...d, vars: parsed } : d));
+              }
             } else {
               setVarsError("需为 JSON 对象");
             }

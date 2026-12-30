@@ -37,7 +37,13 @@ from .state import (
     list_session_summaries,
     load_session_detail,
     rename_session,
+    update_session_overrides,
 )
+
+
+class PatchHarnessSessionReq(BaseModel):
+    env_override: str | None = None
+    vars_override: dict[str, Any] | None = None
 
 _SIWC_PENDING_LOCK = threading.Lock()
 _SIWC_PENDING_SESSIONS: dict[str, dict[str, Any]] = {}
@@ -188,6 +194,24 @@ def build_harness_router(api_ctx: dict[str, Any]) -> APIRouter:
             if result is None:
                 raise HTTPException(404, f"会话不存在: {session_id}")
             _update_flow_session_refs(project_id, result["old_id"], result["new_id"], flow_store)
+            return {"ok": True, **result}
+        except HTTPException:
+            raise
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @router.patch("/api/projects/{project_id}/harness/sessions/{session_id}")
+    def api_harness_session_patch(project_id: str, session_id: str, req: PatchHarnessSessionReq):
+        try:
+            result = update_session_overrides(
+                root_dir_fn(),
+                project_id,
+                session_id,
+                env_override=req.env_override,
+                vars_override=req.vars_override,
+            )
+            if result is None:
+                raise HTTPException(404, f"会话不存在: {session_id}")
             return {"ok": True, **result}
         except HTTPException:
             raise

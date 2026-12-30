@@ -324,6 +324,8 @@ def _session_summary_from_file(fp: Path) -> dict[str, Any] | None:
         "flow_id": str(meta.get("flow_id") or ""),
         "parent_session_id": str(meta.get("parent_session_id") or ""),
         "role_label": str(meta.get("role_label") or ""),
+        "env_override": str(meta.get("env_override") or ""),
+        "vars_override": dict(meta.get("vars_override")) if isinstance(meta.get("vars_override"), dict) else {},
         "usage": usage,
         "updated_at": updated_at,
         "mtime": mtime,
@@ -380,6 +382,12 @@ def load_session_detail(root_dir: Path, project_id: str, session_id: str) -> dic
         "flow_id": str((ctx.get("meta") or {}).get("flow_id") or summary.get("flow_id") or ""),
         "parent_session_id": str((ctx.get("meta") or {}).get("parent_session_id") or summary.get("parent_session_id") or ""),
         "role_label": str((ctx.get("meta") or {}).get("role_label") or summary.get("role_label") or ""),
+        "env_override": str((ctx.get("meta") or {}).get("env_override") or summary.get("env_override") or ""),
+        "vars_override": (
+            dict((ctx.get("meta") or {}).get("vars_override"))
+            if isinstance((ctx.get("meta") or {}).get("vars_override"), dict)
+            else dict(summary.get("vars_override") or {})
+        ),
         "usage": (ctx.get("meta") or {}).get("usage") or {},
         "system": ctx.get("system") or [],
         "messages": ctx.get("messages") or [],
@@ -460,4 +468,67 @@ def rename_session(root_dir: Path, project_id: str, old_id: str, new_id: str) ->
     if new_fp != old_fp:
         old_fp.unlink(missing_ok=True)
     return {"old_id": old_sid, "new_id": new_sid, "session_id": new_sid}
+
+
+def update_session_overrides(
+    root_dir: Path,
+    project_id: str,
+    session_id: str,
+    *,
+    env_override: str | None = None,
+    vars_override: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """仅更新会话级 env_override / vars_override（不触碰 messages 与 Flow YAML）。"""
+    sid = _validate_session_name(session_id)
+    target: Path | None = None
+    for sdir in _session_search_dirs(root_dir, project_id):
+        cand = sdir / f"{sid}.json"
+        if cand.is_file():
+            target = cand
+            break
+    if target is None:
+        return None
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except Exception as e:
+        raise ValueError(f"会话文件解析失败: {e}") from e
+    if not isinstance(raw, dict):
+        raise ValueError("会话文件内容非法")
+    meta = raw.setdefault("meta", {})
+    if not isinstance(meta, dict):
+        meta = {}
+        raw["meta"] = meta
+    if env_override is not None:
+        clean_env = str(env_override).strip()
+        if clean_env:
+            meta["env_override"] = clean_env
+        else:
+            meta.pop("env_override", None)
+    if vars_override is not None:
+        if not isinstance(vars_override, dict):
+            raise ValueError("vars_override 必须是 JSON 对象")
+        if vars_override:
+            meta["vars_override"] = dict(vars_override)
+        else:
+            meta.pop("vars_override", None)
+    if isinstance(raw.get("context"), dict):
+        cmeta = raw["context"].setdefault("meta", {})
+        if isinstance(cmeta, dict):
+            if env_override is not None:
+                clean_env = str(env_override).strip()
+                if clean_env:
+                    cmeta["env_override"] = clean_env
+                else:
+                    cmeta.pop("env_override", None)
+            if vars_override is not None:
+                if vars_override:
+                    cmeta["vars_override"] = dict(vars_override)
+                else:
+                    cmeta.pop("vars_override", None)
+    target.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {
+        "session_id": str(raw.get("session_id") or sid),
+        "env_override": str(meta.get("env_override") or ""),
+        "vars_override": dict(meta.get("vars_override")) if isinstance(meta.get("vars_override"), dict) else {},
+    }
 

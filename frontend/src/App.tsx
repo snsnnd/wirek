@@ -1094,6 +1094,7 @@ export function App() {
                   onSelectEnv={setActiveEnv}
                   scriptActionMap={scriptActionMap}
                   harnessSessions={tree?.harness_sessions || []}
+                  activeSessionId={tabSessions[activeTab.key] || null}
                   harnessLoadRequest={harnessLoadRequest}
                   harnessNewSessionRequest={harnessNewSessionRequest}
                   pendingInsertSubflow={pendingInsertSubflow}

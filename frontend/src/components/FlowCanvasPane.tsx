@@ -101,6 +101,7 @@ export interface FlowCanvasPaneProps {
   onSelectEnv: (env: string) => void;
   scriptActionMap: Record<string, string>;
   harnessSessions?: HarnessSessionSummary[];
+  activeSessionId?: string | null;
   harnessLoadRequest?: { flowId: string; sessionId: string; seq: number } | null;
   harnessNewSessionRequest?: { flowId: string; seq: number } | null;
   pendingInsertSubflow: { flow: FlowListItem; seq: number } | null;
@@ -130,6 +131,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   onSelectEnv,
   scriptActionMap,
   harnessSessions = [],
+  activeSessionId = null,
   harnessLoadRequest = null,
   harnessNewSessionRequest = null,
   pendingInsertSubflow,
@@ -176,6 +178,24 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   });
   const [pinnedDockOpen, setPinnedDockOpen] = useState<boolean>(false);
   const [pinnedCols, setPinnedCols] = useState<1 | 2>(1);
+  const [sessionEnvOverride, setSessionEnvOverride] = useState<string>("");
+  const [sessionVarsOverride, setSessionVarsOverride] = useState<Record<string, any>>({});
+  const effectiveVars = useMemo(
+    () =>
+      activeSessionId
+        ? { ...(flowDoc?.vars || {}), ...sessionVarsOverride }
+        : (flowDoc?.vars || {}),
+    [activeSessionId, flowDoc?.vars, sessionVarsOverride]
+  );
+
+  useEffect(() => {
+    if (!activeSessionId) {
+      setSessionEnvOverride("");
+      setSessionVarsOverride({});
+      setVarsDraft(JSON.stringify(flowDoc?.vars || {}, null, 2));
+      setVarsError("");
+    }
+  }, [activeSessionId, flowDoc?.vars]);
 
   useEffect(() => {
     try {
@@ -939,6 +959,15 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     api
       .getHarnessSession(projectId, sid)
       .then((detail) => {
+        const nextEnvOv = String(detail.env_override || "");
+        const nextVarsOv =
+          detail.vars_override && typeof detail.vars_override === "object" && !Array.isArray(detail.vars_override)
+            ? detail.vars_override
+            : {};
+        setSessionEnvOverride(nextEnvOv);
+        setSessionVarsOverride(nextVarsOv);
+        setVarsDraft(JSON.stringify({ ...(flowDoc?.vars || {}), ...nextVarsOv }, null, 2));
+        setVarsError("");
         const msgs = Array.isArray(detail.messages) ? detail.messages : [];
         const lastAssistant = [...msgs]
           .reverse()
@@ -1479,6 +1508,16 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   const handleSave = async () => {
     setSaving(true);
     try {
+      if (activeSessionId) {
+        await api.updateHarnessSessionOverrides(projectId, activeSessionId, {
+          env_override: sessionEnvOverride,
+          vars_override: sessionVarsOverride,
+        });
+        setDirty(false);
+        onSaved();
+        showToast(`已保存到会话 ${activeSessionId}（未修改流程模板）`);
+        return;
+      }
       lastSelfSaveAtRef.current = Date.now();
       const saved = await api.saveFlow(projectId, buildPayload());
       setFlowDoc(saved);
@@ -1699,11 +1738,14 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     }
 
     try {
-      if (!overrideOpts) {
+      if (!overrideOpts && !activeSessionId) {
         lastSelfSaveAtRef.current = Date.now();
         await api.saveFlow(projectId, payload);
       }
-      const effectiveEnv = activeEnv || payload.default_env || "";
+      if (activeSessionId) {
+        runPayload = { ...runPayload, vars: { ...(runPayload.vars || {}), ...sessionVarsOverride } };
+      }
+      const effectiveEnv = (activeSessionId ? sessionEnvOverride : "") || activeEnv || payload.default_env || "";
       const res = await api.startJob(projectId, runPayload, effectiveEnv);
       const jobId = res.job_id;
       activeJobIdRef.current = jobId;
@@ -2323,7 +2365,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       if (t && !tokens.includes(t)) tokens.push(t);
     }
     if (tokens.length === 0) return null;
-    const flowVars = (flowDoc?.vars && typeof flowDoc.vars === "object" ? flowDoc.vars : {}) as Record<string, any>;
+    const flowVars = effectiveVars as Record<string, any>;
     const saveAsNode = new Map<string, Node<FlowNodeData>>();
     for (const n of nodes) {
       const sa = String(n.data?.save_as || "").trim();
@@ -2560,9 +2602,32 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
           <div className="pointer-events-auto flex items-center gap-2 shrink-0">
           {environments.length > 0 && (
             <Select
-              value={activeEnv}
-              onChange={onSelectEnv}
-              title="选择本次运行环境（优先于流程默认环境）"
+              value={activeSessionId ? sessionEnvOverride : activeEnv}
+              onChange={(nextEnv) => {
+                if (activeSessionId) {
+                  setSessionEnvOverride(nextEnv);
+                  api
+                    .updateHarnessSessionOverrides(projectId, activeSessionId, {
+                      env_override: nextEnv,
+                    })
+                    .then(() => {
+                      onSaved();
+                      showToast(
+                        nextEnv
+                          ? `会话环境已切换为 ${nextEnv}（未修改流程模板）`
+                          : `会话环境已恢复跟随流程（未修改流程模板）`
+                      );
+                    })
+                    .catch((err: any) => showToast(`保存会话环境失败: ${err?.message || err}`));
+                } else {
+                  onSelectEnv(nextEnv);
+                }
+              }}
+              title={
+                activeSessionId
+                  ? `会话模式：仅修改会话 ${activeSessionId} 的环境覆盖，不改动 Flow 模板`
+                  : "选择本次运行环境（优先于流程默认环境）"
+              }
               ariaLabel="运行环境"
               options={[
                 {
@@ -2679,6 +2744,18 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
             setVarsDraft={setVarsDraft}
             varsError={varsError}
             setVarsError={setVarsError}
+            sessionModeId={activeSessionId}
+            onSessionVarsChange={(nextMerged) => {
+              const baseVars = (flowDoc?.vars || {}) as Record<string, any>;
+              const diff: Record<string, any> = {};
+              for (const [k, v] of Object.entries(nextMerged)) {
+                if (JSON.stringify(baseVars[k]) !== JSON.stringify(v)) {
+                  diff[k] = v;
+                }
+              }
+              setSessionVarsOverride(diff);
+              setDirty(true);
+            }}
             onClose={() => setFlowSettingsOpen(false)}
           />
         )}
