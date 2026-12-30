@@ -17,6 +17,8 @@ export interface NodeBottomStackProps {
   height: number;
   items: NodeBottomStackItem[];
   gap?: number;
+  /** "bottom" (default) mounts below the node; "top" mounts above (used when flipY flips top ports downward). */
+  placement?: "bottom" | "top";
 }
 
 /**
@@ -40,24 +42,30 @@ export const NodeBottomStack: React.FC<NodeBottomStackProps> = ({
   height,
   items,
   gap = 4,
+  placement = "bottom",
 }) => {
   const ordered = items
     .filter((it) => it.content !== null && it.content !== undefined)
     .slice()
     .sort((a, b) => a.order - b.order);
   if (ordered.length === 0) return null;
+  const isTop = placement === "top";
+  const orderedList = isTop ? ordered.slice().reverse() : ordered;
   return (
     <div
       data-node-bottom-stack={nodeId}
+      data-placement={placement}
       style={{
         position: "absolute",
-        transform: `translate(${x}px, ${y + height + 8}px)`,
+        transform: isTop
+          ? `translate(${x}px, ${y - 8}px) translateY(-100%)`
+          : `translate(${x}px, ${y + height + 8}px)`,
         width: `${width}px`,
         pointerEvents: "all",
       }}
       className="nodrag nopan z-10 flex flex-col items-center"
     >
-      {ordered.map((it, idx) => (
+      {orderedList.map((it, idx) => (
         <div
           key={it.key}
           data-stack-order={it.order}

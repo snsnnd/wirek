@@ -970,6 +970,10 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               flipX: Boolean((n as any).flip_x),
               flipY: Boolean((n as any).flip_y),
               isStart: Boolean((n as any).start_node),
+              parallel: Boolean((n as any).parallel) || undefined,
+              max_workers: (n as any).max_workers,
+              join: Boolean((n as any).join) || undefined,
+              join_mode: (n as any).join_mode || undefined,
               portLabels: curPortLabels,
               status: filteredRestored[n.id]
                 ? (filteredRestored[n.id]?.ok ?? true)
@@ -1646,6 +1650,10 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         flip_x: n.data.flipX || undefined,
         flip_y: n.data.flipY || undefined,
         start_node: n.data.isStart || undefined,
+        parallel: (n.data as any).parallel || undefined,
+        max_workers: (n.data as any).max_workers || undefined,
+        join: (n.data as any).join || undefined,
+        join_mode: (n.data as any).join_mode || undefined,
       })),
       edges: edges.map((e) => ({
         from: e.source,
@@ -1742,11 +1750,26 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       const stackRect = pendingDecision.node_id
         ? getNodeBottomStackRect(container, pendingDecision.node_id)
         : null;
-      const belowTop = stackRect
+      const targetNode = pendingDecision.node_id
+        ? nodes.find((nd) => nd.id === pendingDecision.node_id)
+        : undefined;
+      const isFlippedY = Boolean(targetNode?.data?.flipY);
+      const belowTop = stackRect && !isFlippedY
         ? stackRect.bottom - cRect.top + 12
         : nRect.bottom - cRect.top + 12;
-      const aboveTop = nRect.top - cRect.top - popH - 12;
-      if (belowTop + 220 <= cRect.height) {
+      const aboveBottom = stackRect && isFlippedY
+        ? stackRect.top - cRect.top - 12
+        : nRect.top - cRect.top - 12;
+      const aboveTop = aboveBottom - popH;
+      if (isFlippedY) {
+        if (aboveTop >= 12) {
+          setDecisionAnchor({ left, top: aboveTop, placement: "top" });
+        } else if (belowTop + 220 <= cRect.height) {
+          setDecisionAnchor({ left, top: Math.max(12, belowTop), placement: "bottom" });
+        } else {
+          setDecisionAnchor({ left, top: Math.max(12, aboveTop), placement: "top" });
+        }
+      } else if (belowTop + 220 <= cRect.height) {
         setDecisionAnchor({ left, top: Math.max(12, belowTop), placement: "bottom" });
       } else if (aboveTop >= 12) {
         setDecisionAnchor({ left, top: aboveTop, placement: "top" });
@@ -1761,7 +1784,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       window.clearInterval(timer);
       window.removeEventListener("resize", updateAnchor);
     };
-  }, [pendingDecision]);
+  }, [pendingDecision, nodes]);
 
   const handleRun = async (
     overrideArg?:
@@ -4847,6 +4870,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                   y={pos.y}
                   width={nodeW}
                   height={nodeH}
+                  placement={n.data.flipY ? "top" : "bottom"}
                   items={stackItems}
                 />
               );
