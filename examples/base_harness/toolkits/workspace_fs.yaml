@@ -1,0 +1,82 @@
+id: base_harness/toolkits/workspace_fs
+name: 工具包：工作区与代码读写
+description: 可复用的工作区文件能力子流程（workspace.open + 列表/检索/符号索引/带行号读取/编辑/原子多 hunk 补丁/写入），供上层 Flow 通过 control.call_flow 直接挂载或调用。
+mode: once
+vars:
+  workspace_dir: "."
+  action_mode: inspect
+  target_path: "."
+  pattern: ""
+nodes:
+  - id: ws
+    action: workspace.open
+    label: 打开工作区
+    params:
+      path: "{{workspace_dir}}"
+  - id: kit
+    action: harness.kit
+    label: 文件与符号能力包
+    params:
+      name: workspace_fs
+      description: 工作区目录浏览、内容检索、AST/结构化符号索引、带行号读取、局部编辑与原子多处补丁
+  - id: t_list
+    action: fs.list
+    label: 列出目录
+    params:
+      path: "{{ai:相对目录路径，默认 .}}"
+      glob: "{{ai:可选通配符如 *.py}}"
+  - id: t_grep
+    action: fs.grep
+    label: 搜索代码
+    params:
+      pattern: "{{ai:检索关键词或正则}}"
+      path: "{{ai:可选子目录，默认 .}}"
+      include: "{{ai:可选文件名或路径通配}}"
+  - id: t_symbols
+    action: fs.symbols
+    label: 符号索引
+    params:
+      mode: "{{ai:outline / search}}"
+      path: "{{ai:文件或子目录，默认 .}}"
+      query: "{{ai:search 模式符号关键词}}"
+  - id: t_read
+    action: fs.read
+    label: 读取文件
+    params:
+      path: "{{ai:相对文件路径}}"
+      start_line: "{{ai:起始行号，默认 1}}"
+      end_line: "{{ai:结束行号，0=到末尾}}"
+  - id: t_edit
+    action: fs.edit
+    label: 局部编辑
+    params:
+      path: "{{ai:相对文件路径}}"
+      old_text: "{{ai:原文本片段}}"
+      new_text: "{{ai:新文本片段}}"
+  - id: t_patch
+    action: fs.patch
+    label: 原子多处补丁
+    params:
+      patches: "{{ai:补丁列表 [{path, old_text, new_text}]}}"
+  - id: t_write
+    action: fs.write
+    label: 写入文件
+    params:
+      path: "{{ai:相对文件路径}}"
+      content: "{{ai:完整文件内容}}"
+  - id: snapshot
+    action: fs.list
+    label: 汇总工作区顶层
+    save_as: ws_entries
+    params:
+      path: "{{target_path}}"
+edges:
+  - { from: ws, to: kit, port: out }
+  - { from: kit, to: t_list, port: cap }
+  - { from: kit, to: t_grep, port: cap }
+  - { from: kit, to: t_symbols, port: cap }
+  - { from: kit, to: t_read, port: cap }
+  - { from: kit, to: t_edit, port: cap }
+  - { from: kit, to: t_patch, port: cap }
+  - { from: kit, to: t_write, port: cap }
+  - { from: ws, to: snapshot, port: out }

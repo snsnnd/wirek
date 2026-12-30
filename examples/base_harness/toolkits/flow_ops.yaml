@@ -1,0 +1,48 @@
+id: base_harness/toolkits/flow_ops
+name: 工具包：Flow 自编排（Flow-as-Subagent）
+description: 显式挂载 wirek 平台内置 MCP 编排工具（list_plugins / validate_plan / run_plan / write_flow / run_flow / inspect_run），全部自动受 depth 熔断、readonly 权限收敛与 compact 精炼回传 3 道护栏保护。
+mode: once
+nodes:
+  - id: kit
+    action: harness.kit
+    label: 自编排能力包
+    params:
+      name: flow_ops
+      description: 允许上层 Agent 按需发现插件、校验计划、编排子 Flow 并运行（受 3 道安全护栏约束）
+  - id: mcp_plugins
+    action: harness.mcp
+    label: list_plugins
+    params:
+      tool: list_plugins
+  - id: mcp_validate
+    action: harness.mcp
+    label: validate_plan
+    params:
+      tool: validate_plan
+  - id: mcp_run_plan
+    action: harness.mcp
+    label: run_plan
+    params:
+      tool: run_plan
+  - id: mcp_write_flow
+    action: harness.mcp
+    label: write_flow
+    params:
+      tool: write_flow
+  - id: mcp_run_flow
+    action: harness.mcp
+    label: run_flow
+    params:
+      tool: run_flow
+  - id: mcp_inspect
+    action: harness.mcp
+    label: inspect_run
+    params:
+      tool: inspect_run
+edges:
+  - { from: kit, to: mcp_plugins, port: cap }
+  - { from: kit, to: mcp_validate, port: cap }
+  - { from: kit, to: mcp_run_plan, port: cap }
+  - { from: kit, to: mcp_write_flow, port: cap }
+  - { from: kit, to: mcp_run_flow, port: cap }
+  - { from: kit, to: mcp_inspect, port: cap }

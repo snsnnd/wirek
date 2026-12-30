@@ -273,5 +273,18 @@ PACK_META = {
 }
 
 
+from .bg import ShellBgStep, stop_all_bg_processes
+
+
 def register(registry: PluginRegistry) -> None:
     registry.register_step(ShellExecStep())
+    registry.register_step(ShellBgStep())
+
+
+__all__ = [
+    "PACK_META",
+    "ShellExecStep",
+    "ShellBgStep",
+    "stop_all_bg_processes",
+    "register",
+]

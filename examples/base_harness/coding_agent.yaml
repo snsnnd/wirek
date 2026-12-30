@@ -9,6 +9,7 @@ nodes:
   - id: ws
     action: workspace.open
     label: 打开代码工作区
+    start_node: true
     params:
       path: "{{workspace_dir}}"
   - id: ctx
@@ -24,9 +25,9 @@ nodes:
     params:
       system_prompt: |
         你是务实的软件工程助手。
-        1) 用 fs_list(glob='*.py' 自动递归忽略 .git/node_modules/.venv/dist) 或 fs_grep 定位代码，再用 fs_read 读取相关片段（未变更文件会自动去重）；
-        2) 修改已有文件优先使用 fs_edit（局部精准替换，支持换行/空白容错），仅新建文件时使用 fs_write；
-        3) shell_exec 默认已在工作区根目录执行，无需再用 pwd/cd 探路或用 ls 列文件；改完后直接跑对应测试/检查确认通过再汇报摘要。
+        1) 用 fs_list(glob='*.py' 自动递归忽略 .git/node_modules/.venv/dist) 或 fs_grep（支持 path/路径通配 include）定位代码，再用 fs_read（已自动带行号）读取相关片段（未变更文件会自动去重）；
+        2) 单处修改用 fs_edit，多处或跨文件联动修改优先用 fs_patch（原子两阶段提交，任一 hunk 失败零副作用），仅新建文件时使用 fs_write；
+        3) 复杂任务可用 harness_todo 跟踪进度；shell_exec 默认已在工作区根目录执行，改完后直接跑对应测试/检查确认通过再汇报摘要。
       prompt: "{{task}}"
       max_turns: 24
       max_tokens: 4096
@@ -60,12 +61,31 @@ nodes:
       path: "{{ai:相对文件路径}}"
       old_text: "{{ai:待替换的原文本片段}}"
       new_text: "{{ai:替换后的新文本片段}}"
+  - id: t_patch
+    action: fs.patch
+    label: 原子多处补丁
+    params:
+      patches: "{{ai:多处/多文件补丁列表 [{path, old_text, new_text}]}}"
   - id: t_write
     action: fs.write
     label: 新建/覆写文件
     params:
       path: "{{ai:相对文件路径}}"
       content: "{{ai:完整文件内容}}"
+  - id: t_symbols
+    action: fs.symbols
+    label: 代码符号索引
+    params:
+      mode: "{{ai:outline / search}}"
+      path: "{{ai:文件或子目录，默认 .}}"
+      query: "{{ai:search 模式的符号关键词}}"
+  - id: t_bg
+    action: shell.bg
+    label: 管理后台进程
+    params:
+      mode: "{{ai:start / status / logs / stop / list}}"
+      command: "{{ai:start 模式的命令}}"
+      proc_id: "{{ai:进程 ID}}"
   - id: t_shell
     action: shell.exec
     label: 执行命令/测试
@@ -84,6 +104,9 @@ edges:
   - { from: agent, to: t_grep, port: cap }
   - { from: agent, to: t_read, port: cap }
   - { from: agent, to: t_edit, port: cap }
+  - { from: agent, to: t_patch, port: cap }
+  - { from: agent, to: t_symbols, port: cap }
+  - { from: agent, to: t_bg, port: cap }
   - { from: agent, to: t_write, port: cap }
   - { from: agent, to: t_shell, port: cap }
   - { from: agent, to: diff, port: out }

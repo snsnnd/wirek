@@ -1,0 +1,46 @@
+id: base_harness/subflows/delivery_notify
+name: 子流程：变更汇总与通知交付
+description: 汇总工作区变更 diff，并通过统一 notify.send 协议发送交付摘要（默认 dry_run=true 安全演练，可在环境配置真实 SMTP / Webhook 后关闭演练）。
+mode: once
+vars:
+  workspace_dir: "."
+  summary_text: "Coding Harness 执行完成"
+  notify_channel: memory
+  notify_to: "ops@example.local"
+  notify_dry_run: true
+nodes:
+  - id: ws
+    action: workspace.open
+    label: 打开工作区
+    params:
+      path: "{{workspace_dir}}"
+  - id: diff
+    action: workspace.diff
+    label: 汇总代码变更
+    save_as: delivery_diff
+    params:
+      cleanup_worktree: false
+  - id: notify
+    action: notify.send
+    label: 发送交付通知
+    save_as: delivery_receipt
+    params:
+      channel: "{{notify_channel}}"
+      to: "{{notify_to}}"
+      subject: "[wirek] Coding Harness 交付汇总"
+      body: "{{summary_text}}"
+      level: info
+      source: coding_harness
+      payload:
+        changed_count: "{{delivery_diff.changed_count}}"
+      dry_run: "{{notify_dry_run}}"
+  - id: notify_fallback
+    action: control.set_var
+    label: 记录通知跳过
+    params:
+      name: delivery_notify_skipped
+      value: true
+edges:
+  - { from: ws, to: diff, port: out }
+  - { from: diff, to: notify, port: out }
+  - { from: notify, to: notify_fallback, port: fail }

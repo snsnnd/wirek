@@ -112,6 +112,9 @@ TOOLS: list[dict[str, Any]] = [
                 "flow_id": {"type": "string", "description": "流程 ID 或相对路径（如 pipelines/main_tune）"},
                 "env": {"type": "string", "description": "可选运行环境名（如 dev）", "default": ""},
                 "resources_config": {"type": "object", "description": "可选资源配置覆盖"},
+                "readonly": {"type": "boolean", "description": "强制只读模式（拦截写文件/执行命令/外发等副作用节点；父级已只读时无法提权）", "default": False},
+                "compact": {"type": "boolean", "description": "返回精炼摘要而非全量步骤输出，避免子 Flow 噪音污染主上下文", "default": True},
+                "max_depth": {"type": "integer", "description": "最大嵌套执行深度上限（默认 2）", "default": 2},
             },
             "required": ["project_id", "flow_id"],
         },
@@ -191,6 +194,9 @@ TOOLS: list[dict[str, Any]] = [
                 "project_id": {"type": "string", "description": "可选项目 ID（默认取 plan.project_id 或 default）", "default": ""},
                 "resources_config": {"type": "object", "description": "可选资源连接配置覆盖"},
                 "env": {"type": "string", "description": "可选环境配置名", "default": ""},
+                "readonly": {"type": "boolean", "description": "强制只读模式（拦截写文件/执行命令/外发等副作用节点；父级已只读时无法提权）", "default": False},
+                "compact": {"type": "boolean", "description": "返回精炼摘要而非全量步骤输出，避免子 Flow 噪音污染主上下文", "default": True},
+                "max_depth": {"type": "integer", "description": "最大嵌套执行深度上限（默认 2）", "default": 2},
             },
             "required": ["plan"],
         },
@@ -540,8 +546,73 @@ class WirekMCPServer:
         env: str = "",
         resources_config: dict[str, Any] | None = None,
         command_line: str = "",
+        readonly: bool = False,
+        compact: bool = True,
+        max_depth: int = 2,
     ) -> dict[str, Any]:
+        import contextvars
         from ..flow_store import load_flow
+
+        # ── 护栏 1：嵌套 depth 熔断（线程/协程安全 ContextVar）──
+        global _MCP_FLOW_DEPTH_VAR, _MCP_FLOW_READONLY_VAR
+        if "_MCP_FLOW_DEPTH_VAR" not in globals():
+            _MCP_FLOW_DEPTH_VAR = contextvars.ContextVar("_mcp_flow_depth", default=0)
+        if "_MCP_FLOW_READONLY_VAR" not in globals():
+            _MCP_FLOW_READONLY_VAR = contextvars.ContextVar("_mcp_flow_readonly", default=False)
+
+        cur_depth = _MCP_FLOW_DEPTH_VAR.get()
+        eff_max_depth = max(1, int(max_depth or 2))
+        if cur_depth >= eff_max_depth:
+            return {
+                "ok": False,
+                "depth_exceeded": True,
+                "depth": cur_depth,
+                "max_depth": eff_max_depth,
+                "error": f"Flow 嵌套执行深度已达上限 ({cur_depth}/{eff_max_depth})，已熔断以防递归套娃",
+            }
+
+        # ── 护栏 2：权限向下收敛（父级 readonly=True 时子级无法提权）──
+        eff_readonly = bool(_MCP_FLOW_READONLY_VAR.get() or readonly or plan.get("readonly"))
+        if eff_readonly:
+            blocked_actions = frozenset({
+                "fs.write", "fs.edit", "fs.patch", "workspace.output",
+                "shell.exec", "shell.bg", "logic.script", "notify.send",
+                "data.write", "http.request", "desktop.click", "desktop.type",
+                "browser.click", "browser.type",
+            })
+            blocked_hits: list[dict[str, str]] = []
+            visited_flows: set[str] = set()
+
+            def _scan_plan_readonly(p: dict[str, Any], label_prefix: str = "") -> None:
+                for node in (p.get("nodes") or []):
+                    if not isinstance(node, dict):
+                        continue
+                    act = str(node.get("action") or "").strip()
+                    nid = str(node.get("id") or "")
+                    if act in blocked_actions:
+                        blocked_hits.append({"node_id": f"{label_prefix}{nid}", "action": act})
+                    elif act == "control.call_flow":
+                        sub_fid = str((node.get("params") or {}).get("flow_id") or "").strip()
+                        if sub_fid and sub_fid not in visited_flows:
+                            visited_flows.add(sub_fid)
+                            try:
+                                sub_plan = load_flow(sub_fid, project_id=project_id, root_dir=self.root_dir)
+                                _scan_plan_readonly(sub_plan, label_prefix=f"{sub_fid}:")
+                            except Exception:
+                                pass
+
+            _scan_plan_readonly(plan)
+            if blocked_hits:
+                return {
+                    "ok": False,
+                    "permission_denied": True,
+                    "readonly": True,
+                    "blocked_nodes": blocked_hits,
+                    "error": (
+                        "只读模式权限收敛拦截：禁止执行含副作用节点 "
+                        + ", ".join(f"{h['node_id']}({h['action']})" for h in blocked_hits[:8])
+                    ),
+                }
 
         eff_plan = {**plan, "project_id": project_id}
         eff_reg = build_project_registry(self.root_dir, project_id, base_registry=self.registry)
@@ -551,19 +622,78 @@ class WirekMCPServer:
             return load_flow(fid, project_id=project_id, root_dir=self.root_dir)
 
         engine = GenericEngine(eff_reg, flow_loader=_flow_loader)
-        res = engine.run(
-            eff_plan,
-            resources_config=resources_config,
-            listeners=listeners,
-            env=env,
-            root_dir=self.root_dir,
-            command_line=command_line or f"mcp:run({eff_plan.get('id', 'custom')})",
-        )
+        tok_depth = _MCP_FLOW_DEPTH_VAR.set(cur_depth + 1)
+        tok_ro = _MCP_FLOW_READONLY_VAR.set(eff_readonly)
+        try:
+            res = engine.run(
+                eff_plan,
+                resources_config=resources_config,
+                listeners=listeners,
+                env=env,
+                root_dir=self.root_dir,
+                command_line=command_line or f"mcp:run({eff_plan.get('id', 'custom')})",
+            )
+        finally:
+            _MCP_FLOW_DEPTH_VAR.reset(tok_depth)
+            _MCP_FLOW_READONLY_VAR.reset(tok_ro)
+
+        summary = res.get("summary") or {}
+        raw_steps = res.get("steps") or []
+        if not compact:
+            return {
+                "ok": bool(summary.get("ok", False)),
+                "run_id": res.get("run_id", ""),
+                "flow_id": eff_plan.get("id", ""),
+                "depth": cur_depth + 1,
+                "readonly": eff_readonly,
+                "summary": summary,
+                "steps": _compact_steps(raw_steps),
+                "repro_dir": res.get("repro_dir", ""),
+                "report_html": res.get("report_html", ""),
+            }
+
+        # ── 护栏 3：compact 精炼回传（隔离上下文噪音，全量细节可通过 inspect_run 按需查看）──
+        slim_steps: list[dict[str, Any]] = []
+        failed_steps: list[dict[str, Any]] = []
+        for s in raw_steps:
+            if not isinstance(s, dict):
+                continue
+            item: dict[str, Any] = {
+                "node_id": s.get("node_id", ""),
+                "action": s.get("action", ""),
+                "ok": bool(s.get("ok", True)),
+                "duration_ms": s.get("duration_ms", 0),
+            }
+            if s.get("error"):
+                item["error"] = str(s["error"])[:300]
+            slim_steps.append(item)
+            if not item["ok"]:
+                failed_steps.append(item)
+
+        final_output = ""
+        if raw_steps and isinstance(raw_steps[-1], dict):
+            last_act = raw_steps[-1].get("actual")
+            if isinstance(last_act, dict) and isinstance(last_act.get("text"), str):
+                final_output = last_act["text"]
+            elif isinstance(last_act, str):
+                final_output = last_act
+            elif last_act is not None:
+                final_output = json.dumps(last_act, ensure_ascii=False, default=str)
+        if len(final_output) > 3000:
+            final_output = final_output[:3000] + f"\n...(已截断，完整结果请调用 inspect_run(run_id='{res.get('run_id', '')}'))"
+
         return {
+            "ok": bool(summary.get("ok", False)),
+            "compact": True,
             "run_id": res.get("run_id", ""),
             "flow_id": eff_plan.get("id", ""),
-            "summary": res.get("summary", {}),
-            "steps": _compact_steps(res.get("steps") or []),
+            "depth": cur_depth + 1,
+            "readonly": eff_readonly,
+            "summary": summary,
+            "step_count": len(slim_steps),
+            "failed_steps": failed_steps,
+            "steps": slim_steps,
+            "final_output": final_output,
             "repro_dir": res.get("repro_dir", ""),
             "report_html": res.get("report_html", ""),
         }
@@ -689,6 +819,9 @@ class WirekMCPServer:
                 env=str(args.get("env") or ""),
                 resources_config=args.get("resources_config"),
                 command_line=f"mcp:run_flow({pid}/{fid})",
+                readonly=bool(args.get("readonly", False)),
+                compact=bool(args.get("compact", True)),
+                max_depth=int(args.get("max_depth") or 2),
             )
 
         if name == "read_script":
@@ -759,6 +892,9 @@ class WirekMCPServer:
                 env=str(args.get("env") or ""),
                 resources_config=args.get("resources_config"),
                 command_line=f"mcp:run_plan({plan.get('id', 'custom')})",
+                readonly=bool(args.get("readonly", False)),
+                compact=bool(args.get("compact", True)),
+                max_depth=int(args.get("max_depth") or 2),
             )
 
         if name == "list_runs":

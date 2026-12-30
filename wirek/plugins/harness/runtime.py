@@ -15,6 +15,7 @@ from wirek.sdk.views import table_view, view as output_view
 from wirek.core.utils import validate_params
 
 from .compaction import compact_context_in_place, spill_tool_output_if_needed
+from .coordination import format_goal_markdown, format_todo_markdown
 from .graph_binder import CapabilityGraphRuntime
 from .providers import StreamChunk, call_provider, resolve_llm_config, resolve_llm_fallbacks
 from .providers.base import is_cancelled
@@ -78,7 +79,11 @@ def _format_tool_output_for_model(tname: str, res_obj: Any) -> str:
                 f"lines {res_obj.get('start_line', 1)}-{res_obj.get('end_line', 1)}/"
                 f"{res_obj.get('total_lines', 1)}{trunc}]"
             )
-            return f"{header}\n{res_obj['content']}"
+            body_txt = res_obj["content"]
+            if not res_obj.get("line_numbers"):
+                s_ln = int(res_obj.get("start_line") or 1)
+                body_txt = "\n".join(f"{s_ln + i}: {ln}" for i, ln in enumerate(body_txt.splitlines()))
+            return f"{header}\n{body_txt}"
         if isinstance(res_obj.get("matches"), list) and "pattern" in res_obj and not res_obj.get("artifact_id"):
             matches = res_obj["matches"]
             lines = [f"[grep '{res_obj['pattern']}': {res_obj.get('count', len(matches))} matches]"]
@@ -307,6 +312,14 @@ class AgentRuntime:
             extra_sys_list: list[dict[str, Any]] = []
             if self._workspace_sys_block:
                 extra_sys_list.append(self._workspace_sys_block)
+            vars_map_sys = getattr(self.ctx, "vars", None) if self.ctx is not None else None
+            if isinstance(vars_map_sys, dict):
+                goal_md = format_goal_markdown(vars_map_sys.get("_harness_goal"))
+                if goal_md:
+                    extra_sys_list.append({"text": goal_md, "source": "harness:goal", "cache": True})
+                todo_md = format_todo_markdown(vars_map_sys.get("_harness_todo"))
+                if todo_md:
+                    extra_sys_list.append({"text": todo_md, "source": "harness:todo", "cache": False})
             if dir_prompt:
                 extra_sys_list.append({"text": dir_prompt, "source": "harness:directory", "cache": False})
             call_ctx, eff_tools = prepare_cache_friendly_context(
@@ -736,6 +749,14 @@ class AgentRuntime:
             eff_extra_sys: list[dict[str, Any]] = []
             if self._workspace_sys_block:
                 eff_extra_sys.append(self._workspace_sys_block)
+            vars_map_single = getattr(self.ctx, "vars", None) if self.ctx is not None else None
+            if isinstance(vars_map_single, dict):
+                goal_md_s = format_goal_markdown(vars_map_single.get("_harness_goal"))
+                if goal_md_s:
+                    eff_extra_sys.append({"text": goal_md_s, "source": "harness:goal", "cache": True})
+                todo_md_s = format_todo_markdown(vars_map_single.get("_harness_todo"))
+                if todo_md_s:
+                    eff_extra_sys.append({"text": todo_md_s, "source": "harness:todo", "cache": False})
             if extra_sys:
                 eff_extra_sys.extend(extra_sys)
             call_ctx, ordered_tools = prepare_cache_friendly_context(

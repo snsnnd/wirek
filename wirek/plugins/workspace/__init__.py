@@ -546,6 +546,11 @@ class FsReadStep(StepPlugin):
                 "title": "强制重读（忽略未变更去重）",
                 "default": False,
             },
+            "line_numbers": {
+                "type": "boolean",
+                "title": "为每行添加行号前缀 (1-indexed)",
+                "default": False,
+            },
             "workspace": {
                 "type": "string",
                 "title": "目标工作区别名 (可选，默认 default)",
@@ -594,7 +599,12 @@ class FsReadStep(StepPlugin):
         lines = text.splitlines()
         total_lines = len(lines)
         end_line = total_lines if end_line_raw <= 0 else min(total_lines, end_line_raw)
-        sliced = "\n".join(lines[start_line - 1 : end_line])
+        line_numbers = bool(params.get("line_numbers", False))
+        selected = lines[start_line - 1 : end_line]
+        if line_numbers:
+            sliced = "\n".join(f"{start_line + i}: {ln}" for i, ln in enumerate(selected))
+        else:
+            sliced = "\n".join(selected)
 
         max_chars = max(100, int(params.get("max_chars") or 12000))
         truncated = len(sliced) > max_chars
@@ -618,6 +628,7 @@ class FsReadStep(StepPlugin):
                 "end_line": end_line,
                 "total_lines": total_lines,
                 "truncated": truncated,
+                "line_numbers": line_numbers,
             },
         )
 
@@ -1066,6 +1077,320 @@ class WorkspaceOutputStep(StepPlugin):
         )
 
 
+def _apply_single_hunk(
+    raw: str,
+    had_crlf: bool,
+    old_text: str,
+    new_text: str,
+    replace_all: bool,
+    rel_path: str,
+) -> tuple[str | None, int, str, str]:
+    """应用单个替换 hunk（精确 → 换行归一化 → 空白容错），返回 (updated, replacements, match_mode, error)。"""
+    if not old_text:
+        return None, 0, "", "old_text 不能为空"
+
+    count = raw.count(old_text)
+    if count > 0:
+        if count > 1 and not replace_all:
+            return None, 0, "", f"在 {rel_path} 中找到 {count} 处匹配，请提供更多上下文确保唯一性，或设置 replace_all=true"
+        updated = raw.replace(old_text, new_text) if replace_all else raw.replace(old_text, new_text, 1)
+        return updated, (count if replace_all else 1), "exact", ""
+
+    norm_raw = raw.replace("\r\n", "\n")
+    norm_old = old_text.replace("\r\n", "\n")
+    norm_new = new_text.replace("\r\n", "\n")
+    ec = norm_raw.count(norm_old)
+    if ec > 0:
+        if ec > 1 and not replace_all:
+            return None, 0, "", f"在 {rel_path} 中找到 {ec} 处匹配（换行归一化后），请提供更多上下文或设 replace_all=true"
+        updated_norm = norm_raw.replace(norm_old, norm_new) if replace_all else norm_raw.replace(norm_old, norm_new, 1)
+        updated = updated_norm.replace("\n", "\r\n") if had_crlf else updated_norm
+        return updated, (ec if replace_all else 1), "eol_normalized", ""
+
+    src_lines = norm_raw.split("\n")
+    old_lines = [ln.strip() for ln in norm_old.split("\n")]
+    while old_lines and old_lines[0] == "":
+        old_lines.pop(0)
+    while old_lines and old_lines[-1] == "":
+        old_lines.pop()
+    m = len(old_lines)
+    hit_indices: list[int] = []
+    if m > 0:
+        for i in range(len(src_lines) - m + 1):
+            if all(src_lines[i + j].strip() == old_lines[j] for j in range(m)):
+                hit_indices.append(i)
+    if not hit_indices:
+        return None, 0, "", f"在 {rel_path} 中未找到匹配片段（已尝试换行与空白容错）"
+    if len(hit_indices) > 1 and not replace_all:
+        return None, 0, "", f"在 {rel_path} 中找到 {len(hit_indices)} 处空白容错匹配，请提供更多上下文或设 replace_all=true"
+    chosen = hit_indices if replace_all else [hit_indices[0]]
+    new_lines_list = norm_new.split("\n")
+    out_lines = list(src_lines)
+    for idx in reversed(chosen):
+        out_lines[idx : idx + m] = new_lines_list
+    updated_norm = "\n".join(out_lines)
+    updated = updated_norm.replace("\n", "\r\n") if had_crlf else updated_norm
+    return updated, len(chosen), "whitespace_tolerant", ""
+
+
+def _invalidate_read_cache(ctx: Any, target: Path) -> None:
+    vars_map = getattr(ctx, "vars", None)
+    if isinstance(vars_map, dict) and isinstance(vars_map.get("_fs_read_cache"), dict):
+        abs_t = str(target.resolve())
+        for k in [k for k in vars_map["_fs_read_cache"] if isinstance(k, tuple) and k and k[0] == abs_t]:
+            vars_map["_fs_read_cache"].pop(k, None)
+
+
+class FsPatchStep(StepPlugin):
+    action = "fs.patch"
+    label = "原子多处补丁"
+    group = "工作区与文件"
+    lane = "workspace"
+    color = "#0f766e"
+    ports = ["out", "fail"]
+    description = (
+        "原子多 hunk / 多文件补丁（两阶段提交）：先在内存中校验全部替换块，"
+        "只要有任意一处匹配失败便拒绝写入并保留原文件不变；提交中断时自动回滚已写入文件。"
+    )
+
+    params_schema = {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "title": "单文件补丁路径（与 hunks 搭配）"},
+            "hunks": {
+                "type": "array",
+                "title": "单文件多处替换列表 [{old_text, new_text, replace_all?}]",
+                "items": {"type": "object"},
+            },
+            "patches": {
+                "type": "array",
+                "title": "多文件补丁列表 [{path, old_text, new_text, replace_all?}]",
+                "items": {"type": "object"},
+            },
+            "workspace": {"type": "string", "title": "目标工作区别名 (可选，默认 default)"},
+            "root": {"type": "string", "title": "覆写工作区根路径 (可选)"},
+        },
+    }
+
+    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        t0 = time.monotonic()
+        root = resolve_workspace_root(ctx, str(params.get("root") or ""), str(params.get("workspace") or ""))
+
+        ops: list[dict[str, Any]] = []
+        raw_patches = params.get("patches")
+        if isinstance(raw_patches, list) and raw_patches:
+            for item in raw_patches:
+                if not isinstance(item, dict):
+                    return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error="patches 元素必须为对象")
+                ops.append(item)
+        else:
+            single_path = str(params.get("path") or "").strip()
+            raw_hunks = params.get("hunks")
+            if not single_path or not isinstance(raw_hunks, list) or not raw_hunks:
+                return StepResult(
+                    ok=False,
+                    duration_ms=int((time.monotonic() - t0) * 1000),
+                    next_port="fail",
+                    error="请提供 patches 列表，或同时提供 path 与非空 hunks 列表",
+                )
+            for item in raw_hunks:
+                if not isinstance(item, dict):
+                    return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error="hunks 元素必须为对象")
+                ops.append({"path": single_path, **item})
+
+        # 按文件解析路径并加排序锁，避免跨文件死锁
+        resolved_ops: list[tuple[int, Path, str, str, str, bool]] = []
+        unique_targets: dict[str, Path] = {}
+        for idx, op in enumerate(ops):
+            rel = str(op.get("path") or "").strip()
+            target, err = _safe_path(root, rel)
+            if err or target is None:
+                return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error=f"hunk #{idx}: {err}")
+            if not target.is_file():
+                return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error=f"hunk #{idx}: 文件不存在: {rel}")
+            key = str(target.resolve())
+            unique_targets[key] = target
+            resolved_ops.append((
+                idx,
+                target,
+                target.relative_to(root).as_posix(),
+                str(op.get("old_text") or ""),
+                str(op.get("new_text") or ""),
+                bool(op.get("replace_all", False)),
+            ))
+
+        sorted_keys = sorted(unique_targets.keys())
+        locks = [_get_file_lock(unique_targets[k]) for k in sorted_keys]
+        acquired: list[threading.Lock] = []
+        try:
+            for lk in locks:
+                lk.acquire()
+                acquired.append(lk)
+
+            # Phase 1: 内存预演全部 hunk，任意失败零副作用返回
+            backups: dict[str, bytes] = {}
+            staged_text: dict[str, tuple[str, bool]] = {}
+            rel_by_key: dict[str, str] = {}
+            hunk_reports: list[dict[str, Any]] = []
+            for k in sorted_keys:
+                raw_bytes = unique_targets[k].read_bytes()
+                backups[k] = raw_bytes
+                had_crlf = b"\r\n" in raw_bytes
+                staged_text[k] = (raw_bytes.decode("utf-8", errors="replace"), had_crlf)
+
+            for idx, target, rel, old_text, new_text, replace_all in resolved_ops:
+                key = str(target.resolve())
+                cur_text, had_crlf = staged_text[key]
+                updated, count, mode, err = _apply_single_hunk(cur_text, had_crlf, old_text, new_text, replace_all, rel)
+                if err or updated is None:
+                    return StepResult(
+                        ok=False,
+                        duration_ms=int((time.monotonic() - t0) * 1000),
+                        next_port="fail",
+                        error=f"原子补丁已全部中止（hunk #{idx} 失败）: {err}",
+                        actual={"failed_hunk": idx, "path": rel, "applied_files": []},
+                    )
+                staged_text[key] = (updated, had_crlf)
+                rel_by_key[key] = rel
+                hunk_reports.append({"hunk": idx, "path": rel, "replacements": count, "match_mode": mode})
+
+            # Phase 2: 原子落盘，任一写入失败即回滚已写入文件
+            written: list[str] = []
+            try:
+                for k in sorted_keys:
+                    new_bytes = staged_text[k][0].encode("utf-8")
+                    if new_bytes == backups[k]:
+                        continue
+                    unique_targets[k].write_bytes(new_bytes)
+                    written.append(k)
+            except Exception as exc:
+                for wk in reversed(written):
+                    try:
+                        unique_targets[wk].write_bytes(backups[wk])
+                    except Exception:
+                        pass
+                return StepResult(
+                    ok=False,
+                    duration_ms=int((time.monotonic() - t0) * 1000),
+                    next_port="fail",
+                    error=f"写入补丁失败并已回滚已写文件: {exc}",
+                )
+
+            for wk in written:
+                _invalidate_read_cache(ctx, unique_targets[wk])
+
+            changed_files = [rel_by_key.get(k, unique_targets[k].relative_to(root).as_posix()) for k in written]
+            return StepResult(
+                ok=True,
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                next_port="out",
+                actual={
+                    "changed_files": changed_files,
+                    "changed_count": len(changed_files),
+                    "hunk_count": len(hunk_reports),
+                    "hunks": hunk_reports,
+                },
+            )
+        finally:
+            for lk in reversed(acquired):
+                lk.release()
+
+
+class GitHistoryStep(StepPlugin):
+    action = "git.history"
+    label = "查看 Git 历史"
+    group = "工作区与文件"
+    lane = "workspace"
+    color = "#0369a1"
+    ports = ["out", "fail"]
+    description = "安全只读查询 Git 提交历史（log / show / blame），不经过 Shell 拼接，防止命令注入。"
+
+    params_schema = {
+        "type": "object",
+        "properties": {
+            "mode": {"type": "string", "title": "查询模式", "enum": ["log", "show", "blame"], "default": "log"},
+            "path": {"type": "string", "title": "可选相对文件路径（blame 必填）"},
+            "ref": {"type": "string", "title": "提交引用/Hash（show 用，默认 HEAD）", "default": "HEAD"},
+            "max_count": {"type": "integer", "title": "log 最大条数", "default": 15},
+            "start_line": {"type": "integer", "title": "blame 起始行号 (可选)", "default": 1},
+            "end_line": {"type": "integer", "title": "blame 结束行号 (可选，0=默认最多 120 行)", "default": 0},
+            "workspace": {"type": "string", "title": "目标工作区别名 (可选，默认 default)"},
+            "root": {"type": "string", "title": "覆写工作区根路径 (可选)"},
+        },
+    }
+
+    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        t0 = time.monotonic()
+        root = resolve_workspace_root(ctx, str(params.get("root") or ""), str(params.get("workspace") or ""))
+        mode = str(params.get("mode") or "log").strip().lower()
+        rel_path = str(params.get("path") or "").strip()
+        target_rel = ""
+        if rel_path:
+            tgt, err = _safe_path(root, rel_path)
+            if err or tgt is None:
+                return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error=err)
+            target_rel = tgt.relative_to(root).as_posix()
+
+        if mode == "log":
+            n = max(1, min(100, int(params.get("max_count") or 15)))
+            args = ["log", f"-n{n}", "--pretty=format:%h\t%ad\t%an\t%s", "--date=short"]
+            if target_rel:
+                args.extend(["--", target_rel])
+            rc, out, err_s = _git_run(root, args)
+            if rc != 0:
+                return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error=err_s.strip() or "git log 执行失败")
+            commits = []
+            for ln in out.splitlines():
+                parts = ln.split("\t", 3)
+                if len(parts) == 4:
+                    commits.append({"hash": parts[0], "date": parts[1], "author": parts[2], "subject": parts[3]})
+            return StepResult(
+                ok=True,
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                next_port="out",
+                actual={"mode": "log", "path": target_rel, "count": len(commits), "commits": commits},
+            )
+
+        if mode == "show":
+            ref = str(params.get("ref") or "HEAD").strip()
+            if not ref or ref.startswith("-"):
+                return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error="非法的 Git ref")
+            args = ["show", "--stat", "--patch", ref]
+            if target_rel:
+                args.extend(["--", target_rel])
+            rc, out, err_s = _git_run(root, args)
+            if rc != 0:
+                return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error=err_s.strip() or "git show 执行失败")
+            return StepResult(
+                ok=True,
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                next_port="out",
+                actual={"mode": "show", "ref": ref, "path": target_rel, "content": out[:12000], "truncated": len(out) > 12000},
+            )
+
+        if mode == "blame":
+            if not target_rel:
+                return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error="git blame 需要指定 path")
+            start = max(1, int(params.get("start_line") or 1))
+            end_raw = int(params.get("end_line") or 0)
+            end = end_raw if end_raw >= start else (start + 119)
+            args = ["blame", "-L", f"{start},{end}", target_rel]
+            rc, out, err_s = _git_run(root, args)
+            if rc != 0:
+                return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error=err_s.strip() or "git blame 执行失败")
+            return StepResult(
+                ok=True,
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                next_port="out",
+                actual={"mode": "blame", "path": target_rel, "start_line": start, "end_line": end, "content": out[:12000], "truncated": len(out) > 12000},
+            )
+
+        return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error=f"不支持的 git.history mode: {mode}")
+
+
+from .symbols import FsSymbolsStep, extract_file_symbols
+
+
 def register(registry: PluginRegistry) -> None:
     registry.register_step(WorkspaceOpenStep())
     registry.register_step(WorkspaceDiffStep())
@@ -1074,7 +1399,10 @@ def register(registry: PluginRegistry) -> None:
     registry.register_step(FsReadStep())
     registry.register_step(FsWriteStep())
     registry.register_step(FsEditStep())
+    registry.register_step(FsPatchStep())
     registry.register_step(FsGrepStep())
+    registry.register_step(FsSymbolsStep())
+    registry.register_step(GitHistoryStep())
 
 
 __all__ = [
@@ -1086,7 +1414,11 @@ __all__ = [
     "FsReadStep",
     "FsWriteStep",
     "FsEditStep",
+    "FsPatchStep",
     "FsGrepStep",
+    "FsSymbolsStep",
+    "GitHistoryStep",
+    "extract_file_symbols",
     "resolve_workspace_root",
     "register",
 ]

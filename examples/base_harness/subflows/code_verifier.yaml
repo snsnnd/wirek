@@ -1,0 +1,72 @@
+id: base_harness/subflows/code_verifier
+name: 子流程：独立二次复核 (Critic)
+description: 独立只读上下文的二次复核子流程：接收上游草稿或改动说明，回查源码行号与 Git 变更，严格标注 [已确认] / [建议] / [误报已剔除] 并输出验证结果。
+mode: once
+vars:
+  workspace_dir: "."
+  draft_report: ""
+nodes:
+  - id: ws
+    action: workspace.open
+    label: 打开工作区
+    params:
+      path: "{{workspace_dir}}"
+  - id: ctx_critic
+    action: harness.context
+    label: 复核独立上下文
+    params:
+      persist: false
+      compact: true
+  - id: critic
+    action: harness.agent
+    label: 只读复核官
+    save_as: verified_report
+    params:
+      system_prompt: |
+        你是独立的只读代码复核官（Critic）。
+        1) 逐条用 fs_read（带行号）、fs_symbols、fs_grep、git_history 回查待复核内容中的文件路径、行号与结论；
+        2) 若发现改动或结论不实、遗漏测试或误报，必须明确指出；
+        3) 严格标注每条结论为 [已确认] / [设计建议] / [误报已剔除]，末尾给出统计汇总。
+      prompt: |
+        请核验以下报告或改动摘要：
+
+        {{draft_report}}
+      max_turns: 16
+      max_tokens: 4096
+      auto_compact_tokens: 48000
+      keep_recent: 12
+      max_tool_output_chars: 12000
+  - id: c_read
+    action: fs.read
+    label: 复核读源码
+    params:
+      path: "{{ai:相对文件路径}}"
+      start_line: "{{ai:起始行号，默认 1}}"
+      end_line: "{{ai:结束行号，0=到末尾}}"
+  - id: c_grep
+    action: fs.grep
+    label: 复核搜代码
+    params:
+      pattern: "{{ai:关键词或正则}}"
+      path: "{{ai:可选子目录，默认 .}}"
+  - id: c_symbols
+    action: fs.symbols
+    label: 复核符号定位
+    params:
+      mode: "{{ai:outline / search}}"
+      path: "{{ai:文件或子目录，默认 .}}"
+      query: "{{ai:符号关键词}}"
+  - id: c_git
+    action: git.history
+    label: 复核 Git 历史
+    params:
+      mode: "{{ai:log / show / blame}}"
+      path: "{{ai:可选文件路径}}"
+      ref: "{{ai:提交引用，默认 HEAD}}"
+edges:
+  - { from: ws, to: ctx_critic, port: out }
+  - { from: ctx_critic, to: critic, port: out }
+  - { from: critic, to: c_read, port: cap }
+  - { from: critic, to: c_grep, port: cap }
+  - { from: critic, to: c_symbols, port: cap }
+  - { from: critic, to: c_git, port: cap }

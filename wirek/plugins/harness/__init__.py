@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from wirek.core.registry import PluginRegistry
 
+from .coordination import HarnessGoalStep, HarnessSubagentStep, HarnessTodoStep
 from .steps import (
     HarnessAgentStep,
     HarnessContextStep,
@@ -42,6 +43,9 @@ def register(registry: PluginRegistry) -> None:
     registry.register_step(HarnessAgentStep())
     registry.register_step(HarnessModelStep())
     registry.register_step(HarnessContextStep())
+    registry.register_step(HarnessGoalStep())
+    registry.register_step(HarnessTodoStep())
+    registry.register_step(HarnessSubagentStep())
     registry.register_step(HarnessKitStep())
     registry.register_step(HarnessMemoryStep())
     registry.register_step(HarnessSkillStep())
@@ -65,6 +69,9 @@ __all__ = [
     "HarnessAgentStep",
     "HarnessModelStep",
     "HarnessContextStep",
+    "HarnessGoalStep",
+    "HarnessTodoStep",
+    "HarnessSubagentStep",
     "HarnessKitStep",
     "HarnessMemoryStep",
     "HarnessSkillStep",

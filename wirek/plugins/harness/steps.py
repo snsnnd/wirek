@@ -166,7 +166,7 @@ class HarnessAgentStep(StepPlugin):
                 "default": "",
             },
             "context": {
-                "type": "string",
+                "type": ["string", "object"],
                 "title": "上游上下文变量（留空自动继承）",
                 "x_advanced": True,
                 "default": "",
@@ -268,7 +268,7 @@ class HarnessModelStep(StepPlugin):
                 "default": "",
             },
             "context": {
-                "type": "string",
+                "type": ["string", "object"],
                 "title": "上游上下文变量（留空自动继承）",
                 "x_advanced": True,
                 "default": "",
@@ -361,7 +361,7 @@ class HarnessContextStep(StepPlugin):
             },
             # ── 高级 ──
             "context": {
-                "type": "string",
+                "type": ["string", "object"],
                 "title": "上游上下文变量（留空自动继承）",
                 "x_advanced": True,
                 "default": "",

@@ -163,8 +163,13 @@ def _find_notify_resources(ctx: Any, resource_name: str = "") -> list[tuple[str,
         return []
     if resource_name:
         res = resources.get(resource_name)
-        return [(resource_name, res)] if isinstance(res, NotifyResource) else []
-    return [(k, v) for k, v in resources.items() if isinstance(v, NotifyResource)]
+        ok = isinstance(res, NotifyResource) or getattr(res, "resource_type", "") == "notify"
+        return [(resource_name, res)] if ok else []
+    return [
+        (k, v)
+        for k, v in resources.items()
+        if isinstance(v, NotifyResource) or getattr(v, "resource_type", "") == "notify"
+    ]
 
 
 def send_notification(

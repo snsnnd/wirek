@@ -1,0 +1,32 @@
+id: base_harness/subflows/quick_ask
+name: 子流程：快速询问 (Quick Ask)
+description: 轻量单轮快速问答子流程：可独立运行做临时询问，也可作为未连线的辅助节点放在 coding_harness 画布旁边按需单跑，或挂在 Agent 的 cap 口作为 subflow_tool 随时调用。
+mode: once
+vars:
+  question: "请简要回答我当前的问题。"
+  system_prompt: "你是简洁、直接、只讲事实的技术助手。用最少的话给出准确答案。"
+nodes:
+  - id: ctx
+    action: harness.context
+    label: 临时问答上下文
+    start_node: true
+    params:
+      persist: false
+      compact: true
+  - id: ask
+    action: harness.model
+    label: 快速模型回答
+    save_as: answer
+    params:
+      system_prompt: "{{system_prompt}}"
+      prompt: "{{question}}"
+      execute_tools: false
+      max_tokens: 1024
+  - id: out
+    action: control.output
+    label: 输出回答
+    params:
+      value: "{{answer.text}}"
+edges:
+  - { from: ctx, to: ask, port: out }
+  - { from: ask, to: out, port: out }

@@ -159,20 +159,22 @@ class TestBundleAndPluginInstall(unittest.TestCase):
             self.assertFalse((root / "plugins_installed" / "demo_ext").exists())
 
     def test_starter_harness_flows_validate_cleanly(self):
+        from wirek.plugins import notify as notify_plugin
         from wirek.plugins import shell as shell_plugin
+        from wirek.plugins import web as web_plugin
 
         starter_dir = Path(__file__).resolve().parent.parent / "examples" / "base_harness"
         reg = PluginRegistry()
-        for p in (control, workspace, logic, shell_plugin, testing, harness):
+        for p in (control, workspace, logic, shell_plugin, testing, harness, web_plugin, notify_plugin):
             p.register(reg)
         eng = GenericEngine(reg)
-        files = sorted(starter_dir.glob("*.yaml"))
-        self.assertEqual(len(files), 5)
+        files = sorted(starter_dir.rglob("*.yaml"))
+        self.assertGreaterEqual(len(files), 12)
         for fp in files:
             doc = yaml.safe_load(fp.read_text(encoding="utf-8"))
             chk = eng.validate_plan(doc)
-            self.assertTrue(chk["ok"], f"{fp.name}: {chk}")
-            self.assertEqual(chk.get("errors") or [], [], fp.name)
+            self.assertTrue(chk["ok"], f"{fp.relative_to(starter_dir)}: {chk}")
+            self.assertEqual(chk.get("errors") or [], [], str(fp.relative_to(starter_dir)))
 
     def test_workspace_coding_mvp_upgrades(self):
         with tempfile.TemporaryDirectory() as td:
@@ -274,7 +276,7 @@ class TestBundleAndPluginInstall(unittest.TestCase):
             },
         )
         self.assertTrue(read_fmt.startswith("[File src/a.cpp lines 1-3/10]\n"))
-        self.assertIn('int main() {\n    return 0;\n}', read_fmt)
+        self.assertIn('1: int main() {\n2:     return 0;\n3: }', read_fmt)
         self.assertNotIn('\\n', read_fmt)
 
         # fs_grep formatted as compact path:line: text

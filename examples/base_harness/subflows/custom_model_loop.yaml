@@ -1,0 +1,139 @@
+id: base_harness/subflows/custom_model_loop
+name: 子流程：Model 自建白盒 Agent 循环
+description: 示范如何不用黑盒 Agent，直接用 harness.model + control.while + harness.context + harness.goal + harness.todo 搭出一个完全透明、可插拔、可单步调试的白盒 Agent Loop。
+mode: once
+vars:
+  workspace_dir: "."
+  task: 请用代码符号索引和文件读取工具梳理当前工作区入口并总结。
+  max_turns: 12
+nodes:
+  - id: ws
+    action: workspace.open
+    label: 打开工作区
+    params:
+      path: "{{workspace_dir}}"
+  - id: goal
+    action: harness.goal
+    label: 声明共享目标
+    params:
+      mode: set
+      objective: "{{task}}"
+      constraints:
+        - 使用白盒 Model 循环逐步推进并及时更新任务清单
+  - id: todo
+    action: harness.todo
+    label: 初始化任务清单
+    params:
+      mode: set
+      items:
+        - { id: "t1", title: "了解目录与符号结构", status: "pending" }
+        - { id: "t2", title: "读取关键实现并总结结论", status: "pending" }
+  - id: ctx
+    action: harness.context
+    label: 会话上下文盒
+    save_as: loop_ctx
+    params:
+      persist: false
+      compact: true
+  - id: seed_flag
+    action: control.set_var
+    label: 初始化循环标记
+    params:
+      name: loop_continue
+      value: true
+  - id: seed_prompt
+    action: control.set_var
+    label: 设置首轮任务词
+    params:
+      name: turn_prompt
+      value: "{{task}}"
+  - id: loop
+    action: control.while
+    label: 白盒推理循环
+    params:
+      condition: "loop_continue == True"
+      max_iters: 12
+  - id: step_model
+    action: harness.model
+    label: 单步模型推理
+    save_as: loop_ctx
+    params:
+      context: "{{loop_ctx.context}}"
+      system_prompt: |
+        你是通过 wirek harness.model + control.while 搭建的白盒工程助手。
+        1) 用 fs_list / fs_symbols / fs_grep 定位代码，用 fs_read（带行号）精读；
+        2) 适时用 harness_todo 更新进度；
+        3) 信息充足后不再调用工具，直接输出清晰结论。
+      prompt: "{{turn_prompt}}"
+      execute_tools: true
+      max_tokens: 4096
+      auto_compact_tokens: 48000
+      keep_recent: 12
+  - id: clear_prompt
+    action: control.set_var
+    label: 清空后续轮提示词
+    params:
+      name: turn_prompt
+      value: ""
+  - id: update_flag
+    action: control.set_var
+    label: 更新循环条件
+    params:
+      name: loop_continue
+      value: "{{loop_ctx.has_tool_calls}}"
+  - id: t_list
+    action: fs.list
+    label: 列出目录
+    params:
+      path: "{{ai:相对目录路径，默认 .}}"
+      glob: "{{ai:可选通配符如 *.py}}"
+  - id: t_symbols
+    action: fs.symbols
+    label: 符号索引
+    params:
+      mode: "{{ai:outline / search}}"
+      path: "{{ai:文件或子目录，默认 .}}"
+      query: "{{ai:search 模式关键词}}"
+  - id: t_grep
+    action: fs.grep
+    label: 搜索代码
+    params:
+      pattern: "{{ai:检索关键词或正则}}"
+      path: "{{ai:可选子目录，默认 .}}"
+      include: "{{ai:可选路径通配}}"
+  - id: t_read
+    action: fs.read
+    label: 读取文件
+    params:
+      path: "{{ai:相对文件路径}}"
+      start_line: "{{ai:起始行号，默认 1}}"
+      end_line: "{{ai:结束行号，0=到末尾}}"
+  - id: t_todo
+    action: harness.todo
+    label: 更新任务清单
+    params:
+      mode: "{{ai:update / add / list}}"
+      id: "{{ai:任务 ID}}"
+      status: "{{ai:pending / in_progress / done / blocked}}"
+      note: "{{ai:可选备注}}"
+  - id: finish
+    action: control.output
+    label: 输出最终结论
+    params:
+      value: "{{loop_ctx.text}}"
+edges:
+  - { from: ws, to: goal, port: out }
+  - { from: goal, to: todo, port: out }
+  - { from: todo, to: ctx, port: out }
+  - { from: ctx, to: seed_flag, port: out }
+  - { from: seed_flag, to: seed_prompt, port: out }
+  - { from: seed_prompt, to: loop, port: out }
+  - { from: loop, to: step_model, port: body }
+  - { from: step_model, to: t_list, port: cap }
+  - { from: step_model, to: t_symbols, port: cap }
+  - { from: step_model, to: t_grep, port: cap }
+  - { from: step_model, to: t_read, port: cap }
+  - { from: step_model, to: t_todo, port: cap }
+  - { from: step_model, to: clear_prompt, port: out }
+  - { from: clear_prompt, to: update_flag, port: out }
+  - { from: loop, to: finish, port: done }

@@ -1,0 +1,39 @@
+id: base_harness/toolkits/web_research
+name: 工具包：联网搜索与抓取
+description: 聚合 web.search / web.fetch / web.providers（零依赖 + 默认 SSRF 拦截），可被上层 Flow 或 Agent 复用。
+mode: once
+vars:
+  query: ""
+nodes:
+  - id: kit
+    action: harness.kit
+    label: 联网调研能力包
+    params:
+      name: web_research
+      description: 联网搜索（DuckDuckGo / Tavily / Serper）与安全网页正文抓取
+  - id: t_search
+    action: web.search
+    label: 联网搜索
+    params:
+      query: "{{ai:搜索关键词}}"
+      max_results: 5
+  - id: t_fetch
+    action: web.fetch
+    label: 抓取网页正文
+    params:
+      url: "{{ai:目标网页 URL}}"
+      max_chars: 12000
+  - id: t_providers
+    action: web.providers
+    label: 查询搜索提供方
+    params: {}
+  - id: list_prov
+    action: web.providers
+    label: 检查可用搜索引擎
+    save_as: web_providers
+    params: {}
+edges:
+  - { from: kit, to: t_search, port: cap }
+  - { from: kit, to: t_fetch, port: cap }
+  - { from: kit, to: t_providers, port: cap }
+  - { from: kit, to: list_prov, port: out }

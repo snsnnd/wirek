@@ -1,0 +1,39 @@
+id: base_harness/toolkits/notify_bridge
+name: 工具包：通知通信桥接
+description: 聚合 notify.channels / notify.send 统一协议节点（内置 SMTP / Webhook / Memory，可扩展自定义 IM 通道）。
+mode: once
+vars:
+  channel: memory
+  subject: ""
+  body: ""
+  level: info
+  dry_run: true
+nodes:
+  - id: kit
+    action: harness.kit
+    label: 通知桥接能力包
+    params:
+      name: notify_bridge
+      description: 统一通知通信层与桥接协议（不掺杂业务逻辑）
+  - id: t_channels
+    action: notify.channels
+    label: 查询通知通道
+    params: {}
+  - id: t_send
+    action: notify.send
+    label: 发送通知
+    params:
+      channel: "{{ai:通知通道或协议名}}"
+      to: "{{ai:接收方列表或地址}}"
+      subject: "{{ai:标题}}"
+      body: "{{ai:正文}}"
+      level: "{{ai:info / warn / error / critical}}"
+  - id: check_ch
+    action: notify.channels
+    label: 列出当前通知通道
+    save_as: notify_channels
+    params: {}
+edges:
+  - { from: kit, to: t_channels, port: cap }
+  - { from: kit, to: t_send, port: cap }
+  - { from: kit, to: check_ch, port: out }

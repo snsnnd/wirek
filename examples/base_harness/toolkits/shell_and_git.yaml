@@ -1,0 +1,65 @@
+id: base_harness/toolkits/shell_and_git
+name: 工具包：命令、后台服务与 Git
+description: 聚合 shell.exec / shell.bg / git.history / workspace.diff 能力，供上层 Flow 通过 control.call_flow 复用（默认输出当前工作区变更与最近提交）。
+mode: once
+vars:
+  workspace_dir: "."
+  log_count: 5
+nodes:
+  - id: ws
+    action: workspace.open
+    label: 打开工作区
+    params:
+      path: "{{workspace_dir}}"
+  - id: kit
+    action: harness.kit
+    label: 终端与 Git 能力包
+    params:
+      name: shell_and_git
+      description: 工作区命令执行、受管后台进程（start/logs/stop）、Git 只读历史与 diff 汇总
+  - id: t_shell
+    action: shell.exec
+    label: 执行命令/测试
+    params:
+      command: "{{ai:要执行的命令（默认已在工作区根目录执行）}}"
+      timeout_s: 60
+  - id: t_bg
+    action: shell.bg
+    label: 管理后台进程
+    params:
+      mode: "{{ai:start / status / logs / stop / list}}"
+      command: "{{ai:start 模式的命令}}"
+      proc_id: "{{ai:进程 ID}}"
+  - id: t_git
+    action: git.history
+    label: 查看 Git 历史
+    params:
+      mode: "{{ai:log / show / blame}}"
+      path: "{{ai:可选文件路径}}"
+      ref: "{{ai:show 模式提交引用，默认 HEAD}}"
+  - id: t_diff
+    action: workspace.diff
+    label: 汇总变更 diff
+    params:
+      cleanup_worktree: false
+  - id: recent_log
+    action: git.history
+    label: 读取最近提交
+    save_as: git_recent
+    params:
+      mode: log
+      max_count: "{{log_count}}"
+  - id: diff_now
+    action: workspace.diff
+    label: 采集当前 diff
+    save_as: ws_diff
+    params:
+      cleanup_worktree: false
+edges:
+  - { from: ws, to: kit, port: out }
+  - { from: kit, to: t_shell, port: cap }
+  - { from: kit, to: t_bg, port: cap }
+  - { from: kit, to: t_git, port: cap }
+  - { from: kit, to: t_diff, port: cap }
+  - { from: ws, to: recent_log, port: out }
+  - { from: recent_log, to: diff_now, port: out }

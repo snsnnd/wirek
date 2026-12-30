@@ -231,12 +231,18 @@ export const FlowNodeCard: React.FC<NodeProps> = ({ id, data, selected, dragging
                 key={dec.id}
                 type="button"
                 title={dec.title || dec.label}
+                onPointerDown={(e) => {
+                  if (dec.onClick) e.stopPropagation();
+                }}
+                onMouseDown={(e) => {
+                  if (dec.onClick) e.stopPropagation();
+                }}
                 onClick={(e) => {
                   if (!dec.onClick) return;
                   e.stopPropagation();
                   dec.onClick();
                 }}
-                className={`w-full flex items-center justify-between gap-1.5 px-2 py-1 rounded-md border text-[10px] font-medium transition-colors ${
+                className={`nodrag nopan w-full flex items-center justify-between gap-1.5 px-2 py-1 rounded-md border text-[10px] font-medium transition-colors ${
                   dec.onClick ? "cursor-pointer" : "cursor-default"
                 } ${
                   dec.tone === "danger"
