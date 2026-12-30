@@ -76,6 +76,15 @@ def build_parser(registry: Any | None = None) -> argparse.ArgumentParser:
     p_plg_check = plg_sub.add_parser("check", help="校验插件目录是否符合最小契约与 Schema 规范")
     p_plg_check.add_argument("pack_dir", help="插件目录路径")
     p_plg_check.add_argument("--json", action="store_true", dest="as_json")
+    p_plg_inst = plg_sub.add_parser("install", help="从本地目录、.zip 或 git URL 安装外部插件（带风险扫描与版本校验）")
+    p_plg_inst.add_argument("source", help="插件来源（本地目录 / .zip / git URL）")
+    p_plg_inst.add_argument("--dir", default="", help="安装目标父目录（默认 <root>/plugins_installed）")
+    p_plg_inst.add_argument("--yes", "-y", action="store_true", help="跳过安全风险确认直接安装")
+    p_plg_inst.add_argument("--json", action="store_true", dest="as_json")
+    p_plg_uninst = plg_sub.add_parser("uninstall", help="卸载 plugins_installed/ 中的外部插件")
+    p_plg_uninst.add_argument("pack_id", help="要卸载的插件包 ID")
+    p_plg_uninst.add_argument("--dir", default="", help="插件父目录（默认 <root>/plugins_installed）")
+    p_plg_uninst.add_argument("--json", action="store_true", dest="as_json")
     p_plg_run = plg_sub.add_parser("run", help="使用 GenericEngine 执行计划")
     p_plg_run.add_argument("plan_file", help="YAML/JSON 计划文件路径")
     p_plg_run.add_argument("--env", default="", help="环境配置名 (environments/<env>.yaml)")
@@ -99,6 +108,17 @@ def build_parser(registry: Any | None = None) -> argparse.ArgumentParser:
     p_fl_run.add_argument("--env", default="", help="环境配置名")
     p_fl_run.add_argument("--resources-json", default="", help="可选：覆盖资源配置的 JSON 对象（如 '{\"default\": {\"host\": \"...\"}}'）")
     p_fl_run.add_argument("--json", action="store_true", dest="as_json")
+    p_fl_exp = fl_sub.add_parser("export", help="将 Flow 及其子流程/脚本/数据集/Skill/环境模板导出为 .zip 分享包")
+    p_fl_exp.add_argument("file", help="流程 ID")
+    p_fl_exp.add_argument("--project", default="hub", help="项目 ID")
+    p_fl_exp.add_argument("-o", "--out", default="", help="输出 .zip 路径（默认 <flow_id>.wirek.zip）")
+    p_fl_exp.add_argument("--json", action="store_true", dest="as_json")
+    p_fl_imp = fl_sub.add_parser("import", help="导入 Flow Bundle (.zip) 并执行依赖插件与环境变量预检")
+    p_fl_imp.add_argument("bundle", help=".zip 分享包路径")
+    p_fl_imp.add_argument("--project", default="hub", help="目标项目 ID")
+    p_fl_imp.add_argument("--env", default="", help="用于检查缺失变量的环境名")
+    p_fl_imp.add_argument("--no-overwrite", action="store_true", help="跳过已存在的文件")
+    p_fl_imp.add_argument("--json", action="store_true", dest="as_json")
 
     # ui
     p_ui = sub.add_parser("ui", help="启动 Web 工作台")
@@ -164,6 +184,42 @@ def main() -> None:
                 code = 0 if chk.get("ok") else 1
                 _emit({"command_name": "plugin check", "exit_code": code, **chk}, as_json)
                 sys.exit(code)
+            if args.plg_action == "install":
+                from .core.bundle import install_plugin
+                target_parent = Path(args.dir) if args.dir else None
+                confirm = bool(args.yes)
+                if not confirm and not as_json and sys.stdin.isatty():
+                    preview = install_plugin(args.source, root_dir=ROOT_DIR, target_parent=target_parent, confirm=False)
+                    insp = preview.get("inspection") or {}
+                    print(f"插件: {insp.get('title')} ({insp.get('pack_id')}) v{insp.get('version')}")
+                    if insp.get("requires_wirek"):
+                        print(f"兼容要求: wirek {insp.get('requires_wirek')}")
+                    risks = insp.get("risk_findings") or []
+                    if risks:
+                        print(f"检测到 {len(risks)} 处潜在安全风险（插件将在宿主 Python 进程全权限运行）:")
+                        for rf in risks[:8]:
+                            print(f"  - [{rf['rule']}] {rf['file']}:{rf['line']} {rf['description']}")
+                    else:
+                        print("静态扫描未发现高危关键字（仍将在宿主 Python 进程全权限运行）。")
+                    if not preview.get("inspection", {}).get("ok", True):
+                        _emit({"command_name": "plugin install", "exit_code": 1, **preview}, False)
+                        sys.exit(1)
+                    ans = input("确认安装? [y/N]: ").strip().lower()
+                    confirm = ans in ("y", "yes")
+                    if not confirm:
+                        _emit({"command_name": "plugin install", "exit_code": 1, "ok": False, "cancelled": True}, False)
+                        sys.exit(1)
+                res = install_plugin(args.source, root_dir=ROOT_DIR, target_parent=target_parent, confirm=confirm)
+                code = 0 if res.get("ok") else 1
+                _emit({"command_name": "plugin install", "exit_code": code, **res}, as_json)
+                sys.exit(code)
+            if args.plg_action == "uninstall":
+                from .core.bundle import uninstall_plugin
+                target_parent = Path(args.dir) if args.dir else None
+                res = uninstall_plugin(args.pack_id, root_dir=ROOT_DIR, target_parent=target_parent)
+                code = 0 if res.get("ok") else 1
+                _emit({"command_name": "plugin uninstall", "exit_code": code, **res}, as_json)
+                sys.exit(code)
             pf = Path(args.plan_file)
             if not pf.is_file():
                 pf = ROOT_DIR / args.plan_file
@@ -217,6 +273,29 @@ def main() -> None:
                     flows = [f for f in flows if f.get("category") == args.category]
                 _emit({"command_name": "flow list", "exit_code": 0, "project_id": pid, "count": len(flows), "flows": flows}, as_json)
                 sys.exit(0)
+            if args.action == "export":
+                from .core.bundle import export_flow_bundle
+                fid = Path(args.file).stem if args.file.endswith(".yaml") else args.file
+                out_file = Path(args.out) if args.out else Path(f"{fid.replace('/', '_')}.wirek.zip")
+                _, manifest = export_flow_bundle(fid, project_id=pid, root_dir=ROOT_DIR, out_path=out_file)
+                _emit({"command_name": "flow export", "exit_code": 0, "ok": True, **manifest}, as_json)
+                sys.exit(0)
+            if args.action == "import":
+                from .core.bundle import import_flow_bundle
+                bpath = Path(args.bundle)
+                if not bpath.is_file():
+                    raise FileNotFoundError(f"找不到分享包文件: {args.bundle}")
+                res = import_flow_bundle(
+                    bpath,
+                    project_id=pid,
+                    root_dir=ROOT_DIR,
+                    env=args.env,
+                    overwrite=not bool(args.no_overwrite),
+                    registry=reg,
+                )
+                code = 0 if res.get("ok") else 1
+                _emit({"command_name": "flow import", "exit_code": code, **res}, as_json)
+                sys.exit(code)
             target_id = Path(args.file).stem if args.file.endswith(".yaml") else args.file
             plan = flow_store.load_flow(target_id, project_id=pid)
             plan["project_id"] = pid

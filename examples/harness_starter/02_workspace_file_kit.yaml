@@ -1,0 +1,42 @@
+id: starter/02_workspace_file_kit
+name: 入门 02 · 渐进式文件助手
+description: 演示图原生能力绑定：workspace.open 声明工作区，harness.kit 渐进式展开能力包，fs.read 执行成功后才自动解锁串联的 fs.write，且路径参数锁定。
+mode: once
+vars:
+  workspace_dir: "."
+nodes:
+  - id: ws
+    action: workspace.open
+    label: 打开工作区
+    params:
+      path: "{{workspace_dir}}"
+  - id: agent
+    action: harness.agent
+    label: 处理文件
+    save_as: result
+    params:
+      prompt: 先调用 harness_open(id='file_kit') 展开工具包，再用 fs_read 读取 README.md 前 50 行，最后用解锁的 fs_write 输出精简中文摘要到 summary_out.md。
+      max_turns: 8
+      max_tokens: 2048
+  - id: kit
+    action: harness.kit
+    label: 文件工具包
+    params:
+      name: file_kit
+      description: 读取 README 并输出摘要文件
+  - id: read_doc
+    action: fs.read
+    label: 读取说明文档
+    params:
+      path: README.md
+  - id: write_sum
+    action: fs.write
+    label: 写入摘要文件
+    params:
+      path: summary_out.md
+      content: "{{ai:精简后的中文摘要 Markdown 内容}}"
+edges:
+  - { from: ws, to: agent, port: out }
+  - { from: agent, to: kit, port: cap }
+  - { from: kit, to: read_doc, port: cap }
+  - { from: read_doc, to: write_sum, port: out }

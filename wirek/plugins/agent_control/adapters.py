@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import sys
@@ -168,9 +169,12 @@ def build_agent_spec(
         if not cmd_tpl:
             raise ValueError("custom agent 必须提供 command 参数（支持 {prompt}、{cwd}、{model}、{session_id} 占位符）")
         has_prompt_ph = "{prompt}" in cmd_tpl
-        raw_parts = shlex.split(cmd_tpl)
+        is_win = os.name == "nt"
+        raw_parts = shlex.split(cmd_tpl, posix=not is_win)
         argv = []
         for part in raw_parts:
+            if is_win and len(part) >= 2 and part[0] == part[-1] and part[0] in ('"', "'"):
+                part = part[1:-1]
             replaced = (
                 part.replace("{prompt}", effective_prompt)
                 .replace("{cwd}", cwd)

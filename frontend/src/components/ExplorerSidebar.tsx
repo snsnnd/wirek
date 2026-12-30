@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
   FileCode2,
   FilePlus2,
   Folder,
@@ -18,6 +19,7 @@ import {
   Settings2,
   Sparkles,
   Trash2,
+  Upload,
 } from "lucide-react";
 import { FlowListItem, HarnessSessionSummary, ProjectSummary, ProjectTree, ScriptSummary } from "../api";
 import { Select } from "./Select";
@@ -146,6 +148,8 @@ export interface ExplorerSidebarProps {
   onRenameItem: (kind: "flow" | "script" | "env" | "session", oldId: string) => void;
   onDeleteItem: (kind: "flow" | "script" | "env" | "session", id: string) => void;
   onDeleteFolder: (kind: "flow_folder" | "script_folder", path: string) => void;
+  onImportBundle?: (file: File) => void;
+  onExportBundle?: (flowId: string) => void;
   onRefresh: () => void;
 }
 
@@ -174,6 +178,8 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
   onRenameItem,
   onDeleteItem,
   onDeleteFolder,
+  onImportBundle,
+  onExportBundle,
   onRefresh,
 }) => {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({
@@ -506,6 +512,24 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
             >
               <FileCode2 className="w-3.5 h-3.5" />
             </button>
+            {onImportBundle && (
+              <label
+                title="导入 Flow 分享包 (.zip)"
+                className="p-1 rounded hover:bg-zinc-200/80 text-zinc-500 hover:text-zinc-800 cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <input
+                  type="file"
+                  accept=".zip"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) onImportBundle(f);
+                    e.currentTarget.value = "";
+                  }}
+                />
+              </label>
+            )}
             <button
               type="button"
               onClick={onRefresh}
@@ -918,6 +942,19 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
                   <Copy className="w-3.5 h-3.5 text-zinc-500" />
                   复制流程 ID
                 </button>
+                {onExportBundle && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenu(null);
+                      onExportBundle(fl.id);
+                    }}
+                    className="w-full px-3 py-1.5 text-left hover:bg-emerald-50 text-emerald-700 flex items-center gap-2"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    导出为分享包 (.zip)
+                  </button>
+                )}
                 <div className="my-1 border-t border-zinc-100" />
                 <button
                   type="button"

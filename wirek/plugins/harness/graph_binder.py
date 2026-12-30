@@ -41,11 +41,11 @@ _CAP_ACTIONS = frozenset({"harness.kit", "harness.skill", "harness.mcp"})
 
 OPEN_TOOL_DEF: dict[str, Any] = {
     "name": "harness_open",
-    "description": "按 id 渐进式展开指定能力包（kit）或 Skill 规范文档，并解锁其下游关联的工具与子能力包。",
+    "description": "按 id 渐进式展开索引目录中的能力包（kit）或 Skill 规范文档，解锁其下游挂载的工具/子能力包。",
     "parameters": {
         "type": "object",
         "properties": {
-            "id": {"type": "string", "description": "索引目录中列出的 kit 或 skill 的 id"},
+            "id": {"type": "string", "description": "索引目录中列出的 kit 或 skill 的精确 id"},
         },
         "required": ["id"],
     },
@@ -54,7 +54,7 @@ OPEN_TOOL_DEF: dict[str, Any] = {
 
 READ_ARTIFACT_TOOL_DEF: dict[str, Any] = {
     "name": "harness_read_artifact",
-    "description": "按行号范围分段读取因输出过长而自动转存的 Artifact 文件内容。",
+    "description": "按行号范围分段读取转存的 Artifact。大文件请先用 harness_search_artifact 定位行号，避免盲翻多页。",
     "parameters": {
         "type": "object",
         "properties": {
@@ -67,14 +67,31 @@ READ_ARTIFACT_TOOL_DEF: dict[str, Any] = {
     "source": "builtin",
 }
 
-MOUNT_FLOW_TOOL_DEF: dict[str, Any] = {
-    "name": "harness_mount_flow",
-    "description": "将项目中已保存的子流程（例如刚通过 write_flow 创建的新流程）动态热挂载为当前 Agent 的原生工具，下一轮即可直接调用。",
+SEARCH_ARTIFACT_TOOL_DEF: dict[str, Any] = {
+    "name": "harness_search_artifact",
+    "description": "在转存的超长 Artifact 文件中按关键词或正则搜索命中行及上下文（推荐在大日志/大 JSON 上先搜后读，节省 Token）。",
     "parameters": {
         "type": "object",
         "properties": {
-            "flow_id": {"type": "string", "description": "要动态挂载的子流程 ID"},
-            "tool_name": {"type": "string", "description": "可选自定义工具名（留空自动生成 flow_<id>）"},
+            "artifact_id": {"type": "string", "description": "Artifact ID（如 art_xxxxxxxx）"},
+            "pattern": {"type": "string", "description": "搜索关键词或正则表达式"},
+            "regex": {"type": "boolean", "description": "是否按正则表达式匹配（默认 false，纯子串忽略大小写）", "default": False},
+            "context_lines": {"type": "integer", "description": "每处命中附带的上下行数（默认 1，最大 5）", "default": 1},
+            "max_matches": {"type": "integer", "description": "最多返回命中数（默认 20，最大 50）", "default": 20},
+        },
+        "required": ["artifact_id", "pattern"],
+    },
+    "source": "builtin",
+}
+
+MOUNT_FLOW_TOOL_DEF: dict[str, Any] = {
+    "name": "harness_mount_flow",
+    "description": "将已保存的项目子流程（如刚用 write_flow 创建的流程）热挂载为当前 Agent 的原生工具，下一轮即可直接调用。返回值来自子流程的 control.output 节点。",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "flow_id": {"type": "string", "description": "已保存的子流程 ID（不含 .yaml 后缀）"},
+            "tool_name": {"type": "string", "description": "可选工具名（仅限 [A-Za-z0-9_-]，留空自动生成 flow_<id>）"},
             "description": {"type": "string", "description": "可选工具描述（留空自动读取流程 description）"},
         },
         "required": ["flow_id"],
@@ -645,6 +662,7 @@ class CapabilityGraphRuntime:
             tools.append(OPEN_TOOL_DEF)
         if self.hctx.get("artifacts"):
             tools.append(READ_ARTIFACT_TOOL_DEF)
+            tools.append(SEARCH_ARTIFACT_TOOL_DEF)
         if (
             "write_flow" in self.active_tool_map
             or "run_flow" in self.active_tool_map
@@ -691,6 +709,9 @@ class CapabilityGraphRuntime:
 
         if tname == "harness_read_artifact":
             return self._exec_read_artifact(targs)
+
+        if tname == "harness_search_artifact":
+            return self._exec_search_artifact(targs)
 
         if tname == "harness_mount_flow":
             ok, obj = self.mount_flow_tool(
@@ -811,6 +832,53 @@ class CapabilityGraphRuntime:
             project_id=self.project_id,
             emit_progress=self._emit_node_progress,
         )
+
+    def _exec_search_artifact(self, targs: dict[str, Any]) -> tuple[bool, Any, list[str]]:
+        art_id = str(targs.get("artifact_id") or "").strip()
+        pattern = str(targs.get("pattern") or "")
+        if not pattern:
+            return False, {"ok": False, "error": "pattern 不能为空"}, []
+        meta = (self.hctx.get("artifacts") or {}).get(art_id)
+        if not isinstance(meta, dict) or not meta.get("path"):
+            return False, {"ok": False, "error": f"未找到 Artifact: {art_id}"}, []
+        fp = Path(str(meta["path"]))
+        if not fp.is_file():
+            return False, {"ok": False, "error": f"Artifact 文件不存在: {art_id}"}, []
+
+        use_regex = bool(targs.get("regex", False))
+        ctx_lines = max(0, min(5, int(targs.get("context_lines") if targs.get("context_lines") is not None else 1)))
+        max_matches = max(1, min(50, int(targs.get("max_matches") or 20)))
+
+        try:
+            compiled = re.compile(pattern, re.IGNORECASE) if use_regex else None
+        except re.error as exc:
+            return False, {"ok": False, "error": f"正则表达式非法: {exc}"}, []
+
+        lines = fp.read_text(encoding="utf-8", errors="replace").splitlines()
+        needle = pattern.lower()
+        matches: list[dict[str, Any]] = []
+        total_hits = 0
+        for idx, line in enumerate(lines):
+            hit = bool(compiled.search(line)) if compiled is not None else (needle in line.lower())
+            if not hit:
+                continue
+            total_hits += 1
+            if len(matches) < max_matches:
+                lo = max(0, idx - ctx_lines)
+                hi = min(len(lines), idx + ctx_lines + 1)
+                snippet = "\n".join(f"{j + 1}: {lines[j]}" for j in range(lo, hi))
+                matches.append({"line": idx + 1, "snippet": snippet})
+
+        return True, {
+            "ok": True,
+            "artifact_id": art_id,
+            "pattern": pattern,
+            "total_lines": len(lines),
+            "total_matches": total_hits,
+            "returned": len(matches),
+            "truncated": total_hits > len(matches),
+            "matches": matches,
+        }, []
 
     def _exec_read_artifact(self, targs: dict[str, Any]) -> tuple[bool, Any, list[str]]:
         art_id = str(targs.get("artifact_id") or "").strip()

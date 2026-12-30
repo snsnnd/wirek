@@ -194,6 +194,25 @@ def resolve_script_command(script_path: Path, interpreter: Any = None) -> list[s
     ext = script_path.suffix.lower()
     if ext == ".sh":
         runner = shutil.which("bash") or shutil.which("sh") or "bash"
+        if os.name == "nt":
+            # Prefer Git Bash if available alongside git.exe
+            git_exe = shutil.which("git")
+            if git_exe:
+                git_root = Path(git_exe).resolve().parent.parent
+                for cand in (git_root / "bin" / "bash.exe", git_root / "usr" / "bin" / "bash.exe"):
+                    if cand.is_file():
+                        runner = str(cand)
+                        break
+            low_runner = runner.lower().replace("/", "\\")
+            if "\\system32\\bash.exe" in low_runner or "\\windowsapps\\bash.exe" in low_runner:
+                # WSL bash expects /mnt/<drive>/... paths rather than Windows backslashes
+                resolved = script_path.resolve()
+                drive = resolved.drive.rstrip(":").lower()
+                if drive:
+                    rel_posix = "/".join(resolved.parts[1:])
+                    target = f"/mnt/{drive}/{rel_posix}"
+            else:
+                target = script_path.resolve().as_posix()
         return [runner, target]
     if ext == ".js":
         runner = shutil.which("node") or "node"

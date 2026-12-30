@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi.responses import Response
 
 from .. import flow_store
 from ..core import (
@@ -170,6 +171,50 @@ def api_flow_run(req: RunFlowReq):
         return res
     except FileNotFoundError as e:
         raise HTTPException(404, str(e))
+    except Exception as e:
+        raise HTTPException(500, str(e))
+
+
+@router.get("/api/flow/export/{fid:path}")
+def api_flow_export_bundle(fid: str, project_id: str = "hub"):
+    from ..core.bundle import export_flow_bundle
+
+    try:
+        raw_bytes, manifest = export_flow_bundle(fid, project_id=project_id, root_dir=get_root())
+        safe_name = str(manifest.get("root_flow_id") or fid).replace("/", "_")
+        return Response(
+            content=raw_bytes,
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{safe_name}.wirek.zip"'},
+        )
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+    except Exception as e:
+        raise HTTPException(400, str(e))
+
+
+@router.post("/api/flow/import")
+async def api_flow_import_bundle(
+    file: UploadFile = File(...),
+    project_id: str = "hub",
+    env: str = "",
+    overwrite: bool = True,
+):
+    from ..core.bundle import import_flow_bundle
+
+    try:
+        raw_bytes = await file.read()
+        if not raw_bytes:
+            raise ValueError("上传的压缩包为空")
+        return import_flow_bundle(
+            raw_bytes,
+            project_id=project_id,
+            root_dir=get_root(),
+            env=env,
+            overwrite=overwrite,
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     except Exception as e:
         raise HTTPException(500, str(e))
 

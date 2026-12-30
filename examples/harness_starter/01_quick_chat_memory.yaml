@@ -1,0 +1,34 @@
+id: starter/01_quick_chat_memory
+name: 入门 01 · 对话与长期记忆
+description: 极简白盒对话流：先从项目长期记忆检索相关背景并注入上下文，再交由 Agent 回复，会话自动持久化到 .harness/sessions/。
+mode: once
+vars:
+  user_query: 你好！请简单介绍你能帮我做什么。
+nodes:
+  - id: ctx
+    action: harness.context
+    label: 初始化会话
+    params:
+      persist: true
+      compact: true
+  - id: mem
+    action: harness.memory
+    label: 召回长期记忆
+    params:
+      mode: recall
+      namespace: default
+      query: "{{user_query}}"
+      top_k: 5
+      inject_to_context: true
+  - id: agent
+    action: harness.agent
+    label: 回复用户
+    save_as: reply
+    params:
+      system_prompt: 你是简洁务实的工程助手。优先引用已知记忆中的事实，不知道就直说。
+      prompt: "{{user_query}}"
+      max_turns: 4
+      max_tokens: 2048
+edges:
+  - { from: ctx, to: mem, port: out }
+  - { from: mem, to: agent, port: out }

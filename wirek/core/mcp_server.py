@@ -81,7 +81,12 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "write_flow",
-        "description": "创建或更新项目流程文件（flows/<flow_id>.yaml），支持嵌套目录；写入后 Web 工作台会实时热更新。编排前请先调用 list_plugins 优先使用现成积木（禁止用单个 logic.script / shell.exec 黑盒包办全流程），多节点必须显式传入 edges 连线。",
+        "description": (
+            "创建或更新项目流程文件（flows/<flow_id>.yaml），写入时自动备份旧版本供 rollback_flow 回滚。"
+            "契约要点：(1) 使用 nodes + edges（禁止混用 steps）；(2) 边字段统一用 port（勿用 source_port/target_port），"
+            "testing.* 出口为 pass/fail，顶部挂载用 port='cap'/'hook'；(3) 子流程返回值用末尾 control.output 指定；"
+            "(4) harness.memory 的 mode 仅限 recall/store/list/delete。编排前先用 list_plugins 查摘要，需要某积木 schema 再传 actions=[...]。"
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {

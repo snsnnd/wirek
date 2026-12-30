@@ -245,6 +245,7 @@ export function App() {
   const [renameModal, setRenameModal] = useState<{ kind: "flow" | "script" | "env" | "session"; oldId: string } | null>(null);
   const [renameInput, setRenameInput] = useState("");
   const [renameError, setRenameError] = useState("");
+  const [bundleReport, setBundleReport] = useState<any | null>(null);
 
   // Create modal
   const [createModal, setCreateModal] = useState<CreateModalState | null>(null);
@@ -928,6 +929,36 @@ export function App() {
             }}
             onDeleteItem={handleDeleteItem}
             onDeleteFolder={handleDeleteFolder}
+            onImportBundle={async (file) => {
+              try {
+                const fd = new FormData();
+                fd.append("file", file);
+                const qs = new URLSearchParams({ project_id: projectId, env: activeEnv || "" });
+                const resp = await fetch(`/api/flow/import?${qs.toString()}`, { method: "POST", body: fd });
+                const data = await resp.json();
+                if (!resp.ok) throw new Error(data?.detail || "导入失败");
+                setBundleReport(data);
+                await loadWorkspace(projectId, false);
+              } catch (err: any) {
+                setBundleReport({
+                  ok: false,
+                  errors: [String(err?.message || err)],
+                  warnings: [],
+                  imported_files: [],
+                  disabled_packs: [],
+                  missing_vars: [],
+                });
+              }
+            }}
+            onExportBundle={(fid) => {
+              const url = `/api/flow/export/${encodeURIComponent(fid)}?project_id=${encodeURIComponent(projectId)}`;
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = `${fid.replace(/\//g, "_")}.wirek.zip`;
+              document.body.appendChild(a);
+              a.click();
+              document.body.removeChild(a);
+            }}
             onRefresh={() => loadWorkspace(projectId, false)}
           />
           <ResizeHandle
@@ -1260,6 +1291,88 @@ export function App() {
         </div>
       )}
       {/* Clean Rename Modal */}
+      {bundleReport && (
+        <div
+          onClick={() => setBundleReport(null)}
+          className="fixed inset-0 z-50 bg-zinc-900/30 backdrop-blur-[1px] flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg bg-white rounded-xl border border-zinc-200 shadow-2xl p-5 space-y-3 text-xs"
+          >
+            <div className="flex items-center justify-between">
+              <div className="text-sm font-semibold text-zinc-900">
+                Flow 分享包导入{bundleReport.ok ? "完成" : "预检发现问题"}
+              </div>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                  bundleReport.ok
+                    ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                    : "bg-amber-50 text-amber-700 border border-amber-200"
+                }`}
+              >
+                {bundleReport.ok ? "校验通过" : "需处理依赖"}
+              </span>
+            </div>
+            {bundleReport.imported_files?.length > 0 && (
+              <div className="space-y-1">
+                <div className="text-zinc-500 font-medium">已导入文件（{bundleReport.imported_files.length}）</div>
+                <div className="max-h-28 overflow-y-auto rounded-lg bg-zinc-50 border border-zinc-200/80 p-2 font-mono text-[11px] text-zinc-700 space-y-0.5">
+                  {bundleReport.imported_files.map((f: string) => (
+                    <div key={f}>{f}</div>
+                  ))}
+                </div>
+              </div>
+            )}
+            {bundleReport.disabled_packs?.length > 0 && (
+              <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-amber-800">
+                未启用的依赖插件：<span className="font-mono">{bundleReport.disabled_packs.join(", ")}</span>
+              </div>
+            )}
+            {bundleReport.missing_vars?.length > 0 && (
+              <div className="rounded-lg bg-sky-50 border border-sky-200 px-3 py-2 text-sky-800">
+                当前环境缺少变量：<span className="font-mono">{bundleReport.missing_vars.join(", ")}</span>
+              </div>
+            )}
+            {bundleReport.errors?.length > 0 && (
+              <div className="rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-rose-700 space-y-0.5">
+                {bundleReport.errors.map((e: string, i: number) => (
+                  <div key={i}>{e}</div>
+                ))}
+              </div>
+            )}
+            {bundleReport.warnings?.length > 0 && (
+              <div className="rounded-lg bg-zinc-50 border border-zinc-200 px-3 py-2 text-zinc-600 space-y-0.5">
+                {bundleReport.warnings.map((w: string, i: number) => (
+                  <div key={i}>• {w}</div>
+                ))}
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setBundleReport(null)}
+                className="px-3 py-1.5 rounded-lg border border-zinc-200 text-zinc-600 hover:bg-zinc-50"
+              >
+                关闭
+              </button>
+              {bundleReport.root_flow_id && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fid = bundleReport.root_flow_id;
+                    setBundleReport(null);
+                    openFlowTab(fid);
+                  }}
+                  className="px-3.5 py-1.5 rounded-lg bg-zinc-900 text-white font-medium hover:bg-zinc-800"
+                >
+                  打开流程
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
       {renameModal && (
         <div
           onClick={() => setRenameModal(null)}

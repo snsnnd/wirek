@@ -22,7 +22,10 @@ class LogicScriptStep(StepPlugin):
     action = "logic.script"
     group = "业务逻辑"
     label = "Python 逻辑脚本"
-    description = "直接编写 Python 逻辑代码，通过 ctx.call / ctx.ops 调用任意已注册插件，支持 return、port() 分支与 fail()"
+    description = (
+        "执行行内 Python 函数体。内置变量: ctx, vars(dict), params(dict), port(name, value), fail(msg)。"
+        "用 return 返回 dict/值（下游通过 save_as 变量访问）；常见坑: 读取 vars/params 后勿用同名局部变量赋值以免触发 UnboundLocalError。"
+    )
     ports = ["out"]
     params_schema = {
         "type": "object",
@@ -30,12 +33,15 @@ class LogicScriptStep(StepPlugin):
             "code": {
                 "type": "string",
                 "title": "Python 逻辑代码",
-                "description": "直接写函数体，内置 ctx、vars、params、port、fail；使用 return 输出结果",
+                "description": (
+                    "直接写函数体（不要写 def）。通过 vars.get('k') 或 params.get('k') 取输入；"
+                    "用 return {...} 返回结果（勿对外部变量名做同名赋值）；支持 port('branch', val) 与 fail('原因')。"
+                ),
             },
             "inputs": {
                 "type": "object",
                 "title": "额外入参字典",
-                "description": "可选：传入脚本内 params 变量",
+                "description": "可选：注入为脚本内 params 字典（支持 {{var}} 模板渲染）。",
             },
         },
         "required": ["code"],
