@@ -345,6 +345,37 @@ class TestHarnessUpgrades(unittest.TestCase):
             self.assertNotEqual(by_id["ctx_c"]["session_id"], "main_s")
             self.assertFalse(by_id["ctx_c"]["context"]["meta"]["persisted"])
 
+    def test_call_flow_passes_params_vars_and_restores_parent(self) -> None:
+        reg = self._reg()
+        sub = {
+            "id": "sub_echo",
+            "vars": {"msg": "default_msg"},
+            "nodes": [{"id": "out", "action": "control.output", "params": {"value": "ECHO:{{msg}}"}}],
+            "edges": [],
+        }
+        eng = GenericEngine(reg, flow_loader=lambda fid: sub if fid == "sub_echo" else None)
+        res = eng.run({
+            "id": "parent_call",
+            "vars": {"msg": "parent_msg"},
+            "nodes": [
+                {
+                    "id": "c1",
+                    "action": "control.call_flow",
+                    "save_as": "sub_res",
+                    "params": {"flow_id": "sub_echo", "vars": {"msg": "override_val"}},
+                },
+                {
+                    "id": "chk",
+                    "action": "control.output",
+                    "params": {"value": "{{msg}}|{{sub_res.result}}"},
+                },
+            ],
+            "edges": [{"from": "c1", "to": "chk", "port": "out"}],
+        })
+        self.assertTrue(res["summary"]["ok"], res)
+        chk = next(s["actual"] for s in res["steps"] if s["node_id"] == "chk")
+        self.assertEqual(chk, "parent_msg|ECHO:override_val")
+
 
 if __name__ == "__main__":
     unittest.main()

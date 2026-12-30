@@ -1254,8 +1254,9 @@ class GenericEngine:
                             sub_budget = max(0, max_steps - len(records))
                             sub_start_no = state["n"]
                         sub_env_name = str(params.get("env") or sub_plan.get("default_env") or "").strip()
+                        call_vars = params.get("vars") if isinstance(params.get("vars"), dict) else {}
                         isolate = bool(params.get("isolate_vars", False))
-                        saved_vars = dict(v_ctx.vars) if (isolate or sub_env_name) else None
+                        saved_vars = dict(v_ctx.vars) if (isolate or sub_env_name or call_vars) else None
                         sub_extra: dict[str, Any] = {}
                         if sub_env_name and self.env_loader is not None:
                             try:
@@ -1267,6 +1268,9 @@ class GenericEngine:
                         if sub_plan.get("vars"):
                             for k, v in sub_plan["vars"].items():
                                 v_ctx.vars.setdefault(k, v)
+                        # 调用方显式传入的 params.vars 覆盖子流程默认 vars（退出后恢复父级变量）
+                        for k, v in call_vars.items():
+                            v_ctx.vars[k] = v
                         prev_flow_id = v_ctx.vars.get("flow_id")
                         v_ctx.vars["flow_id"] = str(sub_plan.get("id") or fid)
                         prev_flow_output = v_ctx.vars.pop("__flow_output", _MISSING)
