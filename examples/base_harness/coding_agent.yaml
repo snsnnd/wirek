@@ -1,6 +1,6 @@
 id: base_harness/coding_agent
 name: Coding Agent 编程助手
-description: 白盒编码闭环：workspace.open 自动注入 OS/Shell、目录骨架与 AGENTS.md/CLAUDE.md 约定；顶部挂载高速检索/去重读取/容错编辑/命令执行工具，结束后输出 workspace.diff 供审查与回滚。
+description: 白盒编码闭环：workspace.open 自动注入 OS/Shell、目录骨架与 AGENTS.md/CLAUDE.md 约定；顶部挂载高速检索/去重读取/容错编辑/工作区直执行命令工具，结束后输出 workspace.diff 供审查与回滚。
 mode: once
 vars:
   workspace_dir: "."
@@ -24,12 +24,13 @@ nodes:
     params:
       system_prompt: |
         你是务实的软件工程助手。
-        1) 优先用 fs_list / fs_grep 精准定位代码，再用 fs_read 读取相关片段（未变更文件会自动去重）；
-        2) 用 fs_edit 做最小精准修改（支持换行与空白容错）；
-        3) 修改后用 shell_exec 运行对应测试或语法检查，确认通过后再汇报改动摘要。
+        1) 用 fs_list(glob='*.py' 自动递归忽略 .git/node_modules/.venv/dist) 或 fs_grep 定位代码，再用 fs_read 读取相关片段（未变更文件会自动去重）；
+        2) 修改已有文件优先使用 fs_edit（局部精准替换，支持换行/空白容错），仅新建文件时使用 fs_write；
+        3) shell_exec 默认已在工作区根目录执行，无需再用 pwd/cd 探路或用 ls 列文件；改完后直接跑对应测试/检查确认通过再汇报摘要。
       prompt: "{{task}}"
-      max_turns: 16
+      max_turns: 24
       max_tokens: 4096
+      max_tool_output_chars: 12000
   - id: t_list
     action: fs.list
     label: 列出目录
@@ -66,7 +67,7 @@ nodes:
     action: shell.exec
     label: 执行命令/测试
     params:
-      command: "{{ai:要执行的命令（如 pytest -q）}}"
+      command: "{{ai:要执行的命令（如 pytest -q，默认已在工作区根目录执行）}}"
       timeout_s: 60
   - id: diff
     action: workspace.diff

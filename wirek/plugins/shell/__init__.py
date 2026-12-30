@@ -72,14 +72,14 @@ class ShellExecStep(StepPlugin):
     action = "shell.exec"
     group = "系统与命令"
     label = "执行命令"
-    description = "执行命令或项目脚本；支持 result_file 结构化 JSON 契约，将子用例 cases[] 自动展开到报告与前端。"
+    description = "执行命令或项目脚本（cwd 留空时自动在当前工作区 _workspace_root 执行）；支持 result_file 结构化 JSON 契约。"
     color = "#334155"
     lane = "channel"
     params_schema = {
         "type": "object",
         "properties": {
             "command": {"type": "string", "title": "命令（支持 {{var}}）"},
-            "cwd": {"type": "string", "title": "工作目录（可选）"},
+            "cwd": {"type": "string", "title": "工作目录（留空自动继承工作区根目录）"},
             "timeout_s": {"type": "number", "title": "超时(秒)", "default": 30},
             "expect_exit_code": {"type": "integer", "title": "期望退出码", "default": 0},
             "expect_contains": {"type": "string", "title": "输出包含（可选）"},
@@ -100,6 +100,10 @@ class ShellExecStep(StepPlugin):
     def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
         cmd = str(params.get("command") or "").strip()
         cwd = str(params.get("cwd") or "").strip() or None
+        if cwd is None and ctx is not None and isinstance(getattr(ctx, "vars", None), dict):
+            ws_root = str(ctx.vars.get("_workspace_root") or "").strip()
+            if ws_root and Path(ws_root).is_dir():
+                cwd = ws_root
         timeout_s = float(params.get("timeout_s", 30))
         expect_code = int(params.get("expect_exit_code", 0))
         expect_contains = str(params.get("expect_contains") or "")

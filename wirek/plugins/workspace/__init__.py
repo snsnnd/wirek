@@ -21,9 +21,23 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
+
+_FILE_LOCKS_GUARD = threading.Lock()
+_FILE_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _get_file_lock(path: Path) -> threading.Lock:
+    key = str(path.resolve())
+    with _FILE_LOCKS_GUARD:
+        lk = _FILE_LOCKS.get(key)
+        if lk is None:
+            lk = threading.Lock()
+            _FILE_LOCKS[key] = lk
+        return lk
 
 _DEFAULT_IGNORE_DIRS = frozenset({
     ".git",
@@ -654,12 +668,13 @@ class FsWriteStep(StepPlugin):
 
         content = str(params.get("content") or "")
         target.parent.mkdir(parents=True, exist_ok=True)
-        if bool(params.get("append")) and target.exists():
-            with target.open("a", encoding="utf-8") as f:
-                f.write(content)
-        else:
-            target.write_text(content, encoding="utf-8")
-        _invalidate_read_cache(ctx, target)
+        with _get_file_lock(target):
+            if bool(params.get("append")) and target.exists():
+                with target.open("a", encoding="utf-8") as f:
+                    f.write(content)
+            else:
+                target.write_text(content, encoding="utf-8")
+            _invalidate_read_cache(ctx, target)
 
         return StepResult(
             ok=True,
@@ -731,76 +746,77 @@ class FsEditStep(StepPlugin):
         if not old_text:
             return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error="old_text 不能为空")
 
-        raw_bytes = target.read_bytes()
-        had_crlf = b"\r\n" in raw_bytes
-        raw = raw_bytes.decode("utf-8", errors="replace")
-        replace_all = bool(params.get("replace_all"))
-        match_mode = "exact"
+        with _get_file_lock(target):
+            raw_bytes = target.read_bytes()
+            had_crlf = b"\r\n" in raw_bytes
+            raw = raw_bytes.decode("utf-8", errors="replace")
+            replace_all = bool(params.get("replace_all"))
+            match_mode = "exact"
 
-        count = raw.count(old_text)
-        if count > 0:
-            if count > 1 and not replace_all:
-                return StepResult(
-                    ok=False,
-                    duration_ms=int((time.monotonic() - t0) * 1000),
-                    next_port="fail",
-                    error=f"在 {rel_path} 中找到 {count} 处匹配，请提供更多上下文确保唯一性，或设置 replace_all=true",
-                )
-            updated = raw.replace(old_text, new_text) if replace_all else raw.replace(old_text, new_text, 1)
-            replacements = count if replace_all else 1
-        else:
-            # Fallback 1: EOL-normalized match (\r\n -> \n)
-            norm_raw = raw.replace("\r\n", "\n")
-            norm_old = old_text.replace("\r\n", "\n")
-            norm_new = new_text.replace("\r\n", "\n")
-            ec = norm_raw.count(norm_old)
-            if ec > 0:
-                if ec > 1 and not replace_all:
+            count = raw.count(old_text)
+            if count > 0:
+                if count > 1 and not replace_all:
                     return StepResult(
                         ok=False,
                         duration_ms=int((time.monotonic() - t0) * 1000),
                         next_port="fail",
-                        error=f"在 {rel_path} 中找到 {ec} 处匹配（换行归一化后），请提供更多上下文或设 replace_all=true",
+                        error=f"在 {rel_path} 中找到 {count} 处匹配，请提供更多上下文确保唯一性，或设置 replace_all=true",
                     )
-                updated_norm = norm_raw.replace(norm_old, norm_new) if replace_all else norm_raw.replace(norm_old, norm_new, 1)
-                updated = updated_norm.replace("\n", "\r\n") if had_crlf else updated_norm
-                replacements = ec if replace_all else 1
-                match_mode = "eol_normalized"
+                updated = raw.replace(old_text, new_text) if replace_all else raw.replace(old_text, new_text, 1)
+                replacements = count if replace_all else 1
             else:
-                # Fallback 2: whitespace-tolerant line-sequence match (ignoring trailing/leading whitespace per line)
-                src_lines = norm_raw.split("\n")
-                old_lines = [ln.strip() for ln in norm_old.split("\n")]
-                while old_lines and old_lines[0] == "":
-                    old_lines.pop(0)
-                while old_lines and old_lines[-1] == "":
-                    old_lines.pop()
-                m = len(old_lines)
-                hit_indices: list[int] = []
-                if m > 0:
-                    for i in range(len(src_lines) - m + 1):
-                        if all(src_lines[i + j].strip() == old_lines[j] for j in range(m)):
-                            hit_indices.append(i)
-                if not hit_indices:
-                    return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error=f"在 {rel_path} 中未找到匹配片段（已尝试换行与空白容错）")
-                if len(hit_indices) > 1 and not replace_all:
-                    return StepResult(
-                        ok=False,
-                        duration_ms=int((time.monotonic() - t0) * 1000),
-                        next_port="fail",
-                        error=f"在 {rel_path} 中找到 {len(hit_indices)} 处空白容错匹配，请提供更多上下文或设 replace_all=true",
-                    )
-                chosen = hit_indices if replace_all else [hit_indices[0]]
-                new_lines_list = norm_new.split("\n")
-                out_lines = list(src_lines)
-                for idx in reversed(chosen):
-                    out_lines[idx : idx + m] = new_lines_list
-                updated_norm = "\n".join(out_lines)
-                updated = updated_norm.replace("\n", "\r\n") if had_crlf else updated_norm
-                replacements = len(chosen)
-                match_mode = "whitespace_tolerant"
+                # Fallback 1: EOL-normalized match (\r\n -> \n)
+                norm_raw = raw.replace("\r\n", "\n")
+                norm_old = old_text.replace("\r\n", "\n")
+                norm_new = new_text.replace("\r\n", "\n")
+                ec = norm_raw.count(norm_old)
+                if ec > 0:
+                    if ec > 1 and not replace_all:
+                        return StepResult(
+                            ok=False,
+                            duration_ms=int((time.monotonic() - t0) * 1000),
+                            next_port="fail",
+                            error=f"在 {rel_path} 中找到 {ec} 处匹配（换行归一化后），请提供更多上下文或设 replace_all=true",
+                        )
+                    updated_norm = norm_raw.replace(norm_old, norm_new) if replace_all else norm_raw.replace(norm_old, norm_new, 1)
+                    updated = updated_norm.replace("\n", "\r\n") if had_crlf else updated_norm
+                    replacements = ec if replace_all else 1
+                    match_mode = "eol_normalized"
+                else:
+                    # Fallback 2: whitespace-tolerant line-sequence match (ignoring trailing/leading whitespace per line)
+                    src_lines = norm_raw.split("\n")
+                    old_lines = [ln.strip() for ln in norm_old.split("\n")]
+                    while old_lines and old_lines[0] == "":
+                        old_lines.pop(0)
+                    while old_lines and old_lines[-1] == "":
+                        old_lines.pop()
+                    m = len(old_lines)
+                    hit_indices: list[int] = []
+                    if m > 0:
+                        for i in range(len(src_lines) - m + 1):
+                            if all(src_lines[i + j].strip() == old_lines[j] for j in range(m)):
+                                hit_indices.append(i)
+                    if not hit_indices:
+                        return StepResult(ok=False, duration_ms=int((time.monotonic() - t0) * 1000), next_port="fail", error=f"在 {rel_path} 中未找到匹配片段（已尝试换行与空白容错）")
+                    if len(hit_indices) > 1 and not replace_all:
+                        return StepResult(
+                            ok=False,
+                            duration_ms=int((time.monotonic() - t0) * 1000),
+                            next_port="fail",
+                            error=f"在 {rel_path} 中找到 {len(hit_indices)} 处空白容错匹配，请提供更多上下文或设 replace_all=true",
+                        )
+                    chosen = hit_indices if replace_all else [hit_indices[0]]
+                    new_lines_list = norm_new.split("\n")
+                    out_lines = list(src_lines)
+                    for idx in reversed(chosen):
+                        out_lines[idx : idx + m] = new_lines_list
+                    updated_norm = "\n".join(out_lines)
+                    updated = updated_norm.replace("\n", "\r\n") if had_crlf else updated_norm
+                    replacements = len(chosen)
+                    match_mode = "whitespace_tolerant"
 
-        target.write_text(updated, encoding="utf-8", newline="")
-        _invalidate_read_cache(ctx, target)
+            target.write_text(updated, encoding="utf-8", newline="")
+            _invalidate_read_cache(ctx, target)
 
         return StepResult(
             ok=True,
