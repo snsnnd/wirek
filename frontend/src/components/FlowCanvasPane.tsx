@@ -3038,6 +3038,103 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                       />
                       隔离子流程变量作用域 (isolate_vars)
                     </label>
+
+                    {(() => {
+                      const curVars =
+                        inspectedNode.data.params?.vars &&
+                        typeof inspectedNode.data.params.vars === "object" &&
+                        !Array.isArray(inspectedNode.data.params.vars)
+                          ? (inspectedNode.data.params.vars as Record<string, any>)
+                          : {};
+                      const entries = Object.entries(curVars);
+                      const setVarEntry = (vk: string, vv: any) => {
+                        updateInspectedParam("vars", { ...curVars, [vk]: vv });
+                      };
+                      const delVarEntry = (vk: string) => {
+                        const next = { ...curVars };
+                        delete next[vk];
+                        updateInspectedParam("vars", next);
+                      };
+                      return (
+                        <div className="space-y-2 pt-2 border-t border-zinc-100">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-medium text-indigo-700">子流程传入参数 (vars)</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const vk = window.prompt("输入要传入子流程的变量名（如 question）:");
+                                const clean = String(vk || "").trim();
+                                if (!clean) return;
+                                if (clean in curVars) return;
+                                setVarEntry(clean, "");
+                              }}
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-indigo-200 bg-indigo-50 text-[10px] font-medium text-indigo-700 hover:bg-indigo-100"
+                            >
+                              <Plus className="w-2.5 h-2.5" />
+                              添加参数
+                            </button>
+                          </div>
+                          {entries.length === 0 ? (
+                            <div className="text-[11px] text-zinc-400">
+                              暂无覆盖参数（将沿用子流程默认值）
+                            </div>
+                          ) : (
+                            <div className="space-y-2">
+                              {entries.map(([vk, vv]) => {
+                                const isBool = typeof vv === "boolean";
+                                const isMultiline =
+                                  !isBool &&
+                                  /^(question|prompt|body|text|summary_text|draft_report|task|objective)$/i.test(vk);
+                                return (
+                                  <div key={vk} className="space-y-1">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-[10px] font-mono text-zinc-500">{vk}</span>
+                                      <button
+                                        type="button"
+                                        title={`移除参数 ${vk}`}
+                                        onClick={() => delVarEntry(vk)}
+                                        className="text-zinc-300 hover:text-rose-500"
+                                      >
+                                        <X className="w-3 h-3" />
+                                      </button>
+                                    </div>
+                                    {isBool ? (
+                                      <label className="flex items-center gap-1.5 text-xs text-zinc-700 cursor-pointer">
+                                        <input
+                                          type="checkbox"
+                                          checked={vv}
+                                          onChange={(e) => setVarEntry(vk, e.target.checked)}
+                                          className="rounded border-zinc-300 text-indigo-600 focus:ring-indigo-500"
+                                        />
+                                        <span>{vv ? "true" : "false"}</span>
+                                      </label>
+                                    ) : isMultiline ? (
+                                      <textarea
+                                        rows={3}
+                                        value={String(vv ?? "")}
+                                        onChange={(e) => setVarEntry(vk, e.target.value)}
+                                        placeholder={`输入 ${vk}...`}
+                                        className="w-full px-2 py-1.5 text-xs border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500 resize-y"
+                                      />
+                                    ) : (
+                                      <input
+                                        value={
+                                          typeof vv === "object" && vv !== null
+                                            ? JSON.stringify(vv)
+                                            : String(vv ?? "")
+                                        }
+                                        onChange={(e) => setVarEntry(vk, e.target.value)}
+                                        className="w-full px-2 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                                      />
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 ) : inspectedNode.data.action === "logic.script" ? (
                   <div className="space-y-1.5 pt-2 border-t border-zinc-100">
