@@ -87,20 +87,32 @@ nodes:
       command: "{{ai:要执行的命令（如 pytest -q，默认已在工作区根目录执行）}}"
       timeout_s: 60
 
+  - id: t_todo
+    action: harness.todo
+    label: 任务清单
+    x: 980
+    y: 320
+    flip_x: true
+    params:
+      mode: "{{ai:set / add / update / list}}"
+      items: "{{ai:mode=set 时的任务列表 [{id, title, status}]}}"
+      id: "{{ai:mode=update 时的任务 ID}}"
+      status: "{{ai:pending / in_progress / done / blocked}}"
+      note: "{{ai:可选备注}}"
   # ── 中间主干 ──
   - id: ws
     action: workspace.open
     label: 打开工作区
     start_node: true
     x: 60
-    y: 420
+    y: 480
     params:
       path: "{{workspace_dir}}"
   - id: ctx
     action: harness.context
     label: 编码上下文
     x: 370
-    y: 420
+    y: 480
     params:
       persist: true
       compact: true
@@ -109,7 +121,7 @@ nodes:
     label: 编码 Agent
     save_as: agent_out
     x: 680
-    y: 420
+    y: 480
     params:
       system_prompt: |
         你是务实的软件工程助手。
@@ -126,7 +138,7 @@ nodes:
     action: workspace.diff
     label: 汇总变更
     x: 1010
-    y: 420
+    y: 480
     params:
       cleanup_worktree: false
 
@@ -142,4 +154,5 @@ edges:
   - { from: agent, to: t_bg, port: cap }
   - { from: agent, to: t_write, port: cap }
   - { from: agent, to: t_shell, port: cap }
+  - { from: agent, to: t_todo, port: cap }
   - { from: agent, to: diff, port: out }
