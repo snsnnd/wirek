@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Bot, Eye, EyeOff, Lock, Plus, RefreshCw, Save, SlidersHorizontal, Trash2 } from "lucide-react";
+import { Bot, Check, ChevronDown, Eye, EyeOff, Lock, Plus, RefreshCw, Save, SlidersHorizontal, Trash2 } from "lucide-react";
 import { api, EnvDetail } from "../api";
 import { Select } from "./Select";
 
@@ -94,9 +94,22 @@ export const EnvEditorPane: React.FC<EnvEditorPaneProps> = ({
   const [saving, setSaving] = useState(false);
   const [fetchingModels, setFetchingModels] = useState(false);
   const [fetchedModels, setFetchedModels] = useState<Array<{ id: string; label: string }>>([]);
+  const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
   const [modelFetchMsg, setModelFetchMsg] = useState("");
+  const modelPickerRef = useRef<HTMLDivElement | null>(null);
   const [toast, setToast] = useState("");
   const [reloadNonce, setReloadNonce] = useState(0);
+
+  useEffect(() => {
+    if (!modelDropdownOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (modelPickerRef.current && !modelPickerRef.current.contains(e.target as Node)) {
+        setModelDropdownOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, [modelDropdownOpen]);
 
   const handleFetchModels = async () => {
     setFetchingModels(true);
@@ -115,12 +128,17 @@ export const EnvEditorPane: React.FC<EnvEditorPaneProps> = ({
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
-        setModelFetchMsg(`获取失败: ${data?.detail || resp.statusText}`);
+        const msg =
+          resp.status === 404
+            ? "后端未加载最新接口（请重启 wirek 服务后重试）"
+            : data?.detail || resp.statusText;
+        setModelFetchMsg(`获取失败: ${msg}`);
         return;
       }
       const list = Array.isArray(data?.models) ? data.models : [];
       setFetchedModels(list);
       setModelFetchMsg(`已获取 ${list.length} 个模型`);
+      if (list.length > 0) setModelDropdownOpen(true);
     } catch (err: any) {
       setModelFetchMsg(`获取失败: ${err?.message || String(err)}`);
     } finally {
@@ -390,7 +408,7 @@ export const EnvEditorPane: React.FC<EnvEditorPaneProps> = ({
                       className="w-full px-2.5 py-1.5 text-xs font-mono text-zinc-700 border border-zinc-200 rounded-lg bg-white transition-colors hover:border-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400"
                     />
                   </div>
-                  <div className="space-y-1">
+                  <div className="space-y-1 relative" ref={modelPickerRef}>
                     <label className="text-[11px] text-zinc-600 flex items-center justify-between gap-2">
                       <span>模型名称</span>
                       <span className="inline-flex items-center gap-1.5">
@@ -407,20 +425,64 @@ export const EnvEditorPane: React.FC<EnvEditorPaneProps> = ({
                         </button>
                       </span>
                     </label>
-                    <input
-                      list="env-fetched-models"
-                      value={aiConfig.llm_model ?? ""}
-                      onChange={(e) => updateAiField("llm_model", e.target.value)}
-                      placeholder="例如 gpt-4o-mini / deepseek-chat / claude-sonnet-4"
-                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                    />
-                    <datalist id="env-fetched-models">
-                      {fetchedModels.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.label}
-                        </option>
-                      ))}
-                    </datalist>
+                    <div className="relative flex items-center">
+                      <input
+                        value={aiConfig.llm_model ?? ""}
+                        onChange={(e) => updateAiField("llm_model", e.target.value)}
+                        onFocus={() => {
+                          if (fetchedModels.length > 0) setModelDropdownOpen(true);
+                        }}
+                        placeholder="点击右侧「获取模型」下拉选择，或直接输入"
+                        className="w-full pl-2.5 pr-7 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                      />
+                      {fetchedModels.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setModelDropdownOpen((v) => !v)}
+                          title="展开/收起已获取的模型列表"
+                          className="absolute right-1 p-1 rounded text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100"
+                        >
+                          <ChevronDown className={`w-3.5 h-3.5 transition-transform ${modelDropdownOpen ? "rotate-180" : ""}`} />
+                        </button>
+                      )}
+                    </div>
+                    {modelDropdownOpen && fetchedModels.length > 0 && (
+                      <div className="absolute left-0 right-0 z-30 mt-1 max-h-56 overflow-y-auto rounded-lg border border-zinc-200 bg-white shadow-lg py-1">
+                        {(() => {
+                          const q = String(aiConfig.llm_model || "").trim().toLowerCase();
+                          const exactMatch = fetchedModels.some((m) => m.id.toLowerCase() === q);
+                          const filtered = !q || exactMatch
+                            ? fetchedModels
+                            : fetchedModels.filter(
+                                (m) => m.id.toLowerCase().includes(q) || m.label.toLowerCase().includes(q)
+                              );
+                          if (filtered.length === 0) {
+                            return <div className="px-2.5 py-2 text-[11px] text-zinc-400">无匹配模型（可直接使用输入值）</div>;
+                          }
+                          return filtered.map((m) => {
+                            const active = (aiConfig.llm_model || "") === m.id;
+                            return (
+                              <button
+                                key={m.id}
+                                type="button"
+                                onClick={() => {
+                                  updateAiField("llm_model", m.id);
+                                  setModelDropdownOpen(false);
+                                }}
+                                className={`w-full px-2.5 py-1.5 text-left text-xs font-mono flex items-center justify-between gap-2 transition-colors ${
+                                  active
+                                    ? "bg-indigo-50 text-indigo-700 font-medium"
+                                    : "text-zinc-700 hover:bg-zinc-50"
+                                }`}
+                              >
+                                <span className="truncate">{m.label}</span>
+                                {active && <Check className="w-3.5 h-3.5 text-indigo-600 shrink-0" />}
+                              </button>
+                            );
+                          });
+                        })()}
+                      </div>
+                    )}
                     {modelFetchMsg && (
                       <div className={`text-[10px] ${modelFetchMsg.startsWith("获取失败") ? "text-rose-600" : "text-emerald-600"}`}>
                         {modelFetchMsg}
