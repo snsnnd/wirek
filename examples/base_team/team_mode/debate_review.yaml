@@ -1,4 +1,4 @@
-id: base_team/debate_review
+id: base_team/team_mode/debate_review
 name: debate_review
 description: 辩论互评收敛模板（Debate / GroupChat）：Claude Code 与 OpenCode (WSL ACP) 进行两轮真交叉质询（双端各自通过 resume_session_id 保留会话），最终由 DeepSeek 裁判收敛共识并经 control.output 返回给上层 Flow。
 mode: once
@@ -116,7 +116,7 @@ nodes:
     to: '{{notify_to}}'
     subject: 辩论收敛决议 ({{review_file}})
     body: '{{verdict.text}}'
-    source: base_team/debate_review
+    source: base_team/team_mode/debate_review
 - id: mail_read
   action: notify.read
   label: 读取决议信箱

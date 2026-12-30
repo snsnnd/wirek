@@ -1,4 +1,4 @@
-id: base_team/supervisor_review
+id: base_team/team_mode/supervisor_review
 name: supervisor_review
 description: Supervisor 协作模板：共享目标、任务依赖自动解锁（depends_on + claim_next）、顶部 cap 端口挂载 Skill、异构三路真并行（Claude Code json_schema + 续聊、OpenCode WSL ACP、内置 harness.model）、majority_pass 仲裁、门禁分流与异步邮箱闭环，通过 control.output 输出结构化结果供上层 call_flow 复用。
 mode: once
@@ -41,7 +41,7 @@ nodes:
       status: pending
     - id: ds_synth
       title: 汇总仲裁结论并投递报告
-      owner: lead
+      owner: '{{notify_to}}'
       status: blocked
       depends_on:
       - cc_review
@@ -189,7 +189,7 @@ nodes:
       Claude 续聊：{{cc_resume_out.text}}
       OpenCode：{{oc_out.text}}
       内置模型：{{ds_out.text}}
-    source: base_team/supervisor_review
+    source: base_team/team_mode/supervisor_review
 - id: mail_alert
   action: notify.send
   label: 投递低分告警
@@ -202,7 +202,7 @@ nodes:
       裁决：{{arb_out.decision}}，Claude 评分低于阈值 {{score_threshold}}。
       问题：{{cc_out.data.top_issue}}
       OpenCode：{{oc_out.text}}
-    source: base_team/supervisor_review
+    source: base_team/team_mode/supervisor_review
 - id: mail_read
   action: notify.read
   label: 读取收件箱

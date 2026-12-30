@@ -1,4 +1,4 @@
-id: base_team/handoff_pipeline
+id: base_team/team_mode/handoff_pipeline
 name: handoff_pipeline
 description: 角色流水线交接模板（Handoff Pipeline）：通过异步邮箱在 Architect（DeepSeek）→ Coder（Claude Code 结构化方案）→ Reviewer（OpenCode ACP 验收）之间显式接力，经门禁分流并通过 control.output 返回结构化结果供上层 Flow 复用。
 mode: once

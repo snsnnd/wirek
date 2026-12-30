@@ -1,0 +1,89 @@
+id: base_team/team_showcase
+name: team_showcase
+description: Team 模式汇总示例：通过 control.call_flow 依次调用 base_team/team_mode/ 下的 3 套可复用协作模板（Supervisor 仲裁、Debate 两轮辩论、Handoff 邮箱接力），汇总三种模式的返回值并存档异步收件箱。
+mode: once
+max_workers: 4
+default_env: deepseek
+vars:
+  review_file: scripts/validate_flows.py
+  lead_inbox: team_showcase_lead
+nodes:
+- id: goal
+  action: harness.goal
+  label: 设定总览目标
+  params:
+    mode: set
+    objective: 依次调用 3 套 Team 协作模式评审 {{review_file}} 并汇总对比结论
+    acceptance_criteria:
+    - Supervisor 完成三路并行仲裁与任务解锁
+    - Debate 完成两轮交叉辩论并收敛共识
+    - Handoff 完成异步邮箱角色接力验收
+    constraints:
+    - 严格只读，不修改源文件
+  start_node: true
+- id: call_supervisor
+  action: control.call_flow
+  label: 调用Supervisor模式
+  params:
+    flow_id: base_team/team_mode/supervisor_review
+    vars:
+      review_file: '{{review_file}}'
+      objective: 对 {{review_file}} 进行异构三路只读评审并汇总交付
+      score_threshold: 60
+      notify_to: ts_sup_lead
+  save_as: sup_res
+- id: call_debate
+  action: control.call_flow
+  label: 调用Debate辩论
+  params:
+    flow_id: base_team/team_mode/debate_review
+    vars:
+      review_file: '{{review_file}}'
+      objective: 通过两轮异构交叉辩论，收敛 {{review_file}} 最关键的 2 项加固结论
+      notify_to: ts_deb_lead
+  save_as: deb_res
+- id: call_handoff
+  action: control.call_flow
+  label: 调用Handoff接力
+  params:
+    flow_id: base_team/team_mode/handoff_pipeline
+    vars:
+      review_file: '{{review_file}}'
+      notify_prefix: ts_hp
+  save_as: hp_res
+- id: mail_send
+  action: notify.send
+  label: 投递三模式汇总
+  params:
+    channel: mailbox
+    to: '{{lead_inbox}}'
+    subject: 三种 Team 模式对比汇总 ({{review_file}})
+    body: |
+      [Supervisor] 裁决={{sup_res.result.decision}} | 评分={{sup_res.result.score}} | 任务认领={{sup_res.result.claimed_task}} | 摘要={{sup_res.result.summary}}
+      [Debate] {{deb_res.result.verdict}}
+      [Handoff] 目标={{hp_res.result.target_func}} | 风险={{hp_res.result.risk_level}} | 验收={{hp_res.result.review_result}}
+    source: base_team/team_showcase
+- id: mail_read
+  action: notify.read
+  label: 读取汇总信箱
+  params:
+    recipient: '{{lead_inbox}}'
+    unread_only: true
+    mark_read: true
+  save_as: inbox
+- id: output
+  action: control.output
+  label: 输出总览结果
+  params:
+    value:
+      supervisor: '{{sup_res.result}}'
+      debate: '{{deb_res.result}}'
+      handoff: '{{hp_res.result}}'
+edges:
+- { from: goal, to: call_supervisor, port: out }
+- { from: call_supervisor, to: call_debate, port: pass }
+- { from: call_debate, to: call_handoff, port: pass }
+- { from: call_handoff, to: mail_send, port: pass }
+- { from: mail_send, to: mail_read, port: out }
+- { from: mail_read, to: output, port: out }
+project_id: default
