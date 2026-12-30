@@ -521,17 +521,15 @@ class NotifyReadStep(StepPlugin):
             ok=True,
             actual=payload,
             output_var=payload,
-            meta={
-                "views": [
-                    {
-                        "schema_version": 1,
-                        "kind": "notify_mailbox",
-                        "title": f"异步收件箱 ({recipient or '*'})",
-                        "data": payload,
-                        "fallback": payload,
-                    }
-                ]
-            },
+            views=[
+                {
+                    "schema_version": 1,
+                    "kind": "notify_mailbox",
+                    "title": f"异步收件箱 ({recipient or '*'})",
+                    "data": payload,
+                    "fallback": payload,
+                }
+            ],
             duration_ms=round((time.perf_counter() - t0) * 1000, 2),
             next_port="out",
         )

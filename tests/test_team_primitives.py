@@ -76,7 +76,7 @@ class TestTeamPrimitives(unittest.TestCase):
             self.assertTrue(b_unread.ok)
             self.assertEqual(b_unread.actual["count"], 1)
             self.assertEqual(b_unread.actual["messages"][0]["subject"], "构建通知")
-            self.assertEqual(b_unread.meta["views"][0]["kind"], "notify_mailbox")
+            self.assertEqual(b_unread.views[0]["kind"], "notify_mailbox")
 
             b_again = read_step.execute(ctx, {"recipient": "backend", "unread_only": True, "mark_read": True})
             self.assertEqual(b_again.actual["count"], 0)
@@ -115,7 +115,7 @@ class TestTeamPrimitives(unittest.TestCase):
         self.assertEqual(ok_res.next_port, "pass")
         self.assertFalse(ok_res.actual["has_conflicts"])
         self.assertEqual(ok_res.actual["total_tokens"], 500)
-        self.assertEqual(ok_res.meta["views"][0]["kind"], "harness_arbitrate")
+        self.assertEqual(ok_res.views[0]["kind"], "harness_arbitrate")
 
         conflict_res = arb.execute(
             ctx,

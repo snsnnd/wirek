@@ -258,17 +258,15 @@ class HarnessArbitrateStep(StepPlugin):
             actual=verdict,
             output_var=verdict,
             error="" if decision_ok else reason,
-            meta={
-                "views": [
-                    {
-                        "schema_version": 1,
-                        "kind": "harness_arbitrate",
-                        "title": f"多分支仲裁 ({strategy})",
-                        "data": verdict,
-                        "fallback": verdict,
-                    }
-                ]
-            },
+            views=[
+                {
+                    "schema_version": 1,
+                    "kind": "harness_arbitrate",
+                    "title": f"多分支仲裁 ({strategy})",
+                    "data": verdict,
+                    "fallback": verdict,
+                }
+            ],
             metrics={
                 "passed_count": len(passed),
                 "failed_count": len(failed),
