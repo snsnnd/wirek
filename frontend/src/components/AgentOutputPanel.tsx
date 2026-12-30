@@ -12,7 +12,6 @@ import {
   Loader2,
   Maximize2,
   MessageSquare,
-  PanelRight,
   Pin,
   PinOff,
   RotateCcw,
@@ -818,7 +817,6 @@ export const AgentWorkbenchModal: React.FC<{
   const [draft, setDraft] = useState("");
   const [pendingUserMsg, setPendingUserMsg] = useState("");
   const [copiedReply, setCopiedReply] = useState(false);
-  const [viewMode, setViewMode] = useState<"drawer" | "fullscreen">("drawer");
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -974,23 +972,13 @@ export const AgentWorkbenchModal: React.FC<{
     setDraft(""); // 交互式对话输入发送后自动清空，不修改画布节点模板
   };
 
-  const isDrawer = viewMode === "drawer";
-
   return createPortal(
     <div
-      className={
-        isDrawer
-          ? "fixed inset-0 z-50 pointer-events-none flex justify-end"
-          : "fixed inset-0 z-50 bg-zinc-900/50 backdrop-blur-[2px] flex items-center justify-center p-5"
-      }
-      onClick={isDrawer ? undefined : onClose}
+      className="fixed inset-0 z-50 bg-zinc-900/50 backdrop-blur-[2px] flex items-center justify-center p-5"
+      onClick={onClose}
     >
       <div
-        className={
-          isDrawer
-            ? "pointer-events-auto w-[min(620px,48vw)] min-w-[380px] h-full bg-zinc-50 shadow-2xl border-l border-zinc-200 flex flex-col overflow-hidden"
-            : "w-full max-w-5xl h-[88vh] bg-zinc-50 rounded-2xl shadow-2xl border border-zinc-200 flex flex-col overflow-hidden"
-        }
+        className="w-full max-w-5xl h-[88vh] bg-zinc-50 rounded-2xl shadow-2xl border border-zinc-200 flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Workbench Header */}
@@ -1047,15 +1035,6 @@ export const AgentWorkbenchModal: React.FC<{
                 新会话
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => setViewMode((m) => (m === "drawer" ? "fullscreen" : "drawer"))}
-              title={isDrawer ? "切换为全屏阅读模式" : "切换为右侧半屏抽屉（左侧保留实时画布）"}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white border border-zinc-200 text-[11px] text-zinc-700 hover:bg-zinc-100 whitespace-nowrap"
-            >
-              {isDrawer ? <Maximize2 className="w-3 h-3" /> : <PanelRight className="w-3 h-3" />}
-              {isDrawer ? "全屏" : "半屏侧栏"}
-            </button>
             {data?.text && data.text.trim() && (
               <button
                 type="button"

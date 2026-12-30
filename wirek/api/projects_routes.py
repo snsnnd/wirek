@@ -417,7 +417,7 @@ def api_list_project_data_files(project_id: str):
 @router.get("/api/projects/{project_id}/data-files/preview")
 def api_preview_project_data_file(project_id: str, path: str):
     """预览项目数据表（CSV/JSON/YAML/XLSX）的列名、总行数与前 3 行样例。"""
-    from .core.env_data import load_dataset_file
+    from ..core.env_data import load_dataset_file
 
     raw = str(path or "").strip()
     if not raw:

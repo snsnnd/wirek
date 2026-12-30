@@ -163,7 +163,7 @@ def api_list_runs(project_id: str = "hub"):
     _, cat_rules = flow_store.load_project_category_config(project_id)
     by_id = {str(f.get("id") or ""): f for f in flows}
     by_name = {str(f.get("name") or ""): f for f in flows}
-    from .core import classify_run_status
+    from ..core import classify_run_status
     for r in runs:
         m = r.get("manifest") if isinstance(r.get("manifest"), dict) else {}
         fid = str(m.get("plan_id") or "")
@@ -207,7 +207,7 @@ def api_get_run(run_id: str, project_id: str = "hub"):
         return rows
 
     from urllib.parse import quote as _q
-    from .core import classify_run_status
+    from ..core import classify_run_status
     manifest = _rj("manifest.json", {})
     summary = _rj("summary.json", {})
     steps = _rjl("steps.jsonl")
