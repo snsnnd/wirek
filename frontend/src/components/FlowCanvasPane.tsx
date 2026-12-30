@@ -2222,6 +2222,116 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
 
   const popoverWidth = popoverExpanded ? 740 : showOutputCol ? 580 : 328;
 
+  const lookupDotPath = (obj: any, path: string[]): { found: boolean; value: any } => {
+    let cur = obj;
+    for (const seg of path) {
+      if (cur === null || cur === undefined || typeof cur !== "object" || !(seg in cur)) {
+        return { found: false, value: undefined };
+      }
+      cur = cur[seg];
+    }
+    return { found: true, value: cur };
+  };
+
+  const formatVarPreview = (v: any): string => {
+    if (v === undefined) return "undefined";
+    if (v === null) return "null";
+    if (typeof v === "string") return v.length > 36 ? `${v.slice(0, 36)}…` : v || '""';
+    try {
+      const s = JSON.stringify(v);
+      return s.length > 36 ? `${s.slice(0, 36)}…` : s;
+    } catch {
+      return String(v);
+    }
+  };
+
+  const renderTemplateVarHints = (rawVal: any): React.ReactNode => {
+    if (typeof rawVal !== "string" || !rawVal.includes("{{")) return null;
+    const tokens: string[] = [];
+    const re = /\{\{([^}]+)\}\}/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(rawVal)) !== null) {
+      const t = m[1].trim();
+      if (t && !tokens.includes(t)) tokens.push(t);
+    }
+    if (tokens.length === 0) return null;
+    const flowVars = (flowDoc?.vars && typeof flowDoc.vars === "object" ? flowDoc.vars : {}) as Record<string, any>;
+    const saveAsNode = new Map<string, Node<FlowNodeData>>();
+    for (const n of nodes) {
+      const sa = String(n.data?.save_as || "").trim();
+      if (sa) saveAsNode.set(sa, n);
+    }
+    return (
+      <div className="flex flex-wrap gap-1 pt-0.5">
+        {tokens.map((tok) => {
+          if (tok.startsWith("ai:")) {
+            const desc = tok.slice(3).trim();
+            return (
+              <span
+                key={tok}
+                title={`AI 填槽参数：${desc || tok}`}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-violet-50 border border-violet-200/80 text-violet-700 text-[10px] max-w-full truncate"
+              >
+                <span className="font-mono shrink-0">ai</span>
+                <span className="truncate">{desc || "由模型自动填写"}</span>
+              </span>
+            );
+          }
+          const parts = tok.split(".").map((s) => s.trim()).filter(Boolean);
+          const rootKey = parts[0] || tok;
+          const varHit = lookupDotPath(flowVars, parts);
+          if (varHit.found) {
+            const fullVal = typeof varHit.value === "string" ? varHit.value : JSON.stringify(varHit.value);
+            return (
+              <span
+                key={tok}
+                title={`Flow 默认变量 ${tok} = ${fullVal}\n（可在画布工具栏「Flow 变量」中修改）`}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200/80 text-emerald-800 text-[10px] max-w-full truncate"
+              >
+                <span className="font-mono font-medium shrink-0">{tok}</span>
+                <span className="text-emerald-600/80 shrink-0">=</span>
+                <span className="font-mono truncate">{formatVarPreview(varHit.value)}</span>
+              </span>
+            );
+          }
+          const srcNode = saveAsNode.get(rootKey);
+          if (srcNode) {
+            const outObj = nodeOutputs[srcNode.id];
+            const outVal = outObj?.actual ?? outObj?.output;
+            const outHit = parts.length > 1 ? lookupDotPath(outVal, parts.slice(1)) : { found: outObj !== undefined, value: outVal };
+            const nodeLbl = srcNode.data?.label || srcNode.id;
+            return (
+              <span
+                key={tok}
+                title={
+                  outHit.found
+                    ? `来自节点「${nodeLbl}」(${rootKey}) 的最新输出：\n${typeof outHit.value === "string" ? outHit.value.slice(0, 300) : JSON.stringify(outHit.value)}`
+                    : `来自上游节点「${nodeLbl}」(${rootKey}) 的运行输出（运行后可预览实时值）`
+                }
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200/80 text-indigo-700 text-[10px] max-w-full truncate"
+              >
+                <span className="font-mono font-medium shrink-0">{tok}</span>
+                <span className="text-indigo-500 truncate">
+                  {outHit.found ? `= ${formatVarPreview(outHit.value)}` : `← ${nodeLbl}`}
+                </span>
+              </span>
+            );
+          }
+          return (
+            <span
+              key={tok}
+              title={`未在当前 Flow vars 或节点 save_as 中定义，通常由环境配置（env）或父流程传入`}
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200/80 text-amber-800 text-[10px] max-w-full truncate"
+            >
+              <span className="font-mono font-medium shrink-0">{tok}</span>
+              <span className="text-amber-600 shrink-0">环境/父流程</span>
+            </span>
+          );
+        })}
+      </div>
+    );
+  };
+
   return (
     <div className="flex-1 min-h-0 flex overflow-hidden">
       {/* Full-Width Pure Canvas */}
@@ -3139,6 +3249,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                                         className="w-full px-2 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
                                       />
                                     )}
+                                    {!isBool && renderTemplateVarHints(vv)}
                                   </div>
                                 );
                               })}
@@ -3559,6 +3670,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                                 className="w-full px-2 py-1.5 text-xs font-mono border border-zinc-200 rounded-md focus:outline-none focus:ring-1 focus:ring-indigo-500"
                               />
                             )}
+                            {renderTemplateVarHints(val)}
                             {schema?.description && (
                               <div className="text-[10px] text-zinc-400 leading-snug">
                                 {schema.description}
