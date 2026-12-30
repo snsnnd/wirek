@@ -42,14 +42,31 @@ export const OutputPanel: React.FC<OutputPanelProps> = ({
   const steps = output?.steps || [];
   const activeStep = steps[selectedIdx] || steps[0];
 
-  // 运行完成后自动聚焦到首个失败步，若全成功则聚焦最后一步
+  // 运行完成后自动聚焦到首个失败步；全成功时优先聚焦最后一个有文本回复的 Agent / 子流程步，其次最后一步
   useEffect(() => {
     if (steps.length === 0) {
       setSelectedIdx(0);
       return;
     }
     const failIdx = steps.findIndex((st) => st.ok === false);
-    setSelectedIdx(failIdx >= 0 ? failIdx : steps.length - 1);
+    if (failIdx >= 0) {
+      setSelectedIdx(failIdx);
+      return;
+    }
+    let replyIdx = -1;
+    for (let i = steps.length - 1; i >= 0; i--) {
+      const st = steps[i] as any;
+      const act = st?.actual;
+      const hasAgentText =
+        typeof act?.text === "string" && act.text.trim().length > 0;
+      const hasSubflowText =
+        typeof act?.result?.text === "string" && act.result.text.trim().length > 0;
+      if (hasAgentText || hasSubflowText) {
+        replyIdx = i;
+        break;
+      }
+    }
+    setSelectedIdx(replyIdx >= 0 ? replyIdx : steps.length - 1);
   }, [output, steps.length]);
 
   const togglePin = (key: string) => {

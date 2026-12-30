@@ -297,6 +297,9 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
           const baseName = flow.id.includes("/")
             ? flow.id.slice(flow.id.lastIndexOf("/") + 1)
             : flow.id;
+          const desc = String(flow.description || "").trim();
+          const isRecommended =
+            desc.startsWith("推荐入门") || flow.id === "base_harness/coding_harness_showcase";
           const canCall = Boolean(activeFlowId && activeFlowId !== flow.id && onInsertSubflow);
           return (
             <div
@@ -312,7 +315,7 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
               onClick={() => onOpenFlow(flow.id)}
               onContextMenu={(e) => openMenu(e, { type: "flow", flow })}
               style={{ paddingLeft: `${depth * 14 + 22}px` }}
-              title={`flows/${flow.id}.yaml\n右键更多操作 · 拖拽到画布可作为子流程调用`}
+              title={`${desc ? `${desc}\n` : ""}flows/${flow.id}.yaml\n右键更多操作 · 拖拽到画布可作为子流程调用`}
               className={`group flex items-center gap-1.5 pr-2 py-1 text-[12px] cursor-pointer select-none rounded-sm transition-colors ${
                 isActive
                   ? "bg-zinc-200/75 text-zinc-900 font-medium"
@@ -326,6 +329,11 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
                 {baseName}
                 <span className="text-zinc-400 font-normal">.yaml</span>
               </span>
+              {isRecommended && !canCall && (
+                <span className="px-1 py-0 text-[9px] rounded bg-emerald-50 text-emerald-700 border border-emerald-200/80 font-medium shrink-0">
+                  推荐
+                </span>
+              )}
               {canCall && (
                 <button
                   type="button"

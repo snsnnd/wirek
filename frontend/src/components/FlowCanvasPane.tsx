@@ -178,6 +178,21 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   });
   const [pinnedDockOpen, setPinnedDockOpen] = useState<boolean>(false);
   const [pinnedCols, setPinnedCols] = useState<1 | 2>(1);
+  const [pendingNewSessionId, setPendingNewSessionId] = useState<string>("");
+  const [runFormOpen, setRunFormOpen] = useState<boolean>(false);
+  const [runFormVars, setRunFormVars] = useState<Record<string, any>>({});
+  const isIsolatedNode = useCallback(
+    (nid: string) => !edges.some((e) => e.source === nid || e.target === nid),
+    [edges]
+  );
+  const makeFreshSessionId = (rawBase?: any): string => {
+    const base = String(rawBase || "session")
+      .replace(/_\d{6}$/, "")
+      .replace(/[^A-Za-z0-9_.-]/g, "_")
+      .slice(0, 40) || "session";
+    const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, "");
+    return `${base}_${stamp}`;
+  };
   const [sessionEnvOverride, setSessionEnvOverride] = useState<string>("");
   const [sessionVarsOverride, setSessionVarsOverride] = useState<Record<string, any>>({});
   const [hasFlowOverride, setHasFlowOverride] = useState<boolean>(false);
@@ -965,11 +980,21 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         setExternalDiskChanged(false);
         setPast([]);
         setFuture([]);
-        if (rfNodes.length > 0 && lastFittedFlowRef.current !== `${projectId}:${flowId}`) {
-          lastFittedFlowRef.current = `${projectId}:${flowId}`;
-          window.setTimeout(() => {
-            if (alive) fitView({ padding: 0.22, duration: 0 });
-          }, 80);
+        if (rfNodes.length > 0 && lastFittedFlowRef.current !== `${projectId}:${flowId}:${activeSessionId || "flow"}`) {
+          const targetKey = `${projectId}:${flowId}:${activeSessionId || "flow"}`;
+          let tries = 0;
+          const tryFit = () => {
+            if (!alive) return;
+            const w = canvasWrapRef.current?.clientWidth || 0;
+            const h = canvasWrapRef.current?.clientHeight || 0;
+            if (w > 60 && h > 60) {
+              fitView({ padding: 0.22, duration: 0 });
+              lastFittedFlowRef.current = targetKey;
+              return;
+            }
+            if (tries++ < 12) window.setTimeout(tryFit, 60);
+          };
+          window.setTimeout(tryFit, 60);
         }
       })
       .catch((err) => {
@@ -1141,7 +1166,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       });
   }, [flowId, projectId, nodes, edges, harnessLoadRequest, harnessSessions]);
 
-  // 右键资源管理器 Flow →「新开会话」：清除 Harness Agent/Model 当前对话输出，等待下一次运行创建新会话
+  // 右键资源管理器 Flow →「新开会话」：清空全部节点状态与输出（含二次复核等下游绿勾），并生成全新 session_id（不改原 YAML）
   useEffect(() => {
     if (!harnessNewSessionRequest || harnessNewSessionRequest.flowId !== flowId) return;
     if (lastHandledNewSessionSeqRef.current === harnessNewSessionRequest.seq) return;
@@ -1150,26 +1175,19 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     setWorkbenchNodeId(null);
     setDetachedOutputNodeId(null);
     setInspectedNodeId(null);
-    const harnessNodeIds = new Set(
-      nodes
-        .filter((n) => n.data.action === "harness.agent" || n.data.action === "harness.model")
-        .map((n) => n.id)
-    );
-    if (harnessNodeIds.size > 0) {
-      setNodeOutputs((prev) => {
-        const next = { ...prev };
-        for (const nid of harnessNodeIds) delete next[nid];
-        return next;
-      });
-      setNodes((nds) =>
-        nds.map((n) =>
-          harnessNodeIds.has(n.id)
-            ? { ...n, data: { ...n.data, status: "idle" } }
-            : n
-        )
-      );
+    setNodeOutputs({});
+    setEdgeCallCounts({});
+    setNodes((nds) => nds.map((n) => ({ ...n, data: { ...n.data, status: "idle" } })));
+    const origSid = flowDoc?.vars && typeof flowDoc.vars === "object" ? (flowDoc.vars as any).session_id : undefined;
+    if (origSid !== undefined && String(origSid).trim()) {
+      const fresh = makeFreshSessionId(origSid);
+      setPendingNewSessionId(fresh);
+      showToast(`已新开会话：${fresh}（未修改原流程）`);
+    } else {
+      setPendingNewSessionId("");
+      showToast("已清空画布运行状态，可开始新会话");
     }
-  }, [harnessNewSessionRequest, flowId, nodes]);
+  }, [harnessNewSessionRequest, flowId, flowDoc?.vars]);
 
   // Live reload when external Agent/CLI/MCP edits this flow on disk
   useEffect(() => {
@@ -1662,12 +1680,30 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     };
   }, [pendingDecision]);
 
-  const handleRun = async (overrideArg?: { nodeId: string; prompt: string } | React.MouseEvent) => {
+  const handleRun = async (
+    overrideArg?:
+      | { nodeId: string; prompt: string }
+      | { soloNodeId: string }
+      | { varsOverride: Record<string, any> }
+      | React.MouseEvent
+  ) => {
     if (running) return;
     const overrideOpts =
       overrideArg && typeof overrideArg === "object" && "nodeId" in overrideArg
-        ? overrideArg
+        ? (overrideArg as { nodeId: string; prompt: string })
         : undefined;
+    const soloNodeId =
+      overrideArg && typeof overrideArg === "object" && "soloNodeId" in overrideArg
+        ? String((overrideArg as { soloNodeId: string }).soloNodeId || "")
+        : "";
+    const varsOverrideArg =
+      overrideArg && typeof overrideArg === "object" && "varsOverride" in overrideArg
+        ? (overrideArg as { varsOverride: Record<string, any> }).varsOverride
+        : undefined;
+    if (soloNodeId && !isIsolatedNode(soloNodeId)) {
+      showToast("该节点与流程有连线依赖，请使用顶部「运行」");
+      return;
+    }
     cancelRequestedRef.current = false;
     setCancelling(false);
     setRunning(true);
@@ -1680,7 +1716,24 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     let preservedContext: any = null;
     let preservedSessionId = "";
 
-    if (overrideOpts) {
+    if (soloNodeId) {
+      const targetNode = (payload.nodes || []).find((n: any) => n.id === soloNodeId);
+      if (!targetNode) {
+        setRunning(false);
+        return;
+      }
+      partialSubgraphIds = new Set<string>([soloNodeId]);
+      runPayload = {
+        ...payload,
+        vars: { ...(payload.vars || {}), ...effectiveVars },
+        nodes: [{ ...targetNode, start_node: true }],
+        edges: [],
+      };
+      setNodes((nds) =>
+        nds.map((n) => (n.id === soloNodeId ? { ...n, data: { ...n.data, status: "running" } } : n))
+      );
+      showToast(`单独运行节点「${targetNode.label || soloNodeId}」...`);
+    } else if (overrideOpts) {
       const targetId = overrideOpts.nodeId;
       const prevOut = nodeOutputs[targetId];
       const prevRaw = prevOut?.meta?.body_json ?? prevOut?.actual ?? prevOut?.output;
@@ -1796,9 +1849,22 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     }
 
     try {
-      if (!overrideOpts && !activeSessionId) {
+      const skipSaveFlow = Boolean(overrideOpts || soloNodeId || varsOverrideArg || pendingNewSessionId || activeSessionId);
+      if (!skipSaveFlow) {
         lastSelfSaveAtRef.current = Date.now();
         await api.saveFlow(projectId, payload);
+      }
+      if (pendingNewSessionId && !activeSessionId && !varsOverrideArg) {
+        runPayload = {
+          ...runPayload,
+          vars: { ...(runPayload.vars || {}), session_id: pendingNewSessionId },
+        };
+      }
+      if (varsOverrideArg) {
+        runPayload = {
+          ...runPayload,
+          vars: { ...(runPayload.vars || {}), ...varsOverrideArg },
+        };
       }
       if (activeSessionId) {
         const graphChanged = graphSignature(payload.nodes || [], payload.edges || []) !== baseFlowGraphSigRef.current;
@@ -2788,15 +2854,34 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               {cancelling ? "停止中..." : "停止"}
             </button>
           ) : (
-            <button
-              type="button"
-              onClick={handleRun}
-              title={`运行 (${formatShortcut(shortcuts.runFlow)})`}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-zinc-900 text-white shadow-sm text-xs font-medium hover:bg-zinc-800 whitespace-nowrap"
-            >
-              <Play className="w-3.5 h-3.5 fill-current" />
-              运行
-            </button>
+            <div className="inline-flex items-center rounded-lg shadow-sm overflow-hidden">
+              <button
+                type="button"
+                onClick={handleRun}
+                title={`运行 (${formatShortcut(shortcuts.runFlow)})`}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 whitespace-nowrap"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                运行
+              </button>
+              {Object.keys(effectiveVars || {}).length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const base = { ...(effectiveVars || {}) } as Record<string, any>;
+                    if (pendingNewSessionId && !activeSessionId && "session_id" in base) {
+                      base.session_id = pendingNewSessionId;
+                    }
+                    setRunFormVars(base);
+                    setRunFormOpen(true);
+                  }}
+                  title="带参数运行（表单填写任务与 session_id，不修改原流程）"
+                  className="px-2 py-1.5 bg-zinc-800 text-zinc-200 border-l border-zinc-700 hover:bg-zinc-700 text-xs"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
           )}
           </div>
         </div>
@@ -2814,6 +2899,132 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
             双击节点打开属性与输出 · 右键节点更多操作 · 按{" "}
             <span className="font-mono text-zinc-600">{formatShortcut(shortcuts.quickAdd)}</span>{" "}
             或双击空白处添加节点
+          </div>
+        )}
+
+        {/* Run-With-Inputs Form Modal */}
+        {runFormOpen && (
+          <div
+            className="fixed inset-0 z-50 bg-zinc-900/45 backdrop-blur-[2px] flex items-center justify-center p-4"
+            onClick={() => setRunFormOpen(false)}
+          >
+            <div
+              className="w-full max-w-lg bg-white rounded-2xl shadow-2xl border border-zinc-200 overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-4 py-3 bg-zinc-50 border-b border-zinc-200 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-zinc-900">带参数运行</div>
+                  <div className="text-[10.5px] font-mono text-zinc-400 truncate">
+                    {activeSessionId
+                      ? `仅本次运行生效（会话 ${activeSessionId} · 不修改原流程）`
+                      : `flows/${flowId}.yaml（不修改原流程模板）`}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRunFormOpen(false)}
+                  className="p-1 rounded hover:bg-zinc-200/70 text-zinc-400"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="p-4 max-h-[65vh] overflow-y-auto space-y-3">
+                {Object.entries(runFormVars).map(([k, v]) => {
+                  const isBool = typeof v === "boolean";
+                  const isNum = typeof v === "number";
+                  const isSid = k === "session_id";
+                  const isMulti =
+                    !isBool &&
+                    !isNum &&
+                    /^(task|prompt|question|body|summary_text|draft_report|objective)$/i.test(k);
+                  return (
+                    <div key={k} className="space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-[11px] font-mono font-medium text-zinc-700">{k}</label>
+                        {isSid && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRunFormVars((prev) => ({
+                                ...prev,
+                                [k]: makeFreshSessionId(prev[k]),
+                              }))
+                            }
+                            className="px-1.5 py-0.5 rounded bg-violet-50 border border-violet-200 text-[10px] text-violet-700 hover:bg-violet-100"
+                          >
+                            一键新 ID
+                          </button>
+                        )}
+                      </div>
+                      {isBool ? (
+                        <label className="inline-flex items-center gap-2 text-xs text-zinc-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={v}
+                            onChange={(e) =>
+                              setRunFormVars((prev) => ({ ...prev, [k]: e.target.checked }))
+                            }
+                            className="rounded border-zinc-300 text-indigo-600 focus:ring-indigo-500"
+                          />
+                          <span>{v ? "已开启 (true)" : "已关闭 (false)"}</span>
+                        </label>
+                      ) : isNum ? (
+                        <input
+                          type="number"
+                          value={v}
+                          onChange={(e) =>
+                            setRunFormVars((prev) => ({
+                              ...prev,
+                              [k]: Number(e.target.value),
+                            }))
+                          }
+                          className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                        />
+                      ) : isMulti ? (
+                        <textarea
+                          rows={3}
+                          value={String(v ?? "")}
+                          onChange={(e) =>
+                            setRunFormVars((prev) => ({ ...prev, [k]: e.target.value }))
+                          }
+                          className="w-full px-2.5 py-1.5 text-xs border border-zinc-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-indigo-500 resize-y"
+                        />
+                      ) : (
+                        <input
+                          value={typeof v === "object" && v !== null ? JSON.stringify(v) : String(v ?? "")}
+                          onChange={(e) =>
+                            setRunFormVars((prev) => ({ ...prev, [k]: e.target.value }))
+                          }
+                          className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="px-4 py-3 bg-zinc-50 border-t border-zinc-200 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRunFormOpen(false)}
+                  className="px-3 py-1.5 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-700 hover:bg-zinc-100"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const snapshot = { ...runFormVars };
+                    setRunFormOpen(false);
+                    void handleRun({ varsOverride: snapshot });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800"
+                >
+                  <Play className="w-3 h-3 fill-current" />
+                  立即运行
+                </button>
+              </div>
+            </div>
           </div>
         )}
 
@@ -3046,6 +3257,25 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               onClick={(e) => e.stopPropagation()}
               className="absolute z-40 w-60 bg-white border border-zinc-200 rounded-xl shadow-xl py-1.5 text-xs"
             >
+              {isIsolatedNode(ctxMenuNode.id) && (
+                <>
+                  <button
+                    type="button"
+                    disabled={running}
+                    onClick={() => {
+                      const id = ctxMenuNode.id;
+                      setNodeCtxMenu(null);
+                      void handleRun({ soloNodeId: id });
+                    }}
+                    className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-emerald-700 hover:bg-emerald-50 font-medium disabled:opacity-50"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current text-emerald-600" />
+                    <span className="flex-1 truncate">单独运行此节点</span>
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[9.5px]">独立</span>
+                  </button>
+                  <div className="my-1 border-t border-zinc-100" />
+                </>
+              )}
               {groups.map((items, gi) => (
                 <React.Fragment key={`grp_${gi}`}>
                   {gi > 0 && <div className="my-1 border-t border-zinc-100" />}
@@ -4013,16 +4243,24 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                           </span>
                         )}
                       </div>
-                    ) : (
+                    ) : isIsolatedNode(inspectedNode.id) ? (
                       <button
                         type="button"
                         disabled={running}
-                        onClick={handleRun}
+                        onClick={() => void handleRun({ soloNodeId: inspectedNode.id })}
+                        title="此节点为独立孤立节点，点击仅运行此节点（不触发主流程）"
                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-900 text-white text-[10px] font-medium hover:bg-zinc-800 disabled:opacity-50"
                       >
                         <Play className="w-2.5 h-2.5 fill-current" />
                         运行
                       </button>
+                    ) : (
+                      <span
+                        title="该节点与主流程存在连线依赖，请点击顶部「运行」"
+                        className="text-[10px] text-zinc-400 whitespace-nowrap"
+                      >
+                        从顶部运行
+                      </span>
                     )}
                   </div>
 

@@ -1,6 +1,6 @@
 id: base_harness/coding_harness_showcase
 name: Coding Harness 旗舰全链路示例
-description: 立体 2D PCB 列总线架构：主干 ws -> ctx -> agent -> branch_critic -> verify / deliver；上方 3 列挂满 5 个自动展开 toolkits + quick_ask + 自主规划 goal/todo（Agent 读完提示词后自行规划目标与拆解任务）；左下保留不随主流执行的孤立同源侧问节点。
+description: 推荐入门：完整编码 Agent + 自主目标/任务规划 + 独立只读复核官 + 默认干跑通知（左侧左下角附孤立临时侧问节点，可单独运行）。
 mode: once
 vars:
   workspace_dir: "."
