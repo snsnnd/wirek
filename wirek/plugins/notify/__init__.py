@@ -29,7 +29,7 @@ from .protocol import (
     register_transport,
     unregister_transport,
 )
-from .transports import MemoryTransport, SmtpTransport, WebhookTransport
+from .transports import MailboxTransport, MemoryTransport, SmtpTransport, WebhookTransport
 
 PACK_META = {
     "id": "notify",
@@ -40,6 +40,7 @@ PACK_META = {
 }
 
 _BUILTIN_MEMORY_TRANSPORT = MemoryTransport()
+_BUILTIN_MAILBOX_TRANSPORT = MailboxTransport()
 
 
 def _ensure_builtin_transports() -> None:
@@ -49,6 +50,8 @@ def _ensure_builtin_transports() -> None:
         register_transport("webhook", WebhookTransport())
     if get_transport("memory") is None:
         register_transport("memory", _BUILTIN_MEMORY_TRANSPORT)
+    if get_transport("mailbox") is None:
+        register_transport("mailbox", _BUILTIN_MAILBOX_TRANSPORT)
 
 
 class NotifyResource(ResourcePlugin):
@@ -393,13 +396,20 @@ class NotifySendStep(StepPlugin):
                 **(params.get("meta") if isinstance(params.get("meta"), dict) else {}),
             },
         }
+        tcfg = dict(params.get("transport_config")) if isinstance(params.get("transport_config"), dict) else None
+        ch_or_proto = str(params.get("protocol") or params.get("channel") or "").strip().lower()
+        if ch_or_proto == "mailbox" and (tcfg is None or not tcfg.get("store_dir")):
+            vars_map = getattr(ctx, "vars", {}) if ctx is not None else {}
+            proj_dir = str(vars_map.get("project_dir") or vars_map.get("_workspace_root") or "").strip()
+            if proj_dir:
+                tcfg = {**(tcfg or {}), "store_dir": str(Path(proj_dir) / ".wirek" / "mailbox")}
         receipt = send_notification(
             ctx,
             msg_dict,
             channel=str(params.get("channel") or ""),
             protocol=str(params.get("protocol") or ""),
             resource=str(params.get("resource") or ""),
-            transport_config=params.get("transport_config") if isinstance(params.get("transport_config"), dict) else None,
+            transport_config=tcfg,
             timeout_s=float(params["timeout_s"]) if params.get("timeout_s") not in (None, "") else None,
             dry_run=bool(params.get("dry_run", False)),
         )
@@ -455,11 +465,84 @@ class NotifyChannelsStep(StepPlugin):
         )
 
 
+
+class NotifyReadStep(StepPlugin):
+    action = "notify.read"
+    label = "读取异步收件箱"
+    group = "通知与桥接"
+    lane = "notify"
+    color = "#0284c7"
+    ports = ["out"]
+    description = "从 mailbox 异步收件箱按收件人读取未读/历史消息并可选标记已读（复用 notify 统一消息信封）"
+
+    params_schema = {
+        "type": "object",
+        "properties": {
+            "recipient": {"type": "string", "title": "收件人标识（留空或 * 表示全部）", "default": ""},
+            "unread_only": {"type": "boolean", "title": "仅读取未读消息", "default": True},
+            "mark_read": {"type": "boolean", "title": "读取后标记为已读", "default": True},
+            "limit": {"type": "integer", "title": "最多返回条数", "default": 20, "minimum": 1},
+            "store_dir": {"type": "string", "title": "邮箱目录（可选，默认跟随项目目录 .wirek/mailbox）", "default": ""},
+        },
+    }
+
+    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        _ensure_builtin_transports()
+        t0 = time.perf_counter()
+        recipient = str(params.get("recipient") or "").strip()
+        unread_only = bool(params.get("unread_only", True))
+        mark_read = bool(params.get("mark_read", True))
+        limit = max(1, int(params.get("limit") or 20))
+        store_dir = str(params.get("store_dir") or "").strip()
+        if not store_dir:
+            vars_map = getattr(ctx, "vars", {}) if ctx is not None else {}
+            proj_dir = str(vars_map.get("project_dir") or vars_map.get("_workspace_root") or "").strip()
+            if proj_dir:
+                store_dir = str(Path(proj_dir) / ".wirek" / "mailbox")
+        cfg = {"store_dir": store_dir} if store_dir else {}
+        transport = get_transport("mailbox")
+        if transport is None or not hasattr(transport, "read_messages"):
+            return StepResult(ok=False, error="mailbox 传输层不可用", next_port="out")
+        msgs = transport.read_messages(
+            recipient=recipient,
+            unread_only=unread_only,
+            mark_read=mark_read,
+            limit=limit,
+            config=cfg,
+        )
+        payload = {
+            "schema_version": NOTIFY_SCHEMA_VERSION,
+            "recipient": recipient or "*",
+            "unread_only": unread_only,
+            "count": len(msgs),
+            "messages": msgs,
+        }
+        return StepResult(
+            ok=True,
+            actual=payload,
+            output_var=payload,
+            meta={
+                "views": [
+                    {
+                        "schema_version": 1,
+                        "kind": "notify_mailbox",
+                        "title": f"异步收件箱 ({recipient or '*'})",
+                        "data": payload,
+                        "fallback": payload,
+                    }
+                ]
+            },
+            duration_ms=round((time.perf_counter() - t0) * 1000, 2),
+            next_port="out",
+        )
+
+
 def register(registry: PluginRegistry) -> None:
     _ensure_builtin_transports()
     registry.register_resource(NotifyResource)
     registry.register_step(NotifySendStep())
     registry.register_step(NotifyChannelsStep())
+    registry.register_step(NotifyReadStep())
     registry.register_mcp_tool(
         "notify_list_channels",
         "列出当前已注册的通知传输协议与统一消息信封 Schema（不返回敏感凭据）",
@@ -488,9 +571,11 @@ __all__ = [
     "NotifyResource",
     "NotifySendStep",
     "NotifyChannelsStep",
+    "NotifyReadStep",
     "SmtpTransport",
     "WebhookTransport",
     "MemoryTransport",
+    "MailboxTransport",
     "register_transport",
     "unregister_transport",
     "get_transport",

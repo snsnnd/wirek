@@ -458,7 +458,12 @@ class AgentControlRunStep(StepPlugin):
         elif hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
             popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
 
-        proc = subprocess.Popen(spec.argv, **popen_kwargs)
+        launch_argv = list(spec.argv)
+        if launch_argv and not Path(launch_argv[0]).is_file():
+            resolved_bin = shutil.which(launch_argv[0])
+            if resolved_bin:
+                launch_argv[0] = resolved_bin
+        proc = subprocess.Popen(launch_argv, **popen_kwargs)
 
         def _drain_stdout() -> None:
             if proc.stdout is None:

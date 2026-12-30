@@ -190,7 +190,122 @@ const JsonViewRenderer: ViewRenderer = ({ view }) => (
   </pre>
 );
 
+
+const NotifyMailboxViewRenderer: ViewRenderer = ({ view }) => {
+  const recipient = String(view.data?.recipient || "*");
+  const messages: Array<Record<string, any>> = Array.isArray(view.data?.messages) ? view.data.messages : [];
+  const count = typeof view.data?.count === "number" ? view.data.count : messages.length;
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between text-[11px] px-2.5 py-1.5 rounded-lg bg-sky-50/80 border border-sky-200/80 text-sky-800">
+        <span className="font-semibold">异步收件箱 · @{recipient}</span>
+        <span className="font-mono text-[10.5px]">
+          {count} 条消息{view.data?.unread_only ? "（仅未读）" : ""}
+        </span>
+      </div>
+      {messages.length === 0 ? (
+        <div className="text-[11px] text-zinc-400 px-2.5 py-3 text-center border border-dashed border-zinc-200 rounded-lg bg-zinc-50/50">
+          暂无匹配消息
+        </div>
+      ) : (
+        <div className="space-y-1.5 max-h-72 overflow-auto">
+          {messages.map((m, idx) => (
+            <div
+              key={String(m.message_id || idx)}
+              className="rounded-lg border border-zinc-200/90 bg-white p-2.5 space-y-1"
+            >
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="font-semibold text-zinc-800 truncate">
+                  {String(m.subject || "(无主题)")}
+                </span>
+                <span className="text-[10px] font-mono text-zinc-400 shrink-0">
+                  {String(m.source || "mailbox")} → {Array.isArray(m.to) ? m.to.join(",") : "*"}
+                </span>
+              </div>
+              <div className="text-[11px] text-zinc-600 whitespace-pre-wrap break-words leading-relaxed">
+                {String(m.body || "")}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const HarnessArbitrateViewRenderer: ViewRenderer = ({ view }) => {
+  const d = view.data || {};
+  const isPass = d.decision === "pass";
+  const conflicts: Array<{ file: string; branches: string[] }> = Array.isArray(d.conflicts) ? d.conflicts : [];
+  const passedList: string[] = Array.isArray(d.passed_branches) ? d.passed_branches : [];
+  const failedList: string[] = Array.isArray(d.failed_branches) ? d.failed_branches : [];
+  return (
+    <div className="space-y-2">
+      <div
+        className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-[11.5px] ${
+          isPass
+            ? "bg-emerald-50/80 border-emerald-200 text-emerald-800"
+            : "bg-rose-50/80 border-rose-200 text-rose-800"
+        }`}
+      >
+        <div className="font-semibold">
+          {isPass ? "仲裁通过" : "仲裁未通过"} · {String(d.strategy || "all_pass")}
+        </div>
+        <div className="font-mono text-[10.5px]">
+          {Number(d.passed_count ?? 0)}/{Number(d.total_count ?? 0)} 通过 · {Number(d.total_tokens ?? 0)} tok
+        </div>
+      </div>
+      {d.reason && (
+        <div className="text-[11px] text-zinc-700 bg-white border border-zinc-200/80 rounded-lg px-2.5 py-1.5">
+          {String(d.reason)}
+        </div>
+      )}
+      <div className="grid grid-cols-2 gap-1.5 text-[10.5px]">
+        <div className="rounded-lg border border-emerald-200/70 bg-emerald-50/40 p-2">
+          <div className="text-emerald-700 font-semibold mb-1">通过分支 ({passedList.length})</div>
+          <div className="font-mono text-zinc-700 break-all">
+            {passedList.length > 0 ? passedList.join(", ") : "无"}
+          </div>
+        </div>
+        <div className="rounded-lg border border-rose-200/70 bg-rose-50/40 p-2">
+          <div className="text-rose-700 font-semibold mb-1">失败分支 ({failedList.length})</div>
+          <div className="font-mono text-zinc-700 break-all">
+            {failedList.length > 0 ? failedList.join(", ") : "无"}
+          </div>
+        </div>
+      </div>
+      {conflicts.length > 0 && (
+        <div className="rounded-lg border border-amber-300 bg-amber-50/70 p-2 space-y-1">
+          <div className="text-[11px] font-semibold text-amber-800">
+            检测到 {conflicts.length} 个跨分支文件冲突
+          </div>
+          {conflicts.map((c, i) => (
+            <div key={`${c.file}_${i}`} className="text-[10.5px] font-mono text-amber-900">
+              • {c.file} ← [{(c.branches || []).join(", ")}]
+            </div>
+          ))}
+        </div>
+      )}
+      {d.selected?.name && (
+        <div className="rounded-lg border border-indigo-200/80 bg-indigo-50/40 p-2 space-y-1">
+          <div className="text-[10.5px] font-semibold text-indigo-800">
+            选中胜出分支：{String(d.selected.name)}
+            {d.selected.score !== null && d.selected.score !== undefined ? ` (score=${d.selected.score})` : ""}
+          </div>
+          {d.selected.text && (
+            <div className="text-[11px] text-zinc-700 whitespace-pre-wrap break-words max-h-36 overflow-auto">
+              {String(d.selected.text)}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
 registerViewRenderer("kv", KvViewRenderer);
+registerViewRenderer("notify_mailbox", NotifyMailboxViewRenderer);
+registerViewRenderer("harness_arbitrate", HarnessArbitrateViewRenderer);
 registerViewRenderer("table", TableViewRenderer);
 registerViewRenderer("code", CodeViewRenderer);
 registerViewRenderer("markdown", MarkdownViewRenderer);

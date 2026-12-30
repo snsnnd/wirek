@@ -267,6 +267,7 @@ class CapabilityGraphRuntime:
             "before_tool": [],
             "after_tool": [],
             "finish": [],
+            "task_completed": [],
         }
 
     def bind_from_context_and_graph(self, owner_node_id: str, graph: dict[str, Any]) -> None:

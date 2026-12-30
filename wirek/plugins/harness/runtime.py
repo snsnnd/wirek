@@ -135,6 +135,10 @@ class AgentRuntime:
         )
         graph = getattr(ctx, "graph", {}) if ctx is not None else {}
         self.cap_runtime.bind_from_context_and_graph(owner_node_id, graph)
+        if ctx is not None and isinstance(getattr(ctx, "vars", None), dict):
+            tc_hooks = list((self.cap_runtime.hooks or {}).get("task_completed") or [])
+            if tc_hooks:
+                ctx.vars["_harness_task_completed_hooks"] = tc_hooks
         meta = hctx.get("meta") if isinstance(hctx.get("meta"), dict) else {}
         sid = str(hctx.get("session_id") or "default")
         if meta.get("persisted") and not meta.get("readonly"):

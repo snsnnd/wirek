@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from wirek.core.registry import PluginRegistry
 
+from .arbitrate import HarnessArbitrateStep
 from .coordination import HarnessGoalStep, HarnessSubagentStep, HarnessTodoStep
 from .steps import (
     HarnessAgentStep,
@@ -46,6 +47,7 @@ def register(registry: PluginRegistry) -> None:
     registry.register_step(HarnessGoalStep())
     registry.register_step(HarnessTodoStep())
     registry.register_step(HarnessSubagentStep())
+    registry.register_step(HarnessArbitrateStep())
     registry.register_step(HarnessKitStep())
     registry.register_step(HarnessMemoryStep())
     registry.register_step(HarnessSkillStep())
@@ -56,6 +58,11 @@ def register(registry: PluginRegistry) -> None:
         "harness_chat",
         label="Agent 对话与轨迹",
         description="Harness Agent/Model 的对话回复、思考过程、工具调用轨迹与 Token 用量",
+    )
+    register_view_type(
+        "harness_arbitrate",
+        label="多分支仲裁卡片",
+        description="并行 Agent / Worktree 分支的通过率、文件冲突检测与裁决结论",
     )
     registry.register_port_spec("hook", label="钩子", position="top", tone="amber", dashed=True, description="挂载工具执行前/后拦截钩子")
     registry.register_router_hook("harness_sessions_api", build_harness_router)
@@ -72,6 +79,7 @@ __all__ = [
     "HarnessGoalStep",
     "HarnessTodoStep",
     "HarnessSubagentStep",
+    "HarnessArbitrateStep",
     "HarnessKitStep",
     "HarnessMemoryStep",
     "HarnessSkillStep",

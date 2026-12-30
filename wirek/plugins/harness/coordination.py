@@ -52,21 +52,54 @@ def format_goal_markdown(goal: dict[str, Any] | None) -> str:
     return "\n".join(lines)
 
 
+def _normalize_depends_on(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        parts = [x.strip() for x in raw.replace(";", ",").split(",") if x.strip()]
+        return list(dict.fromkeys(parts))
+    if isinstance(raw, (list, tuple, set)):
+        return list(dict.fromkeys(str(x).strip() for x in raw if str(x).strip()))
+    s = str(raw).strip()
+    return [s] if s else []
+
+
+def _unmet_dependencies(item: dict[str, Any], items: list[dict[str, Any]]) -> list[str]:
+    deps = _normalize_depends_on(item.get("depends_on"))
+    if not deps:
+        return []
+    done_ids = {str(x.get("id") or "").strip() for x in items if str(x.get("status") or "") == "done"}
+    return [d for d in deps if d not in done_ids]
+
+
+def _enrich_todo_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for it in items:
+        d = dict(it)
+        deps = _normalize_depends_on(d.get("depends_on"))
+        unmet = _unmet_dependencies(d, items)
+        d["depends_on"] = deps
+        d["unmet_deps"] = unmet
+        d["ready"] = d.get("status") == "pending" and len(unmet) == 0
+        out.append(d)
+    return out
+
+
 def format_todo_markdown(items: list[dict[str, Any]] | None) -> str:
     if not isinstance(items, list) or not items:
         return ""
     icon_map = {"pending": "[ ]", "in_progress": "[~]", "done": "[x]", "blocked": "[!]"}
     lines = ["## 当前任务清单 (Todo，独立于压缩持久化)"]
-    for it in items:
-        if not isinstance(it, dict):
-            continue
+    for it in _enrich_todo_items(items):
         st = str(it.get("status") or "pending")
         mark = icon_map.get(st, "[ ]")
         tid = str(it.get("id") or "")
         title = str(it.get("title") or "").strip()
         owner = f" @{it['owner']}" if it.get("owner") else ""
+        unmet = it.get("unmet_deps") or []
+        dep_str = f" (等待: {', '.join(unmet)})" if unmet else ""
         note = f" — {it['note']}" if it.get("note") else ""
-        lines.append(f"- {mark} `{tid}` {title}{owner}{note}")
+        lines.append(f"- {mark} `{tid}` {title}{owner}{dep_str}{note}")
     return "\n".join(lines)
 
 
@@ -76,7 +109,14 @@ def _normalize_todo_items(raw: list[Any]) -> list[dict[str, Any]]:
         if isinstance(item, str):
             title = item.strip()
             if title:
-                out.append({"id": f"t{idx}", "title": title, "status": "pending", "owner": "", "note": ""})
+                out.append({
+                    "id": f"t{idx}",
+                    "title": title,
+                    "status": "pending",
+                    "owner": "",
+                    "note": "",
+                    "depends_on": [],
+                })
         elif isinstance(item, dict):
             title = str(item.get("title") or "").strip()
             if not title:
@@ -85,13 +125,19 @@ def _normalize_todo_items(raw: list[Any]) -> list[dict[str, Any]]:
             if status not in _VALID_TODO_STATUS:
                 status = "pending"
             tid = str(item.get("id") or f"t{idx}").strip()
+            deps = _normalize_depends_on(item.get("depends_on"))
             out.append({
                 "id": tid,
                 "title": title,
                 "status": status,
                 "owner": str(item.get("owner") or "").strip(),
                 "note": str(item.get("note") or "").strip(),
+                "depends_on": deps,
             })
+    # 自动将存在未满足依赖的 pending 项标注为 blocked（除非已 done）
+    for it in out:
+        if it["status"] == "pending" and _unmet_dependencies(it, out):
+            it["status"] = "blocked"
     return out
 
 
@@ -152,16 +198,52 @@ class HarnessGoalStep(StepPlugin):
         return StepResult(ok=True, actual=goal, output_var=goal, next_port="out")
 
 
+def _collect_task_completed_hooks(ctx: Any) -> list[dict[str, Any]]:
+    """收集 task_completed 门禁钩子（来自 AgentRuntime 注入或当前 harness.todo 节点的 hook 端口）。"""
+    from .hooks import resolve_hook_spec
+
+    vars_map = getattr(ctx, "vars", None) if ctx is not None else None
+    hooks: list[dict[str, Any]] = []
+    if isinstance(vars_map, dict):
+        injected = vars_map.get("_harness_task_completed_hooks")
+        if isinstance(injected, list):
+            hooks.extend(h for h in injected if isinstance(h, dict))
+        # 同时检查挂在当前 harness.todo 节点自身 hook 端口的门禁节点
+        plan = vars_map.get("_current_plan")
+        cur_nid = str(vars_map.get("_current_node_id") or "").strip()
+        if isinstance(plan, dict) and cur_nid:
+            nodes = {str(n.get("id") or ""): n for n in (plan.get("nodes") or []) if isinstance(n, dict)}
+            seen_ids = {str(h.get("node_id") or "") for h in hooks}
+            for edge in plan.get("edges") or []:
+                if not isinstance(edge, dict):
+                    continue
+                if str(edge.get("from") or "") == cur_nid and str(edge.get("port") or "") == "hook":
+                    tid = str(edge.get("to") or "")
+                    nd = nodes.get(tid)
+                    if nd and tid not in seen_ids:
+                        spec = resolve_hook_spec(nd, edge)
+                        hooks.append({
+                            "node_id": tid,
+                            "action": str(nd.get("action") or ""),
+                            "label": str(nd.get("label") or nd.get("action") or tid),
+                            "event": "task_completed",
+                            "match_tools": spec["match_tools"],
+                            "params": spec["params"],
+                        })
+                        seen_ids.add(tid)
+    return hooks
+
+
 class HarnessTodoStep(StepPlugin):
     action = "harness.todo"
-    label = "任务清单状态盒"
+    label = "可认领任务板"
     group = "Agent Harness"
     lane = "agent"
     color = "#6366f1"
-    ports = ["out"]
+    ports = ["out", "hook"]
     description = (
-        "独立于上下文压缩的任务清单状态盒（pending / in_progress / done / blocked）。"
-        "既可作为画布初始化节点，也可挂到 Agent 顶部 cap 口供单/多 Agent 实时维护进度。"
+        "独立于上下文压缩的可认领任务板（pending / in_progress / done / blocked），"
+        "支持 depends_on 依赖阻塞自动解锁、claim_next 自动认领，以及 task_completed 门禁钩子校验。"
     )
 
     params_schema = {
@@ -170,12 +252,12 @@ class HarnessTodoStep(StepPlugin):
             "mode": {
                 "type": "string",
                 "title": "操作模式",
-                "enum": ["set", "add", "update", "list", "clear"],
+                "enum": ["set", "add", "update", "claim_next", "list", "clear"],
                 "default": "list",
             },
             "items": {
                 "type": "array",
-                "title": "完整任务列表（mode=set 用，元素为字符串或 {id,title,status,owner,note}）",
+                "title": "完整任务列表（mode=set 用，元素为字符串或 {id,title,status,owner,note,depends_on}）",
             },
             "id": {"type": "string", "title": "任务 ID（mode=update 用）"},
             "title": {"type": "string", "title": "任务标题（mode=add 或 update 用）"},
@@ -184,19 +266,29 @@ class HarnessTodoStep(StepPlugin):
                 "title": "任务状态",
                 "enum": ["pending", "in_progress", "done", "blocked"],
             },
-            "owner": {"type": "string", "title": "负责人/Agent（可选）"},
+            "owner": {"type": "string", "title": "负责人/Agent（claim_next / add / update 可选）"},
             "note": {"type": "string", "title": "备注/结论（可选）"},
+            "depends_on": {
+                "type": "array",
+                "title": "前置依赖任务 ID 列表（可选，依赖全部 done 后自动解锁）",
+                "items": {"type": "string"},
+            },
         },
     }
 
     def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        from .hooks import execute_hook_chain
+
         mode = str(params.get("mode") or "list").strip().lower()
         vars_map = getattr(ctx, "vars", None)
         if not isinstance(vars_map, dict):
             return StepResult(ok=False, error="运行上下文缺少 vars 容器", next_port="out")
 
         with _TODO_LOCK:
-            cur: list[dict[str, Any]] = list(vars_map.get("_harness_todo") or [])
+            cur: list[dict[str, Any]] = [dict(x) for x in (vars_map.get("_harness_todo") or []) if isinstance(x, dict)]
+            unlocked_ids: list[str] = []
+            claimed_item: dict[str, Any] | None = None
+
             if mode == "clear":
                 cur = []
                 vars_map["_harness_todo"] = cur
@@ -212,13 +304,36 @@ class HarnessTodoStep(StepPlugin):
                 if status not in _VALID_TODO_STATUS:
                     status = "pending"
                 tid = str(params.get("id") or f"t{len(cur) + 1}").strip()
-                cur.append({
+                deps = _normalize_depends_on(params.get("depends_on"))
+                new_item = {
                     "id": tid,
                     "title": title,
                     "status": status,
                     "owner": str(params.get("owner") or "").strip(),
                     "note": str(params.get("note") or "").strip(),
-                })
+                    "depends_on": deps,
+                }
+                if new_item["status"] == "pending" and _unmet_dependencies(new_item, cur):
+                    new_item["status"] = "blocked"
+                cur.append(new_item)
+                vars_map["_harness_todo"] = cur
+            elif mode == "claim_next":
+                req_owner = str(params.get("owner") or "").strip()
+                for it in cur:
+                    if it.get("status") != "pending":
+                        continue
+                    if _unmet_dependencies(it, cur):
+                        continue
+                    existing_owner = str(it.get("owner") or "").strip()
+                    if existing_owner and req_owner and existing_owner != req_owner:
+                        continue
+                    if existing_owner and not req_owner:
+                        continue
+                    it["status"] = "in_progress"
+                    if req_owner:
+                        it["owner"] = req_owner
+                    claimed_item = dict(it)
+                    break
                 vars_map["_harness_todo"] = cur
             elif mode == "update":
                 tid = str(params.get("id") or "").strip()
@@ -227,21 +342,94 @@ class HarnessTodoStep(StepPlugin):
                 found = next((x for x in cur if str(x.get("id")) == tid), None)
                 if found is None:
                     return StepResult(ok=False, error=f"未找到任务 ID: {tid}", next_port="out")
+                if params.get("depends_on") is not None:
+                    found["depends_on"] = _normalize_depends_on(params.get("depends_on"))
+                new_status = str(params.get("status") or "").strip().lower()
+                if new_status:
+                    if new_status not in _VALID_TODO_STATUS:
+                        return StepResult(ok=False, error=f"非法状态: {new_status}", next_port="out")
+                    # 任务标为 done 前执行 task_completed 门禁钩子
+                    if new_status == "done" and found.get("status") != "done":
+                        tc_hooks = _collect_task_completed_hooks(ctx)
+                        if tc_hooks:
+                            reg = getattr(ctx, "registry", None) or get_default_registry()
+                            root_dir = Path(str(vars_map.get("root_dir") or default_root_dir())).resolve()
+                            project_id = str(vars_map.get("project_id") or "")
+                            on_prog = getattr(ctx, "on_progress", None)
+
+                            def _emit(nid: str, phase: str, **kw: Any) -> None:
+                                if callable(on_prog):
+                                    try:
+                                        on_prog({"node_id": nid, "phase": phase, **kw})
+                                    except Exception:
+                                        pass
+
+                            candidate_note = str(params.get("note") or found.get("note") or "").strip()
+                            candidate_owner = str(params.get("owner") or found.get("owner") or "").strip()
+                            ok_hook, reason, _patch = execute_hook_chain(
+                                tc_hooks,
+                                "task_completed",
+                                {
+                                    "hook_event": "task_completed",
+                                    "task_id": tid,
+                                    "task_title": str(params.get("title") or found.get("title") or ""),
+                                    "task_owner": candidate_owner,
+                                    "task_note": candidate_note,
+                                    "task_item": dict(found),
+                                },
+                                ctx=ctx,
+                                reg=reg,
+                                root_dir=root_dir,
+                                project_id=project_id,
+                                emit_progress=_emit,
+                            )
+                            if not ok_hook:
+                                enriched = _enrich_todo_items(cur)
+                                counts = {st: sum(1 for x in enriched if x.get("status") == st) for st in ("pending", "in_progress", "done", "blocked")}
+                                err_text = f"task_completed 门禁拦截任务 {tid}: {reason or '验收未通过'}"
+                                return StepResult(
+                                    ok=False,
+                                    error=err_text,
+                                    actual={
+                                        "blocked_by_hook": True,
+                                        "task_id": tid,
+                                        "reason": reason or "验收未通过",
+                                        "count": len(enriched),
+                                        "summary": counts,
+                                        "items": enriched,
+                                    },
+                                    next_port="out",
+                                )
+                    found["status"] = new_status
                 if params.get("title"):
                     found["title"] = str(params["title"]).strip()
-                if params.get("status"):
-                    st = str(params["status"]).strip().lower()
-                    if st not in _VALID_TODO_STATUS:
-                        return StepResult(ok=False, error=f"非法状态: {st}", next_port="out")
-                    found["status"] = st
                 if params.get("owner") is not None and str(params.get("owner")) != "":
                     found["owner"] = str(params["owner"]).strip()
                 if params.get("note") is not None and str(params.get("note")) != "":
                     found["note"] = str(params["note"]).strip()
+
+                # 当任务变为 done 时，自动解锁依赖均已满足的 blocked 任务
+                if found.get("status") == "done":
+                    for other in cur:
+                        if other.get("status") == "blocked" and _normalize_depends_on(other.get("depends_on")):
+                            if not _unmet_dependencies(other, cur):
+                                other["status"] = "pending"
+                                unlocked_ids.append(str(other.get("id") or ""))
                 vars_map["_harness_todo"] = cur
 
-            counts = {st: sum(1 for x in cur if x.get("status") == st) for st in ("pending", "in_progress", "done", "blocked")}
-            out = {"count": len(cur), "summary": counts, "items": [dict(x) for x in cur]}
+            enriched = _enrich_todo_items(cur)
+            counts = {st: sum(1 for x in enriched if x.get("status") == st) for st in ("pending", "in_progress", "done", "blocked")}
+            ready_count = sum(1 for x in enriched if x.get("ready"))
+            out: dict[str, Any] = {
+                "count": len(enriched),
+                "ready_count": ready_count,
+                "summary": counts,
+                "items": enriched,
+            }
+            if mode == "claim_next":
+                out["claimed"] = claimed_item
+            if unlocked_ids:
+                out["unlocked_ids"] = unlocked_ids
             return StepResult(ok=True, actual=out, output_var=out, next_port="out")
 
 

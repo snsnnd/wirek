@@ -36,6 +36,7 @@ def empty_context(session_id: str = "") -> dict[str, Any]:
                 "before_tool": [],
                 "after_tool": [],
                 "finish": [],
+                "task_completed": [],
             },
             "graph_bindings": [],     # list[dict] bound graph descriptors (for inheritance across context -> agent)
         },
@@ -91,7 +92,7 @@ def normalize_context(raw: Any) -> dict[str, Any]:
     caps.setdefault("opened_kits", [])
     caps.setdefault("loaded_skills", [])
     hooks = caps.setdefault("hooks", {})
-    for ev in ("before_model", "before_tool", "after_tool", "finish"):
+    for ev in ("before_model", "before_tool", "after_tool", "finish", "task_completed"):
         hooks.setdefault(ev, [])
     caps.setdefault("graph_bindings", [])
 

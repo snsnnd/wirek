@@ -408,3 +408,139 @@ class MemoryTransport(NotifyTransport):
             response="recorded",
             duration_ms=round((time.perf_counter() - t0) * 1000, 2),
         )
+
+
+class MailboxTransport(NotifyTransport):
+    """本地 JSONL 异步收件箱传输（供多 Agent / 子流程之间复用 notify 统一信封进行定向投递与消费）。"""
+
+    protocol = "mailbox"
+    display_name = "异步收件箱（Mailbox）"
+    description = "将通知信封持久化写入本地 JSONL 邮箱，支持按收件人/未读状态拉取与已读标记"
+    config_schema = {
+        "type": "object",
+        "properties": {
+            "store_dir": {"type": "string", "title": "邮箱落盘目录（留空使用项目目录或临时目录）"},
+            "max_items": {"type": "integer", "title": "最大保留条数", "default": 500},
+        },
+    }
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+
+    @staticmethod
+    def _resolve_file(config: dict[str, Any] | None = None) -> Path:
+        raw_dir = str((config or {}).get("store_dir") or "").strip()
+        if raw_dir:
+            base = Path(raw_dir)
+        else:
+            base = Path(tempfile.gettempdir()) / "wirek_mailboxes"
+        base.mkdir(parents=True, exist_ok=True)
+        return base / "mailbox.jsonl"
+
+    def _load_records(self, path: Path) -> list[dict[str, Any]]:
+        if not path.is_file():
+            return []
+        records: list[dict[str, Any]] = []
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+                if isinstance(obj, dict):
+                    records.append(obj)
+            except Exception:
+                continue
+        return records
+
+    def _save_records(self, path: Path, records: list[dict[str, Any]]) -> None:
+        tmp = path.with_suffix(".jsonl.tmp")
+        text = "\n".join(json.dumps(r, ensure_ascii=False) for r in records)
+        if text:
+            text += "\n"
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(path)
+
+    def send(
+        self,
+        message: NotificationMessage,
+        *,
+        config: dict[str, Any],
+        cancel_token: Any = None,
+    ) -> NotificationReceipt:
+        t0 = time.perf_counter()
+        if _is_cancelled(cancel_token):
+            return NotificationReceipt(
+                ok=False,
+                channel=message.channel or self.protocol,
+                protocol=self.protocol,
+                message_id=message.message_id,
+                error="任务已取消",
+                duration_ms=round((time.perf_counter() - t0) * 1000, 2),
+            )
+        targets = list(message.to or ["*"])
+        max_items = max(1, int(config.get("max_items") or 500))
+        path = self._resolve_file(config)
+        entry = {
+            **message.to_envelope(),
+            "to": targets,
+            "read_by": [],
+        }
+        with self._lock:
+            records = self._load_records(path)
+            records.append(entry)
+            if len(records) > max_items:
+                records = records[-max_items:]
+            self._save_records(path, records)
+        return NotificationReceipt(
+            ok=True,
+            channel=message.channel or self.protocol,
+            protocol=self.protocol,
+            message_id=message.message_id,
+            delivered_to=targets,
+            status_code=200,
+            response=f"queued:{len(targets)}",
+            duration_ms=round((time.perf_counter() - t0) * 1000, 2),
+        )
+
+    def read_messages(
+        self,
+        *,
+        recipient: str = "",
+        unread_only: bool = True,
+        mark_read: bool = True,
+        limit: int = 20,
+        config: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        target = str(recipient or "").strip()
+        reader_key = target or "*"
+        cap = max(1, int(limit or 20))
+        path = self._resolve_file(config)
+        matched: list[dict[str, Any]] = []
+        dirty = False
+        with self._lock:
+            records = self._load_records(path)
+            for rec in records:
+                recipients = [str(r).strip() for r in (rec.get("to") or []) if str(r).strip()]
+                is_for_me = (
+                    not target
+                    or target in ("*", "all")
+                    or "*" in recipients
+                    or "all" in recipients
+                    or target in recipients
+                )
+                if not is_for_me:
+                    continue
+                read_by = [str(x) for x in (rec.get("read_by") or [])]
+                if unread_only and reader_key in read_by:
+                    continue
+                matched.append(dict(rec))
+                if mark_read and reader_key not in read_by:
+                    read_by.append(reader_key)
+                    rec["read_by"] = read_by
+                    dirty = True
+                if len(matched) >= cap:
+                    break
+            if dirty:
+                self._save_records(path, records)
+        return matched

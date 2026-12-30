@@ -1534,6 +1534,22 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       }
       pushHistory();
       const port = conn.sourceHandle || "out";
+      const srcNode = nodes.find((n) => n.id === conn.source);
+      const tgtNode = nodes.find((n) => n.id === conn.target);
+      const srcAction = String((srcNode?.data as any)?.action || "");
+      const tgtAction = String((tgtNode?.data as any)?.action || "");
+      // 针对 Team / 通信 / 仲裁节点的语义连线检查
+      if ((srcAction === "notify.read" || srcAction === "harness.arbitrate") && (port === "cap" || port === "hook")) {
+        showToast(`${srcAction} 是控制流节点，请使用右侧控制流端口（out / pass / fail）而非顶部 ${port} 端口`);
+        return;
+      }
+      if (port === "cap" && tgtAction === "harness.arbitrate") {
+        showToast("harness.arbitrate 是多分支汇总仲裁节点，应接在并行分支或 control.merge 的横向输出之后，而不是作为 cap 能力挂载");
+        return;
+      }
+      if (port === "hook" && srcAction === "harness.todo") {
+        showToast("已将门禁节点挂载至任务板 hook 端口（任务标为 done 前触发 task_completed 校验）");
+      }
       const curPortLabels = portLabelsRef.current;
       const lbl = curPortLabels[port] ? curPortLabels[port] : undefined;
       const isCap = port === "cap";
@@ -1556,7 +1572,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         )
       );
     },
-    [edges, pushHistory, setEdges]
+    [nodes, edges, pushHistory, setEdges]
   );
 
   const onDragOver = useCallback((e: React.DragEvent) => {

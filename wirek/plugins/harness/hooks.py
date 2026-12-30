@@ -2,7 +2,7 @@
 """Harness 钩子解析、工具过滤匹配与链式执行器（从 graph_binder 解耦）。
 
 支持在钩子连线或节点上显式声明：
-- `hook_event`: `before_model` | `before_tool` | `after_tool` | `finish`
+- `hook_event`: `before_model` | `before_tool` | `after_tool` | `finish` | `task_completed`
   （未显式声明时回退到启发式默认值，并标注 `event_source="inferred"` 便于画布/日志提示）
 - `match_tools`: 工具名或通配符列表（如 `["shell.*", "fs.write"]` 或 `"shell.*,fs.write"`）；
   仅对命中的工具触发 `before_tool` / `after_tool`，未命中的只读工具可保持并发执行且零审批打扰。
@@ -21,7 +21,7 @@ from wirek.core.contracts import StepResult
 
 from .flow_runner import run_flow_by_id
 
-VALID_HOOK_EVENTS = ("before_model", "before_tool", "after_tool", "finish")
+VALID_HOOK_EVENTS = ("before_model", "before_tool", "after_tool", "finish", "task_completed")
 _HOOK_META_KEYS = frozenset({"hook_event", "match_tools"})
 
 
