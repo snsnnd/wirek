@@ -34,13 +34,15 @@ Always call `list_plugins(project_id)` first to get the exact `params_schema` an
 | **`browser`** | Playwright web automation & screenshots | `browser.goto`, `browser.click`, `browser.fill`, `browser.assert_text`, `browser.screenshot` |
 | **`desktop`** | Windows GUI automation, region diff/color/stability & screenshots | `desktop.launch_app`, `desktop.list_windows`, `desktop.focus_window`, `desktop.click`, `desktop.type_text`, `desktop.hotkey`, `desktop.screenshot`, `desktop.snapshot_region`, `desktop.assert_region_changed`, `desktop.assert_region_color`, `desktop.wait_region_stable`, `desktop.lock_input/unlock_input` |
 | **`human`** | Human-like mouse/keyboard motion & pacing | `human.move`, `human.hover`, `human.click`, `human.drag`, `human.scroll`, `human.type`, `human.hotkey`, `human.think` |
-| **`shell`** | External CLI / binary execution | `shell.exec` |
+| **`shell`** | External CLI / binary execution & managed background processes | `shell.exec`, `shell.bg` (`start`/`status`/`logs`/`stop`/`list`) |
+| **`notify`** | Protocol-first notification transport & bridge layer (SMTP / Webhook / Memory + extensible) | `notify.send`, `notify.channels` |
+| **`web`** | Zero-dependency web search & SSRF-guarded page fetch | `web.search`, `web.fetch`, `web.providers` |
 | **`manual`** | Human-in-the-loop checkpoints & dynamic approval modal | `manual.check`, `manual.decide` |
 | **`codegen_c`** | Compile a Flow DAG directly to standalone C11 code & run | `codegen_c.export`, `codegen_c.compile_run` |
 | **`reporters`** | Event-listener persistence (`steps.jsonl`, `files/`, `report.html`) | Enabled per project in `project.yaml` (no standalone step atoms) |
 | **`agent_control`** | External CLI Agent orchestration (Claude / Gemini / Codex / custom) | `agent_control.context`, `agent_control.run` |
-| **`workspace`** | Named workspaces, Git worktree isolation & safe file tools | `workspace.open`, `workspace.diff`, `fs.list`, `fs.read`, `fs.write`, `fs.edit`, `fs.grep` |
-| **`harness`** | Graph-native white-box Agent runtime (v2) | `harness.agent`, `harness.model`, `harness.context`, `harness.kit` + hidden assets `harness.skill`, `harness.mcp` |
+| **`workspace`** | Named workspaces, Git worktree isolation, symbols, atomic patch & Git history | `workspace.open`, `workspace.diff`, `fs.list`, `fs.read` (optional `line_numbers`), `fs.write`, `fs.edit`, `fs.patch`, `fs.grep`, `fs.symbols`, `git.history` |
+| **`harness`** | Graph-native white-box Agent runtime (v2) | `harness.agent`, `harness.model`, `harness.context`, `harness.goal`, `harness.todo`, `harness.subagent`, `harness.kit` + hidden assets `harness.skill`, `harness.mcp` |
 
 ## 3. Rich Output & Observability Contracts
 
@@ -127,11 +129,25 @@ When a flow mutates real hardware, device parameters, or shared state:
 - Tool-to-tool `out` connection inside a capability subtree means progressive unlock: downstream tool becomes callable only after upstream succeeds; parallel tools attached directly to Agent `cap`/same portal are available together.
 - Capability/flow graphs must stay acyclic (DAG). A cycle among tool nodes (e.g. A -> B -> A) is rejected by engine preflight and by canvas connection validation; use `control.loop` / `control.while` for loops.
 
-### Flow Entry Nodes & Start Nodes
-- Without explicit start markers, entry nodes are all nodes with `in_deg == 0` (no incoming edges, including `cap`/`hook` edges), executed sequentially in node order.
-- Mark nodes as start nodes via node right-click「设为启动节点」; they persist as `start_node: true` on the node and show a green「启动」badge. When any nodes are marked, they override automatic roots.
+### Flow Entry Nodes & Start Nodes (Isolation Rule for Scratch/Temp Nodes)
+- **If ANY node has `start_node: true`**: the engine executes **ONLY** starting from those marked node(s). Any disconnected or unreachable node on the canvas (e.g. a scratch `quick_ask` helper, debug node, or draft `control.call_flow`) **is NOT executed during a full flow run** — run it individually when needed.
+- **If NO node has `start_node: true`**: the engine falls back to executing **every** node with `in_deg == 0` (no incoming edges, including `cap`/`hook` edges), sequentially in node order. Therefore, whenever a canvas holds helper/temporary nodes alongside a main flow, always mark the main entry node with `start_node: true`.
+- Mark nodes as start nodes via node right-click「设为启动节点」; they persist as `start_node: true` on the node and show a green「启动」badge.
 - Multiple marked start nodes run in parallel automatically with `max_workers` concurrency limit (Flow Settings「启动节点并发上限」, 1~16, default 4); marking more than the limit pops a warning and excess nodes queue.
 - Node-level `parallel: true` fans out outgoing branches of that node. Parallel branches merge vars with conflict logging; join nodes (`join` or in_deg > 1) support `join_mode: any | all`.
+
+### Subflow Capability Mounting & Flow-as-Subagent Guardrails
+- Mounting a `control.call_flow` node directly onto an Agent's `cap` port exposes it as a single composite `subflow_tool` (callable on demand without entering the subflow first). Note: it does **not** flatten non-kit internal nodes into separate atomic tools unless the subflow's entry is `harness.kit` / `harness.skill` / `harness.mcp`.
+- MCP `run_plan` and `run_flow` enforce 3 guardrails by default: `depth` circuit breaker (`max_depth=2`, via `ContextVar`), downward-only `readonly` privilege scoping (blocks mutating/exec/notify nodes and prevents child escalation), and `compact: true` concise summary returns (use `inspect_run(run_id)` for full details).
+
+### Self-Built Agent Loop (`harness.model` + `control.while`)
+- `harness.agent` / `harness.model` / `harness.context` accept `context` as either `string` or `object` (`dict`).
+- To build a transparent loop (see `examples/base_harness/subflows/custom_model_loop.yaml`): initialize `ctx` (`save_as: loop_ctx`), set `loop_continue: true` and `turn_prompt: "{{task}}"`, loop with `control.while(condition: "loop_continue == True")`, call `harness.model(context: "{{loop_ctx.context}}", prompt: "{{turn_prompt}}", execute_tools: true, save_as: loop_ctx)`, then clear `turn_prompt` to `""` and update `loop_continue` to `"{{loop_ctx.has_tool_calls}}"`.
+
+### Compaction-Proof State & Tool Output Rules
+- `harness.goal` and `harness.todo` live in `ctx.vars` outside `hctx["messages"]` and are injected via `extra_system` (`cache: True` for goal, `cache: False` for todo), so auto-compaction never erases them and multiple agents in the same Flow share them.
+- `fs.read` automatically gets 1-indexed line prefixes when formatted for LLM consumption (raw `StepResult.actual["content"]` stays unnumbered unless `line_numbers: true`). Auto-compaction clears `_fs_read_cache` automatically; identical repeated tool calls (`>= 3`, even `ok=True`) trigger a loop-break hint; `max_turns >= 6` injects a wrap-up nudge at `max_turns - 2`.
+- Use `fs.patch` for atomic multi-hunk / multi-file edits (two-phase validation + rollback on failure) instead of sequential `fs.edit` calls when changes span multiple spots.
 
 ### Live Pinned Output Below Node
 - Detached node output window supports free X/Y drag from its title bar and a「固定节点」button that pins live output as a popup initially placed directly below the node.

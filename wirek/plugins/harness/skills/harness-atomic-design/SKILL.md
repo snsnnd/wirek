@@ -80,5 +80,23 @@ edges:
 
 ## 7. 节点 save_as 变量的用途
 
-`harness.agent` / `harness.model` 设置 `save_as: agent_out` 后，下游节点可通过 `{{agent_out.text}}`（最终回复）、`{{agent_out.data}}`（结构化输出）、`{{agent_out.session_id}}`、`{{agent_out.usage}}` 等引用结果，常用于 `control.branch`、`testing.assert`、`manual.decide` 或传递给下一个 Agent；没有下游引用时可留空，不影响运行。
+`harness.agent` / `harness.model` 设置 `save_as: agent_out` 后，下游节点可通过 `{{agent_out.text}}`（最终回复）、`{{agent_out.data}}`（结构化输出）、`{{agent_out.session_id}}`、`{{agent_out.usage}}`、`{{agent_out.has_tool_calls}}` 等引用结果，常用于 `control.branch`、`control.while`、`testing.assert`、`manual.decide` 或传递给下一个 Agent；没有下游引用时可留空，不影响运行。
+
+## 8. 引擎关键特殊机制（编排必读）
+
+1. **启动节点（`start_node: true`）与孤立临时节点隔离**：
+   - 只要画布上**任意节点**标记了 `start_node: true`，整条 Flow 运行时**只从这些启动节点出发执行**；所有不在其连通路径上的孤立/临时节点（例如旁边的快速询问 `quick_ask` 节点、调试草稿节点）**不会自动执行**，平时直接单独点运行那个节点即可。
+   - 若整张画布**没有任何** `start_node: true`，引擎才会退回到把所有入度为 0 的节点都当起点执行。因此画布内放临时节点时，务必给主入口标上 `start_node: true`。
+2. **压缩免疫状态盒（`harness.goal` / `harness.todo`）与隔离子 Agent（`harness.subagent`）**：
+   - `harness.goal`（共享目标/验收标准/约束）与 `harness.todo`（任务清单）存储在消息历史之外，通过 `extra_system` 注入，**自动压缩绝不丢失**，且同 Flow 内多个 Agent 与复核节点天然共享。
+   - `harness.subagent` 派生空白独立上下文的只读子 Agent，只把精炼结论返回主上下文。
+3. **用 `harness.model` + `control.while` 自建白盒 Loop**：
+   - `context` 参数同时接受 `string` 与 `object`（`dict`）；循环内传 `context: "{{loop_ctx.context}}"`、`save_as: loop_ctx`，首轮后清空 `turn_prompt` 并用 `loop_continue = {{loop_ctx.has_tool_calls}}` 控制退出（完整示例见 `base_harness/subflows/custom_model_loop.yaml`）。
+4. **子 Flow 挂载边界与 Flow-as-Subagent 安全护栏**：
+   - 普通 `control.call_flow` 挂到 `cap` 口时暴露为单个 `subflow_tool`（无需先进入子 Flow）；不会自动展开内部普通业务节点。
+   - MCP 工具 `run_plan` / `run_flow` 默认启用 3 道护栏：`depth` 嵌套熔断（默认 `max_depth=2`）、`readonly` 权限只降不升（父级只读时拦截副作用节点且子级无法提权）、`compact: true` 精炼回传（完整详情走 `inspect_run`）。
+5. **Coding 可靠性内置机制**：
+   - 喂给模型的 `fs_read` 自动带 1-indexed 行号前缀，并按 `.gitignore`（含 `/out/` 等根锚定规则）裁剪扫描；自动压缩时自动清空 `_fs_read_cache`。
+   - 连续同参重复调用（`>= 3` 次，即使 `ok=True`）自动注入打断提示；`max_turns >= 6` 时倒数第 2 轮自动注入收尾提示。
+   - 多处/跨文件修改优先用 `fs.patch`（两阶段原子提交 + 失败回滚），大文件或跨文件调研优先配合 `fs.symbols` / `git.history` / `shell.bg`。
 
