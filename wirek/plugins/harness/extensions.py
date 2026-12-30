@@ -33,6 +33,7 @@ from .providers.siwc_auth import (
     parse_callback_url,
 )
 from .state import (
+    _UNSET,
     delete_session,
     list_session_summaries,
     load_session_detail,
@@ -44,6 +45,7 @@ from .state import (
 class PatchHarnessSessionReq(BaseModel):
     env_override: str | None = None
     vars_override: dict[str, Any] | None = None
+    flow_override: dict[str, Any] | None = None
 
 _SIWC_PENDING_LOCK = threading.Lock()
 _SIWC_PENDING_SESSIONS: dict[str, dict[str, Any]] = {}
@@ -203,12 +205,15 @@ def build_harness_router(api_ctx: dict[str, Any]) -> APIRouter:
     @router.patch("/api/projects/{project_id}/harness/sessions/{session_id}")
     def api_harness_session_patch(project_id: str, session_id: str, req: PatchHarnessSessionReq):
         try:
+            fields_set = getattr(req, "model_fields_set", set())
+            flow_ov = req.flow_override if "flow_override" in fields_set else _UNSET
             result = update_session_overrides(
                 root_dir_fn(),
                 project_id,
                 session_id,
-                env_override=req.env_override,
-                vars_override=req.vars_override,
+                env_override=req.env_override if "env_override" in fields_set else None,
+                vars_override=req.vars_override if "vars_override" in fields_set else None,
+                flow_override=flow_ov,
             )
             if result is None:
                 raise HTTPException(404, f"会话不存在: {session_id}")

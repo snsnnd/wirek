@@ -474,6 +474,21 @@ class TestHarnessUpgrades(unittest.TestCase):
             self.assertEqual(cleared["env_override"], "")
             self.assertEqual(cleared["vars_override"], {})
 
+            # Copy-on-write flow_override preserves messages and can be cleared back to None
+            ov_flow = {"id": "demo_flow", "nodes": [{"id": "n1", "action": "control.output", "params": {"value": "variant"}}], "edges": []}
+            saved_ov = update_session_overrides(root, "p1", "ses_ov", flow_override=ov_flow)
+            self.assertTrue(saved_ov["has_flow_override"])
+            self.assertEqual(saved_ov["flow_override"]["nodes"][0]["params"]["value"], "variant")
+            detail_ov = load_session_detail(root, "p1", "ses_ov")
+            self.assertTrue(detail_ov["has_flow_override"])
+            self.assertEqual(detail_ov["flow_override"]["nodes"][0]["id"], "n1")
+            self.assertEqual(len(detail_ov["messages"]), 1)
+            sums_ov = {s["session_id"]: s for s in list_session_summaries(root, "p1")}
+            self.assertTrue(sums_ov["ses_ov"]["has_flow_override"])
+            reset_ov = update_session_overrides(root, "p1", "ses_ov", flow_override=None)
+            self.assertFalse(reset_ov["has_flow_override"])
+            self.assertIsNone(reset_ov["flow_override"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1081,7 +1081,7 @@ export function App() {
             <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
               {activeTab?.kind === "flow" ? (
                 <FlowCanvasPane
-                  key={`${projectId}:${activeTab.id}`}
+                  key={`${projectId}:${activeTab.id}:${tabSessions[activeTab.key] || "flow"}`}
                   projectId={projectId}
                   flowId={activeTab.id}
                   atoms={atoms}

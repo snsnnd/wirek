@@ -326,6 +326,7 @@ def _session_summary_from_file(fp: Path) -> dict[str, Any] | None:
         "role_label": str(meta.get("role_label") or ""),
         "env_override": str(meta.get("env_override") or ""),
         "vars_override": dict(meta.get("vars_override")) if isinstance(meta.get("vars_override"), dict) else {},
+        "has_flow_override": isinstance(meta.get("flow_override"), dict) and bool(meta.get("flow_override")),
         "usage": usage,
         "updated_at": updated_at,
         "mtime": mtime,
@@ -387,6 +388,12 @@ def load_session_detail(root_dir: Path, project_id: str, session_id: str) -> dic
             dict((ctx.get("meta") or {}).get("vars_override"))
             if isinstance((ctx.get("meta") or {}).get("vars_override"), dict)
             else dict(summary.get("vars_override") or {})
+        ),
+        "has_flow_override": isinstance((ctx.get("meta") or {}).get("flow_override"), dict) and bool((ctx.get("meta") or {}).get("flow_override")),
+        "flow_override": (
+            dict((ctx.get("meta") or {}).get("flow_override"))
+            if isinstance((ctx.get("meta") or {}).get("flow_override"), dict) and (ctx.get("meta") or {}).get("flow_override")
+            else None
         ),
         "usage": (ctx.get("meta") or {}).get("usage") or {},
         "system": ctx.get("system") or [],
@@ -470,6 +477,9 @@ def rename_session(root_dir: Path, project_id: str, old_id: str, new_id: str) ->
     return {"old_id": old_sid, "new_id": new_sid, "session_id": new_sid}
 
 
+_UNSET = object()
+
+
 def update_session_overrides(
     root_dir: Path,
     project_id: str,
@@ -477,8 +487,9 @@ def update_session_overrides(
     *,
     env_override: str | None = None,
     vars_override: dict[str, Any] | None = None,
+    flow_override: Any = _UNSET,
 ) -> dict[str, Any] | None:
-    """仅更新会话级 env_override / vars_override（不触碰 messages 与 Flow YAML）。"""
+    """仅更新会话级 env_override / vars_override / flow_override（不触碰 messages 与 Flow YAML）。"""
     sid = _validate_session_name(session_id)
     target: Path | None = None
     for sdir in _session_search_dirs(root_dir, project_id):
@@ -511,6 +522,13 @@ def update_session_overrides(
             meta["vars_override"] = dict(vars_override)
         else:
             meta.pop("vars_override", None)
+    if flow_override is not _UNSET:
+        if flow_override is None or flow_override == {}:
+            meta.pop("flow_override", None)
+        elif isinstance(flow_override, dict):
+            meta["flow_override"] = dict(flow_override)
+        else:
+            raise ValueError("flow_override 必须是 JSON 对象或 null")
     if isinstance(raw.get("context"), dict):
         cmeta = raw["context"].setdefault("meta", {})
         if isinstance(cmeta, dict):
@@ -525,10 +543,17 @@ def update_session_overrides(
                     cmeta["vars_override"] = dict(vars_override)
                 else:
                     cmeta.pop("vars_override", None)
+            if flow_override is not _UNSET:
+                if flow_override is None or flow_override == {}:
+                    cmeta.pop("flow_override", None)
+                elif isinstance(flow_override, dict):
+                    cmeta["flow_override"] = dict(flow_override)
     target.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
     return {
         "session_id": str(raw.get("session_id") or sid),
         "env_override": str(meta.get("env_override") or ""),
         "vars_override": dict(meta.get("vars_override")) if isinstance(meta.get("vars_override"), dict) else {},
+        "has_flow_override": isinstance(meta.get("flow_override"), dict) and bool(meta.get("flow_override")),
+        "flow_override": dict(meta["flow_override"]) if isinstance(meta.get("flow_override"), dict) and meta.get("flow_override") else None,
     }
 

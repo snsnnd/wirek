@@ -180,6 +180,28 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   const [pinnedCols, setPinnedCols] = useState<1 | 2>(1);
   const [sessionEnvOverride, setSessionEnvOverride] = useState<string>("");
   const [sessionVarsOverride, setSessionVarsOverride] = useState<Record<string, any>>({});
+  const [hasFlowOverride, setHasFlowOverride] = useState<boolean>(false);
+  const baseFlowGraphSigRef = useRef<string>("");
+  const graphSignature = (ns: any[], es: any[]): string => {
+    const normNodes = (ns || []).map((n: any) => ({
+      id: n.id,
+      action: n.action ?? n.data?.action,
+      label: n.label ?? n.data?.label ?? "",
+      params: n.params ?? n.data?.params ?? {},
+      save_as: n.save_as ?? n.data?.save_as ?? "",
+      x: Math.round(n.x ?? n.position?.x ?? 0),
+      y: Math.round(n.y ?? n.position?.y ?? 0),
+      flip_x: Boolean(n.flip_x ?? n.data?.flipX),
+      flip_y: Boolean(n.flip_y ?? n.data?.flipY),
+      start_node: Boolean(n.start_node ?? n.data?.isStart),
+    }));
+    const normEdges = (es || []).map((e: any) => ({
+      from: e.from ?? e.source,
+      to: e.to ?? e.target,
+      port: e.port ?? e.sourceHandle ?? "out",
+    }));
+    return JSON.stringify({ nodes: normNodes, edges: normEdges });
+  };
   const effectiveVars = useMemo(
     () =>
       activeSessionId
@@ -816,12 +838,39 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
       restoredOutputs = {};
     }
     setNodeOutputs({});
-    api
-      .getFlow(projectId, flowId)
-      .then((doc) => {
+    const loadPromise = activeSessionId
+      ? Promise.all([
+          api.getFlow(projectId, flowId),
+          api.getHarnessSession(projectId, activeSessionId).catch(() => null),
+        ]).then(([baseDoc, sDetail]) => {
+          baseFlowGraphSigRef.current = graphSignature(baseDoc.nodes || [], baseDoc.edges || []);
+          const ov =
+            sDetail?.flow_override &&
+            typeof sDetail.flow_override === "object" &&
+            Array.isArray((sDetail.flow_override as any).nodes)
+              ? (sDetail.flow_override as FlowDoc)
+              : null;
+          setHasFlowOverride(Boolean(ov));
+          return {
+            doc: ov ? ({ ...baseDoc, ...ov, vars: baseDoc.vars } as FlowDoc) : baseDoc,
+            sDetail,
+          };
+        })
+      : api.getFlow(projectId, flowId).then((baseDoc) => {
+          baseFlowGraphSigRef.current = graphSignature(baseDoc.nodes || [], baseDoc.edges || []);
+          setHasFlowOverride(false);
+          return { doc: baseDoc, sDetail: null };
+        });
+
+    loadPromise
+      .then(({ doc, sDetail }) => {
         if (!alive) return;
+        const nextVarsOv =
+          sDetail?.vars_override && typeof sDetail.vars_override === "object" && !Array.isArray(sDetail.vars_override)
+            ? sDetail.vars_override
+            : {};
         setFlowDoc(doc);
-        setVarsDraft(JSON.stringify(doc.vars || {}, null, 2));
+        setVarsDraft(JSON.stringify({ ...(doc.vars || {}), ...nextVarsOv }, null, 2));
         setVarsError("");
         const curAtoms = atomMapRef.current;
         const curPortLabels = portLabelsRef.current;
@@ -1509,13 +1558,22 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     setSaving(true);
     try {
       if (activeSessionId) {
+        const curPayload = buildPayload();
+        const graphChanged = graphSignature(curPayload.nodes || [], curPayload.edges || []) !== baseFlowGraphSigRef.current;
+        const shouldSaveFlowOv = hasFlowOverride || graphChanged;
         await api.updateHarnessSessionOverrides(projectId, activeSessionId, {
           env_override: sessionEnvOverride,
           vars_override: sessionVarsOverride,
+          ...(shouldSaveFlowOv ? { flow_override: curPayload } : {}),
         });
+        if (shouldSaveFlowOv) setHasFlowOverride(true);
         setDirty(false);
         onSaved();
-        showToast(`已保存到会话 ${activeSessionId}（未修改流程模板）`);
+        showToast(
+          shouldSaveFlowOv
+            ? `已保存会话变体到 ${activeSessionId}（未修改原流程）`
+            : `已保存到会话 ${activeSessionId}（未修改流程模板）`
+        );
         return;
       }
       lastSelfSaveAtRef.current = Date.now();
@@ -1743,6 +1801,13 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         await api.saveFlow(projectId, payload);
       }
       if (activeSessionId) {
+        const graphChanged = graphSignature(payload.nodes || [], payload.edges || []) !== baseFlowGraphSigRef.current;
+        if (hasFlowOverride || graphChanged) {
+          await api.updateHarnessSessionOverrides(projectId, activeSessionId, {
+            flow_override: payload,
+          });
+          setHasFlowOverride(true);
+        }
         runPayload = { ...runPayload, vars: { ...(runPayload.vars || {}), ...sessionVarsOverride } };
       }
       const effectiveEnv = (activeSessionId ? sessionEnvOverride : "") || activeEnv || payload.default_env || "";
@@ -2597,6 +2662,31 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               </button>
             );
           })()}
+          {activeSessionId && hasFlowOverride && (
+            <button
+              type="button"
+              onClick={async () => {
+                if (!window.confirm(`确定清除会话 ${activeSessionId} 的流程变体并恢复跟随原流程吗？`)) return;
+                try {
+                  await api.updateHarnessSessionOverrides(projectId, activeSessionId, {
+                    flow_override: null,
+                  });
+                  setHasFlowOverride(false);
+                  setReloadNonce((n) => n + 1);
+                  onSaved();
+                  showToast("已恢复跟随原流程");
+                } catch (err: any) {
+                  showToast(`恢复失败: ${err?.message || err}`);
+                }
+              }}
+              title="此会话已分叉出独立流程变体（未改动原 Flow YAML）；点击清除变体并恢复跟随原流程"
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-violet-50 border border-violet-200 text-violet-700 hover:bg-violet-100 text-[10.5px] font-medium whitespace-nowrap shadow-sm"
+            >
+              <span>会话变体</span>
+              <span className="text-violet-400">·</span>
+              <span className="underline">恢复原流程</span>
+            </button>
+          )}
           </div>
 
           <div className="pointer-events-auto flex items-center gap-2 shrink-0">

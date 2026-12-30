@@ -226,6 +226,8 @@ export interface HarnessSessionSummary {
   role_label?: string;
   env_override?: string;
   vars_override?: Record<string, any>;
+  has_flow_override?: boolean;
+  flow_override?: Record<string, any> | null;
   usage?: Record<string, any>;
   updated_at?: string;
   mtime?: number;
@@ -344,9 +346,20 @@ export const api = {
   updateHarnessSessionOverrides: (
     pid: string,
     sessionId: string,
-    payload: { env_override?: string | null; vars_override?: Record<string, any> | null }
+    payload: {
+      env_override?: string | null;
+      vars_override?: Record<string, any> | null;
+      flow_override?: Record<string, any> | null;
+    }
   ) =>
-    req<{ ok: boolean; session_id: string; env_override: string; vars_override: Record<string, any> }>(
+    req<{
+      ok: boolean;
+      session_id: string;
+      env_override: string;
+      vars_override: Record<string, any>;
+      has_flow_override?: boolean;
+      flow_override?: Record<string, any> | null;
+    }>(
       `/api/projects/${encodeURIComponent(pid)}/harness/sessions/${encodeURIComponent(sessionId)}`,
       { method: "PATCH", body: JSON.stringify(payload) }
     ),
