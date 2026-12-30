@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Bot, Check, ChevronDown, Eye, EyeOff, Lock, Plus, RefreshCw, Save, SlidersHorizontal, Trash2 } from "lucide-react";
+import { Bot, Check, ChevronDown, ExternalLink, Eye, EyeOff, Lock, LogOut, Plus, RefreshCw, Save, ShieldCheck, SlidersHorizontal, Trash2 } from "lucide-react";
 import { api, EnvDetail } from "../api";
 import { Select } from "./Select";
 
@@ -99,6 +99,109 @@ export const EnvEditorPane: React.FC<EnvEditorPaneProps> = ({
   const modelPickerRef = useRef<HTMLDivElement | null>(null);
   const [toast, setToast] = useState("");
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [siwcStatus, setSiwcStatus] = useState<{
+    authenticated: boolean;
+    account?: { email?: string; name?: string };
+    expires_in_s?: number;
+  } | null>(null);
+  const [siwcLoading, setSiwcLoading] = useState(false);
+  const [siwcPending, setSiwcPending] = useState<{ authorize_url: string; state: string } | null>(null);
+  const [siwcCallbackUrl, setSiwcCallbackUrl] = useState("");
+  const [siwcMsg, setSiwcMsg] = useState("");
+  const isSiwc = (aiConfig.llm_provider || "").trim().toLowerCase() === "openai_siwc";
+
+  const refreshSiwcStatus = async () => {
+    try {
+      const resp = await fetch("/api/harness/auth/siwc/status");
+      if (!resp.ok) return;
+      const data = await resp.json();
+      setSiwcStatus(data);
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    if (isSiwc) {
+      void refreshSiwcStatus();
+    }
+  }, [isSiwc]);
+
+  const handleSiwcStart = async () => {
+    setSiwcLoading(true);
+    setSiwcMsg("");
+    try {
+      const resp = await fetch("/api/harness/auth/siwc/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.authorize_url) {
+        setSiwcMsg(`发起授权失败: ${data?.detail || resp.statusText}`);
+        return;
+      }
+      setSiwcPending({ authorize_url: String(data.authorize_url), state: String(data.state || "") });
+      setSiwcCallbackUrl("");
+      window.open(String(data.authorize_url), "_blank", "noopener,noreferrer");
+      setSiwcMsg("已在新标签页打开授权页面；完成后将浏览器地址栏里的完整回调 URL 粘贴到下方。");
+    } catch (err: any) {
+      setSiwcMsg(`发起授权失败: ${err?.message || String(err)}`);
+    } finally {
+      setSiwcLoading(false);
+    }
+  };
+
+  const handleSiwcComplete = async () => {
+    if (!siwcCallbackUrl.trim()) {
+      setSiwcMsg("请先粘贴授权完成后的完整回调 URL");
+      return;
+    }
+    setSiwcLoading(true);
+    setSiwcMsg("");
+    try {
+      const resp = await fetch("/api/harness/auth/siwc/callback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          callback_url: siwcCallbackUrl.trim(),
+          state: siwcPending?.state || "",
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        setSiwcMsg(`完成授权失败: ${data?.detail || resp.statusText}`);
+        return;
+      }
+      setSiwcStatus(data);
+      setSiwcPending(null);
+      setSiwcCallbackUrl("");
+      setSiwcMsg("ChatGPT 授权成功！正在获取可用模型...");
+      void handleFetchModels();
+    } catch (err: any) {
+      setSiwcMsg(`完成授权失败: ${err?.message || String(err)}`);
+    } finally {
+      setSiwcLoading(false);
+    }
+  };
+
+  const handleSiwcLogout = async () => {
+    if (!window.confirm("确定退出当前本机 ChatGPT 订阅授权吗？")) return;
+    setSiwcLoading(true);
+    setSiwcMsg("");
+    try {
+      await fetch("/api/harness/auth/siwc/logout", { method: "POST" });
+      setSiwcPending(null);
+      setSiwcCallbackUrl("");
+      setFetchedModels([]);
+      await refreshSiwcStatus();
+      setSiwcMsg("已退出登录");
+    } catch (err: any) {
+      setSiwcMsg(`退出失败: ${err?.message || String(err)}`);
+    } finally {
+      setSiwcLoading(false);
+    }
+  };
 
   useEffect(() => {
     if (!modelDropdownOpen) return;
@@ -489,36 +592,146 @@ export const EnvEditorPane: React.FC<EnvEditorPaneProps> = ({
                       </div>
                     )}
                   </div>
-                  <div className="space-y-1">
-                    <label className="text-[11px] text-zinc-600 flex items-center justify-between">
-                      <span className="inline-flex items-center gap-1">
-                        <Lock className="w-3 h-3 text-amber-500" />
-                        API Key
-                      </span>
-                      <span className="text-[10px] font-mono text-zinc-400">llm_api_key</span>
-                    </label>
-                    <input
-                      type={!revealSecrets ? "password" : "text"}
-                      value={apiKeyMasked ? "" : (aiConfig.llm_api_key ?? "")}
-                      placeholder={
-                        apiKeyMasked ? "••••••••（已加密保留，输入新值可覆盖）" : "sk-...（留空则读取系统环境变量）"
-                      }
-                      onChange={(e) => updateAiField("llm_api_key", e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[11px] text-zinc-600 flex items-center justify-between">
-                      <span>API Base URL</span>
-                      <span className="text-[10px] font-mono text-zinc-400">llm_base_url</span>
-                    </label>
-                    <input
-                      value={aiConfig.llm_base_url ?? ""}
-                      onChange={(e) => updateAiField("llm_base_url", e.target.value)}
-                      placeholder="https://api.openai.com/v1（可选）"
-                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                    />
-                  </div>
+                  {isSiwc ? (
+                    <div className="col-span-2 rounded-xl border border-violet-200/90 bg-violet-50/40 p-3 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <ShieldCheck
+                            className={`w-4 h-4 shrink-0 ${
+                              siwcStatus?.authenticated ? "text-emerald-600" : "text-amber-500"
+                            }`}
+                          />
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium text-zinc-900">
+                              ChatGPT 订阅授权
+                              <span
+                                className={`ml-2 px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                                  siwcStatus?.authenticated
+                                    ? "bg-emerald-50 border border-emerald-200 text-emerald-700"
+                                    : "bg-amber-50 border border-amber-200 text-amber-800"
+                                }`}
+                              >
+                                {siwcStatus?.authenticated ? "已登录" : "未登录"}
+                              </span>
+                            </div>
+                            {siwcStatus?.authenticated && siwcStatus.account?.email && (
+                              <div className="text-[10.5px] font-mono text-zinc-500 truncate">
+                                {siwcStatus.account.email}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={siwcLoading}
+                            onClick={() => void refreshSiwcStatus()}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-zinc-200 bg-white text-[11px] text-zinc-600 hover:bg-zinc-50 disabled:opacity-50"
+                          >
+                            <RefreshCw className={`w-3 h-3 ${siwcLoading ? "animate-spin" : ""}`} />
+                            刷新
+                          </button>
+                          {siwcStatus?.authenticated ? (
+                            <button
+                              type="button"
+                              disabled={siwcLoading}
+                              onClick={() => void handleSiwcLogout()}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-rose-200 bg-white text-[11px] text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                            >
+                              <LogOut className="w-3 h-3" />
+                              退出
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={siwcLoading}
+                              onClick={() => void handleSiwcStart()}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-violet-600 text-white text-[11px] font-medium hover:bg-violet-700 disabled:opacity-50"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                              登录 ChatGPT
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {siwcPending && (
+                        <div className="pt-2 border-t border-violet-200/70 space-y-2">
+                          <div className="flex items-center justify-between gap-2 text-[10.5px] text-zinc-600">
+                            <span>未自动跳转可点击手动打开：</span>
+                            <a
+                              href={siwcPending.authorize_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-violet-700 hover:underline font-medium shrink-0"
+                            >
+                              打开授权页
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </a>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              value={siwcCallbackUrl}
+                              onChange={(e) => setSiwcCallbackUrl(e.target.value)}
+                              placeholder="粘贴授权后地址栏里的完整回调 URL（http://127.0.0.1:...）"
+                              className="flex-1 min-w-0 px-2.5 py-1.5 text-[11px] font-mono border border-violet-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-violet-500"
+                            />
+                            <button
+                              type="button"
+                              disabled={siwcLoading || !siwcCallbackUrl.trim()}
+                              onClick={() => void handleSiwcComplete()}
+                              className="shrink-0 px-2.5 py-1.5 rounded-md bg-zinc-900 text-white text-[11px] font-medium hover:bg-zinc-800 disabled:opacity-50"
+                            >
+                              完成授权
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {siwcMsg && (
+                        <div
+                          className={`text-[10.5px] ${
+                            siwcMsg.includes("失败") ? "text-rose-600" : "text-violet-700"
+                          }`}
+                        >
+                          {siwcMsg}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <>
+                      <div className="space-y-1">
+                        <label className="text-[11px] text-zinc-600 flex items-center justify-between">
+                          <span className="inline-flex items-center gap-1">
+                            <Lock className="w-3 h-3 text-amber-500" />
+                            API Key
+                          </span>
+                          <span className="text-[10px] font-mono text-zinc-400">llm_api_key</span>
+                        </label>
+                        <input
+                          type={!revealSecrets ? "password" : "text"}
+                          value={apiKeyMasked ? "" : (aiConfig.llm_api_key ?? "")}
+                          placeholder={
+                            apiKeyMasked ? "••••••••（已加密保留，输入新值可覆盖）" : "sk-...（留空则读取系统环境变量）"
+                          }
+                          onChange={(e) => updateAiField("llm_api_key", e.target.value)}
+                          className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[11px] text-zinc-600 flex items-center justify-between">
+                          <span>API Base URL</span>
+                          <span className="text-[10px] font-mono text-zinc-400">llm_base_url</span>
+                        </label>
+                        <input
+                          value={aiConfig.llm_base_url ?? ""}
+                          onChange={(e) => updateAiField("llm_base_url", e.target.value)}
+                          placeholder="https://api.openai.com/v1（可选）"
+                          className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                        />
+                      </div>
+                    </>
+                  )}
                 </div>
                 <div className="grid grid-cols-3 gap-3">
                   <div className="space-y-1">
