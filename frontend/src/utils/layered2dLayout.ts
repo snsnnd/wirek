@@ -1,16 +1,18 @@
 /**
  * 2D 分层智能自动布局（面向白盒 Agent Harness 画布）：
  *
- * 解决原生 ELK 将 cap/hook 能力节点混入主干导致“一条长蛇线”的问题：
- *   1. 主干层（中间，左 → 右）：仅用非 cap/hook 边交给 ELK 分层布局（并行扇出、汇合、条件分支自然展开）；
- *   2. 上方能力层（cap 端口）：围绕每个宿主 Agent 排成紧凑对称的 2~3 列网格，
+ * 解决原生 ELK 将上下端口分支混入主干导致“一条长蛇线”的问题。
+ * 分类依据完全由端口方向驱动（零硬编码端口名）：
+ *   1. 主干边（左/右端口，left / right）：交给 ELK 做左 → 右分层布局（并行扇出、汇合、条件分支自然展开）；
+ *   2. 上方分支层（top 端口，兼容节点 flipY）：围绕每个宿主节点排成紧凑对称的 2~3 列网格，
  *      左侧卡片自动设置 flipX=true（入线口朝右指向宿主）、右侧保持 flipX=false，避免跨线遮挡；
- *   3. 下方钩子层（hook 端口）：若有钩子节点则排在宿主正下方，与上方能力层清晰分离；
+ *   3. 下方分支层（bottom 端口，兼容节点 flipY）：排在宿主节点正下方对称网格，与上方清晰分离；
  *   4. 左下孤立临时区：未连接任何边的临时/草稿节点统一收纳到底部左侧一排。
  *
- * 同时自动检测相邻宿主能力拱形之间的水平重叠并平滑向右推开，确保零重叠。
+ * 端口方向依次读取：节点自身 top_ports/bottom_ports 声明 -> portRegistry.getPortSpec(port).position。
  */
 import type { Edge, Node } from "@xyflow/react";
+import { getPortSpec } from "../registries/portRegistry";
 
 export interface LayoutResult {
   positions: Map<string, { x: number; y: number }>;
@@ -20,7 +22,7 @@ export interface LayoutResult {
 const COL_GAP = 48;
 const ROW_GAP = 54;
 const ARCH_GAP_ABOVE_OWNER = 86;
-const HOOK_GAP_BELOW_OWNER = 86;
+const ARCH_GAP_BELOW_OWNER = 86;
 const SCRATCH_GAP_BELOW = 120;
 const CLUSTER_SAFE_GAP = 48;
 
@@ -32,12 +34,22 @@ function getNodeSize(n: Node): { w: number; h: number } {
   return { w, h };
 }
 
-function isCapPort(port: string | null | undefined): boolean {
-  return port === "cap";
-}
+type EdgeAxis = "main" | "top" | "bottom";
 
-function isHookPort(port: string | null | undefined): boolean {
-  return port === "hook";
+function getEdgePortAxis(edge: Edge, sourceNode?: Node): EdgeAxis {
+  const port = String(edge.sourceHandle || "out");
+  const data = (sourceNode?.data as any) || {};
+  const flipY = Boolean(data.flipY);
+  const topPorts: string[] = Array.isArray(data.top_ports) ? data.top_ports : [];
+  const bottomPorts: string[] = Array.isArray(data.bottom_ports) ? data.bottom_ports : [];
+
+  if (topPorts.includes(port)) return flipY ? "bottom" : "top";
+  if (bottomPorts.includes(port)) return flipY ? "top" : "bottom";
+
+  const pos = getPortSpec(port).position;
+  if (pos === "top") return flipY ? "bottom" : "top";
+  if (pos === "bottom") return flipY ? "top" : "bottom";
+  return "main";
 }
 
 export async function computeLayered2DLayout(
@@ -62,11 +74,11 @@ export async function computeLayered2DLayout(
     (e) => nodeMap.has(e.source) && nodeMap.has(e.target) && e.source !== e.target
   );
 
-  // 1. 识别度数、主边与 cap/hook 归属
+  // 1. 按端口方向动态识别度数、主干边（左右端口）与垂直分支（上下端口）
   const allAdjCount = new Map<string, number>();
-  const directCapChildren = new Map<string, string[]>();
-  const directHookChildren = new Map<string, string[]>();
-  const incomingCapOrHook = new Set<string>();
+  const directTopChildren = new Map<string, string[]>();
+  const directBottomChildren = new Map<string, string[]>();
+  const incomingVerticalBranch = new Set<string>();
   const outAllAdj = new Map<string, string[]>();
   const mainEdges: Edge[] = [];
 
@@ -77,16 +89,17 @@ export async function computeLayered2DLayout(
     allList.push(e.target);
     outAllAdj.set(e.source, allList);
 
-    if (isCapPort(e.sourceHandle)) {
-      const list = directCapChildren.get(e.source) || [];
+    const axis = getEdgePortAxis(e, nodeMap.get(e.source));
+    if (axis === "top") {
+      const list = directTopChildren.get(e.source) || [];
       if (!list.includes(e.target)) list.push(e.target);
-      directCapChildren.set(e.source, list);
-      incomingCapOrHook.add(e.target);
-    } else if (isHookPort(e.sourceHandle)) {
-      const list = directHookChildren.get(e.source) || [];
+      directTopChildren.set(e.source, list);
+      incomingVerticalBranch.add(e.target);
+    } else if (axis === "bottom") {
+      const list = directBottomChildren.get(e.source) || [];
       if (!list.includes(e.target)) list.push(e.target);
-      directHookChildren.set(e.source, list);
-      incomingCapOrHook.add(e.target);
+      directBottomChildren.set(e.source, list);
+      incomingVerticalBranch.add(e.target);
     } else {
       mainEdges.push(e);
     }
@@ -98,21 +111,20 @@ export async function computeLayered2DLayout(
     .map((n) => n.id);
   const isolatedSet = new Set(isolatedIds);
 
-  // 收集从 cap / hook 出发且只服务于该宿主的子树（含 kit -> tool1 -> tool2 渐进解锁链）
-  const capOwnerMap = new Map<string, string>(); // nodeId -> ownerId
-  const capClusters = new Map<string, string[]>(); // ownerId -> nodeIds[]
-  const hookClusters = new Map<string, string[]>(); // ownerId -> nodeIds[]
+  // 收集从上下端口出发、且仅服务于该宿主的子树（含渐进解锁串联链）
+  const topClusters = new Map<string, string[]>();
+  const bottomClusters = new Map<string, string[]>();
   const assignedSubNodes = new Set<string>();
 
   const ownerNodes = nodes.filter(
-    (n) => (directCapChildren.has(n.id) || directHookChildren.has(n.id)) && !incomingCapOrHook.has(n.id)
+    (n) => (directTopChildren.has(n.id) || directBottomChildren.has(n.id)) && !incomingVerticalBranch.has(n.id)
   );
 
-  // 判断某节点是否属于主干（非 cap/hook 根）
-  const nonCapRoots = new Set<string>();
+  // 判断某节点是否属于主干（非上下分支根）
+  const mainRoots = new Set<string>();
   for (const n of nodes) {
-    if (!isolatedSet.has(n.id) && !incomingCapOrHook.has(n.id)) {
-      nonCapRoots.add(n.id);
+    if (!isolatedSet.has(n.id) && !incomingVerticalBranch.has(n.id)) {
+      mainRoots.add(n.id);
     }
   }
 
@@ -122,13 +134,12 @@ export async function computeLayered2DLayout(
     const seen = new Set<string>([ownerId]);
     while (queue.length > 0) {
       const cur = queue.shift()!;
-      if (seen.has(cur) || assignedSubNodes.has(cur) || nonCapRoots.has(cur)) continue;
+      if (seen.has(cur) || assignedSubNodes.has(cur) || mainRoots.has(cur)) continue;
       seen.add(cur);
       assignedSubNodes.add(cur);
-      capOwnerMap.set(cur, ownerId);
       collected.push(cur);
       for (const nxt of outAllAdj.get(cur) || []) {
-        if (!seen.has(nxt) && !nonCapRoots.has(nxt)) {
+        if (!seen.has(nxt) && !mainRoots.has(nxt)) {
           queue.push(nxt);
         }
       }
@@ -139,11 +150,11 @@ export async function computeLayered2DLayout(
   };
 
   for (const owner of ownerNodes) {
-    if (directCapChildren.has(owner.id)) {
-      collectCluster(directCapChildren.get(owner.id)!, owner.id, capClusters);
+    if (directTopChildren.has(owner.id)) {
+      collectCluster(directTopChildren.get(owner.id)!, owner.id, topClusters);
     }
-    if (directHookChildren.has(owner.id)) {
-      collectCluster(directHookChildren.get(owner.id)!, owner.id, hookClusters);
+    if (directBottomChildren.has(owner.id)) {
+      collectCluster(directBottomChildren.get(owner.id)!, owner.id, bottomClusters);
     }
   }
 
@@ -250,22 +261,27 @@ export async function computeLayered2DLayout(
   const ownerArchRanges: Array<{ ownerId: string; centerX: number; left: number; right: number; totalW: number }> = [];
 
   const sortedOwners = mainNodes
-    .filter((n) => capClusters.has(n.id) && positions.has(n.id))
+    .filter((n) => (topClusters.has(n.id) || bottomClusters.has(n.id)) && positions.has(n.id))
     .sort((a, b) => positions.get(a.id)!.x - positions.get(b.id)!.x);
 
   for (const owner of sortedOwners) {
-    const ids = capClusters.get(owner.id)!;
-    const b = clusterBounds(ids);
+    const topIds = topClusters.get(owner.id) || [];
+    const botIds = bottomClusters.get(owner.id) || [];
+    const topB = topIds.length > 0 ? clusterBounds(topIds) : null;
+    const botB = botIds.length > 0 ? clusterBounds(botIds) : null;
     const op = positions.get(owner.id)!;
     const osz = sizeMap.get(owner.id)!;
     const cx = op.x + osz.w / 2;
-    maxTopNeeded = Math.max(maxTopNeeded, b.totalH + ARCH_GAP_ABOVE_OWNER);
+    if (topB) {
+      maxTopNeeded = Math.max(maxTopNeeded, topB.totalH + ARCH_GAP_ABOVE_OWNER);
+    }
+    const maxW = Math.max(topB?.totalW || 0, botB?.totalW || 0);
     ownerArchRanges.push({
       ownerId: owner.id,
       centerX: cx,
-      left: cx - b.totalW / 2,
-      right: cx + b.totalW / 2,
-      totalW: b.totalW,
+      left: cx - maxW / 2,
+      right: cx + maxW / 2,
+      totalW: maxW,
     });
   }
 
@@ -315,7 +331,7 @@ export async function computeLayered2DLayout(
     const startX = ownerCenterX - b.totalW / 2;
     const baseY = above
       ? op.y - ARCH_GAP_ABOVE_OWNER - b.totalH
-      : op.y + osz.h + HOOK_GAP_BELOW_OWNER;
+      : op.y + osz.h + ARCH_GAP_BELOW_OWNER;
 
     ids.forEach((id, idx) => {
       const row = Math.floor(idx / b.cols);
@@ -336,10 +352,10 @@ export async function computeLayered2DLayout(
     });
   };
 
-  for (const [ownerId, ids] of capClusters.entries()) {
+  for (const [ownerId, ids] of topClusters.entries()) {
     placeArch(ownerId, ids, true);
   }
-  for (const [ownerId, ids] of hookClusters.entries()) {
+  for (const [ownerId, ids] of bottomClusters.entries()) {
     placeArch(ownerId, ids, false);
   }
 
