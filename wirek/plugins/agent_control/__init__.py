@@ -462,6 +462,19 @@ class AgentControlRunStep(StepPlugin):
         if launch_argv and not Path(launch_argv[0]).is_file():
             resolved_bin = shutil.which(launch_argv[0])
             if resolved_bin:
+                # Windows npm .CMD 包装脚本会导致 cmd.exe 解析 < > | & 特殊字符；若直指原生 .exe 则直接绕过
+                if os.name == "nt" and resolved_bin.lower().endswith((".cmd", ".bat")):
+                    try:
+                        cmd_txt = Path(resolved_bin).read_text(encoding="utf-8", errors="ignore")
+                        dp0 = str(Path(resolved_bin).parent)
+                        import re as _re
+                        m_exe = _re.search(r'"%dp0%[\\/]([^"]+\.exe)"\s+%\*', cmd_txt, _re.IGNORECASE)
+                        if m_exe:
+                            cand_exe = Path(dp0) / m_exe.group(1)
+                            if cand_exe.is_file():
+                                resolved_bin = str(cand_exe)
+                    except Exception:
+                        pass
                 launch_argv[0] = resolved_bin
         proc = subprocess.Popen(launch_argv, **popen_kwargs)
 

@@ -124,9 +124,9 @@ def build_agent_spec(
 
     if kind == "claude":
         if plain_fallback:
-            argv = ["claude", "-p", prompt]
+            argv = ["claude", "-p"]
         else:
-            argv = ["claude", "-p", prompt, "--output-format", "stream-json", "--verbose"]
+            argv = ["claude", "-p", "--output-format", "stream-json", "--verbose"]
         if resume_id:
             argv.extend(["--resume", resume_id])
         if model:
@@ -138,7 +138,8 @@ def build_agent_spec(
         if mcp_config_path:
             argv.extend(["--mcp-config", mcp_config_path])
         argv.extend(extras)
-        return AgentCliSpec(argv=argv, stdin_text=None, binary=argv[0], streaming=not plain_fallback)
+        # 通过 stdin 传入 prompt，避免 Windows cmd.exe 解析 < > | & 及命令行长度限制
+        return AgentCliSpec(argv=argv, stdin_text=prompt, binary=argv[0], streaming=not plain_fallback)
 
     if kind in ("gemini", "antigravity"):
         if plain_fallback:
