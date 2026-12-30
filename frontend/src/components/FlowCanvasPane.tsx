@@ -1044,6 +1044,59 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         setVarsDraft(JSON.stringify({ ...(flowDoc?.vars || {}), ...nextVarsOv }, null, 2));
         setVarsError("");
         const msgs = Array.isArray(detail.messages) ? detail.messages : [];
+        const extractSessionTrace = (list: any[]) => {
+          const thinking: string[] = [];
+          const actions: Array<{ id?: string; tool: string; input?: any; output?: string; is_error?: boolean }> = [];
+          const trace: Array<{ type: "thinking" | "action" | "text"; text?: string; action?: any }> = [];
+          const actionById = new Map<string, { id?: string; tool: string; input?: any; output?: string; is_error?: boolean }>();
+          for (const m of list) {
+            if (!m || typeof m !== "object") continue;
+            const role = String(m.role || "");
+            if (role === "assistant") {
+              if (m.thinking && String(m.thinking).trim()) {
+                const th = String(m.thinking).trim();
+                thinking.push(th);
+                trace.push({ type: "thinking", text: th });
+              }
+              const tcs = Array.isArray(m.tool_calls) ? m.tool_calls : [];
+              for (const tc of tcs) {
+                const name = String(tc?.name || tc?.function?.name || "tool");
+                const rawArgs = tc?.arguments ?? tc?.function?.arguments ?? {};
+                let inputObj = rawArgs;
+                if (typeof rawArgs === "string") {
+                  try {
+                    inputObj = JSON.parse(rawArgs);
+                  } catch {
+                    inputObj = rawArgs;
+                  }
+                }
+                const act = { id: tc?.id ? String(tc.id) : undefined, tool: name, input: inputObj };
+                actions.push(act);
+                trace.push({ type: "action", action: act });
+                if (act.id) actionById.set(act.id, act);
+              }
+            } else if (role === "tool") {
+              const outStr = typeof m.content === "string" ? m.content : JSON.stringify(m.content ?? "");
+              const tid = m.tool_call_id ? String(m.tool_call_id) : "";
+              const targetAct = tid ? actionById.get(tid) : undefined;
+              const isErr = /"ok"\s*:\s*false|"error"\s*:/i.test(outStr.slice(0, 200));
+              if (targetAct) {
+                targetAct.output = outStr.length > 4000 ? `${outStr.slice(0, 4000)}…` : outStr;
+                if (isErr) targetAct.is_error = true;
+              } else {
+                const act = {
+                  tool: String(m.name || "tool"),
+                  output: outStr.length > 4000 ? `${outStr.slice(0, 4000)}…` : outStr,
+                  is_error: isErr,
+                };
+                actions.push(act);
+                trace.push({ type: "action", action: act });
+              }
+            }
+          }
+          return { thinking, actions, trace };
+        };
+        const mainTrace = extractSessionTrace(msgs);
         const lastAssistant = [...msgs]
           .reverse()
           .find((m: any) => m?.role === "assistant" && m?.content !== undefined && m?.content !== null);
@@ -1075,9 +1128,9 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
             model: "",
             text: assistantText,
             data: null,
-            thinking: [],
-            actions: [],
-            trace: [],
+            thinking: mainTrace.thinking,
+            actions: mainTrace.actions,
+            trace: mainTrace.trace,
             turns: detail.turns || 0,
             stop_reason: "",
             usage: detail.usage || {},
@@ -1109,6 +1162,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
             .getHarnessSession(projectId, cid)
             .then((cDetail) => {
               const cMsgs = Array.isArray(cDetail.messages) ? cDetail.messages : [];
+              const cTrace = extractSessionTrace(cMsgs);
               const cLastAssistant = [...cMsgs]
                 .reverse()
                 .find((m: any) => m?.role === "assistant" && m?.content !== undefined && m?.content !== null);
@@ -1140,9 +1194,9 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                   model: "",
                   text: cText,
                   data: null,
-                  thinking: [],
-                  actions: [],
-                  trace: [],
+                  thinking: cTrace.thinking,
+                  actions: cTrace.actions,
+                  trace: cTrace.trace,
                   turns: cDetail.turns || 0,
                   stop_reason: "",
                   usage: cDetail.usage || {},
