@@ -30,6 +30,8 @@ nodes:
       prompt: "{{task}}"
       max_turns: 24
       max_tokens: 4096
+      auto_compact_tokens: 48000
+      keep_recent: 12
       max_tool_output_chars: 12000
   - id: t_list
     action: fs.list
@@ -42,7 +44,8 @@ nodes:
     label: 搜索代码
     params:
       pattern: "{{ai:检索关键词或正则}}"
-      include: "{{ai:可选文件名过滤如 *.py}}"
+      path: "{{ai:可选子目录如 web/src，默认 .}}"
+      include: "{{ai:可选文件名或路径通配如 *.py 或 web/src/*.ts}}"
   - id: t_read
     action: fs.read
     label: 读取文件

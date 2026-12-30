@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -45,6 +46,54 @@ def _extract_json_from_text(text: str) -> Any:
     return None
 
 
+def _format_tool_output_for_model(tname: str, res_obj: Any) -> str:
+    """将工具结果格式化为紧凑、可读、无双重 JSON 转义的文本，避免 Artifact 套娃与行号失真。"""
+    if isinstance(res_obj, str):
+        return res_obj
+    if isinstance(res_obj, dict):
+        if (
+            tname == "harness_read_artifact"
+            and res_obj.get("ok")
+            and isinstance(res_obj.get("content"), str)
+            and res_obj.get("artifact_id")
+        ):
+            trunc = ", truncated" if res_obj.get("truncated") else ""
+            nxt = f", next_start_line={res_obj['next_start_line']}" if res_obj.get("next_start_line") else ""
+            header = (
+                f"[Artifact {res_obj['artifact_id']} "
+                f"lines {res_obj.get('start_line', 1)}-{res_obj.get('end_line', 1)}/"
+                f"{res_obj.get('total_lines', 1)}{trunc}{nxt}]"
+            )
+            return f"{header}\n{res_obj['content']}"
+        if (
+            isinstance(res_obj.get("content"), str)
+            and res_obj.get("path")
+            and "start_line" in res_obj
+            and "total_lines" in res_obj
+            and not res_obj.get("unchanged")
+        ):
+            trunc = ", truncated" if res_obj.get("truncated") else ""
+            header = (
+                f"[File {res_obj['path']} "
+                f"lines {res_obj.get('start_line', 1)}-{res_obj.get('end_line', 1)}/"
+                f"{res_obj.get('total_lines', 1)}{trunc}]"
+            )
+            return f"{header}\n{res_obj['content']}"
+        if isinstance(res_obj.get("matches"), list) and "pattern" in res_obj and not res_obj.get("artifact_id"):
+            matches = res_obj["matches"]
+            lines = [f"[grep '{res_obj['pattern']}': {res_obj.get('count', len(matches))} matches]"]
+            for m in matches:
+                if isinstance(m, dict) and "path" in m and "line" in m:
+                    lines.append(f"{m['path']}:{m['line']}: {m.get('text', '')}")
+                else:
+                    lines.append(json.dumps(m, ensure_ascii=False, default=str))
+            return "\n".join(lines)
+    return json.dumps(res_obj, ensure_ascii=False, default=str)
+
+
+_NO_SPILL_TOOLS = frozenset({"harness_read_artifact", "harness_search_artifact"})
+
+
 class AgentRuntime:
     """图原生白盒 Agent 循环执行器。"""
 
@@ -81,11 +130,12 @@ class AgentRuntime:
         )
         graph = getattr(ctx, "graph", {}) if ctx is not None else {}
         self.cap_runtime.bind_from_context_and_graph(owner_node_id, graph)
-        self.artifact_dir = (
-            resolve_harness_storage_dir(root_dir, project_id)
-            / "artifacts"
-            / str(hctx.get("session_id") or "default")
-        )
+        meta = hctx.get("meta") if isinstance(hctx.get("meta"), dict) else {}
+        sid = str(hctx.get("session_id") or "default")
+        if meta.get("persisted") and not meta.get("readonly"):
+            self.artifact_dir = resolve_harness_storage_dir(root_dir, project_id) / "artifacts" / sid
+        else:
+            self.artifact_dir = Path(tempfile.gettempdir()) / "wirek_harness_artifacts" / sid
         vars_map = getattr(ctx, "vars", None) if ctx is not None else None
         ws_ctx = str((vars_map or {}).get("_workspace_context") or "").strip() if isinstance(vars_map, dict) else ""
         self._workspace_sys_block: dict[str, Any] | None = (
@@ -181,6 +231,7 @@ class AgentRuntime:
         parsed_data: Any = None
         stop_reason = ""
         recent_error_sigs: list[str] = []
+        identical_call_counts: dict[str, int] = {}
         artifact_read_counts: dict[str, int] = {}
         schema_repairs = 0
         converged = False
@@ -225,6 +276,9 @@ class AgentRuntime:
                 )
                 if cmp_res["compacted"]:
                     hooks_log.append({"event": "auto_compact", "turn": turn_idx, **cmp_res})
+                    vars_map = getattr(self.ctx, "vars", None) if self.ctx is not None else None
+                    if isinstance(vars_map, dict) and isinstance(vars_map.get("_fs_read_cache"), dict):
+                        vars_map["_fs_read_cache"].clear()
 
             # 2. before_model 钩子链
             ok_bm, reason_bm, _ = self.cap_runtime.run_hooks(
@@ -446,7 +500,7 @@ class AgentRuntime:
                         tname, targs, allowed=allowed, blocked=blocked
                     )
 
-                raw_out = res_obj if isinstance(res_obj, str) else json.dumps(res_obj, ensure_ascii=False, default=str)
+                raw_out = _format_tool_output_for_model(tname, res_obj)
                 if unlocked_list:
                     raw_out += f"\n[已自动解锁下游能力: {', '.join(unlocked_list)}]"
 
@@ -464,12 +518,16 @@ class AgentRuntime:
                     if isinstance(patch_after.get("modified_output"), str):
                         raw_out = patch_after["modified_output"]
 
-                spilled = spill_tool_output_if_needed(
-                    self.hctx,
-                    tool_name=tname,
-                    raw_output=raw_out,
-                    max_inline_chars=max_tool_chars,
-                    artifact_dir=self.artifact_dir,
+                spilled = (
+                    raw_out
+                    if tname in _NO_SPILL_TOOLS
+                    else spill_tool_output_if_needed(
+                        self.hctx,
+                        tool_name=tname,
+                        raw_output=raw_out,
+                        max_inline_chars=max_tool_chars,
+                        artifact_dir=self.artifact_dir,
+                    )
                 )
                 self._emit_stream({
                     "event": "action_end",
@@ -494,8 +552,9 @@ class AgentRuntime:
             else:
                 results = [_run_one_tool(item) for item in indexed]
 
-            # 写回工具消息 + 死循环检测
+            # 写回工具消息 + 死循环检测（同时覆盖连续失败与重复相同参数的空转调用）
             stuck_detected = False
+            repeat_loop_info: tuple[str, int] | None = None
             artifact_loop_id = ""
             for r in results:
                 self.hctx["messages"].append({
@@ -511,8 +570,12 @@ class AgentRuntime:
                         artifact_read_counts[aid] = artifact_read_counts.get(aid, 0) + 1
                         if artifact_read_counts[aid] >= 3:
                             artifact_loop_id = aid
+                sig = f"{r['name']}:{json.dumps(r['args'], sort_keys=True, ensure_ascii=False, default=str)}"
+                if r["name"] not in ("harness_read_artifact", "harness_search_artifact"):
+                    identical_call_counts[sig] = identical_call_counts.get(sig, 0) + 1
+                    if identical_call_counts[sig] >= 3:
+                        repeat_loop_info = (r["name"], identical_call_counts[sig])
                 if not r["ok"]:
-                    sig = f"{r['name']}:{json.dumps(r['args'], sort_keys=True, ensure_ascii=False, default=str)}"
                     recent_error_sigs.append(sig)
                     if len(recent_error_sigs) >= 3 and len(set(recent_error_sigs[-3:])) == 1:
                         stuck_detected = True
@@ -524,10 +587,24 @@ class AgentRuntime:
                     "role": "user",
                     "content": "[系统提示] 检测到连续 3 次以相同参数调用工具均失败，请改变思路或直接总结当前受阻原因，勿重复相同调用。",
                 })
+            elif repeat_loop_info is not None:
+                rname, rcnt = repeat_loop_info
+                self.hctx["messages"].append({
+                    "role": "user",
+                    "content": (
+                        f"[系统提示] 检测到你已以完全相同的参数重复调用 `{rname}` 达 {rcnt} 次，"
+                        "工具返回值不会改变。请立即停止重复调用，更换搜索词/子目录，或直接基于已读信息输出最终报告。"
+                    ),
+                })
             elif artifact_loop_id:
                 self.hctx["messages"].append({
                     "role": "user",
                     "content": f"[系统提示] 检测到你已重复读取 Artifact `{artifact_loop_id}` 达 {artifact_read_counts[artifact_loop_id]} 次，请立即停止分页读取，改用精简/过滤参数（如 compact=true、actions=[...]）重新查询或直接推进任务。",
+                })
+            if max_turns >= 6 and turn_idx == max_turns - 2:
+                self.hctx["messages"].append({
+                    "role": "user",
+                    "content": "[系统提示] 剩余执行轮数仅剩 2 轮。请停止继续扩展调研，立即完成必要收尾并输出最终结论。",
                 })
 
             turn_blocked = sum(1 for h in hooks_log[turn_hooks_before:] if h.get("allowed") is False)
@@ -618,6 +695,9 @@ class AgentRuntime:
             )
             if cmp_res["compacted"]:
                 hooks_log.append({"event": "auto_compact", "turn": turn_idx, **cmp_res})
+                vars_map = getattr(self.ctx, "vars", None) if self.ctx is not None else None
+                if isinstance(vars_map, dict) and isinstance(vars_map.get("_fs_read_cache"), dict):
+                    vars_map["_fs_read_cache"].clear()
 
         ok_bm, reason_bm, _ = self.cap_runtime.run_hooks(
             "before_model",
@@ -843,7 +923,7 @@ class AgentRuntime:
                     tname, targs, allowed=allowed, blocked=blocked
                 )
 
-            raw_out = res_obj if isinstance(res_obj, str) else json.dumps(res_obj, ensure_ascii=False, default=str)
+            raw_out = _format_tool_output_for_model(tname, res_obj)
             if unlocked_list:
                 raw_out += f"\n[已自动解锁下游能力: {', '.join(unlocked_list)}]"
 
@@ -861,12 +941,16 @@ class AgentRuntime:
                 if isinstance(patch_after.get("modified_output"), str):
                     raw_out = patch_after["modified_output"]
 
-            spilled = spill_tool_output_if_needed(
-                self.hctx,
-                tool_name=tname,
-                raw_output=raw_out,
-                max_inline_chars=max_tool_chars,
-                artifact_dir=self.artifact_dir,
+            spilled = (
+                raw_out
+                if tname in _NO_SPILL_TOOLS
+                else spill_tool_output_if_needed(
+                    self.hctx,
+                    tool_name=tname,
+                    raw_output=raw_out,
+                    max_inline_chars=max_tool_chars,
+                    artifact_dir=self.artifact_dir,
+                )
             )
             self._emit_stream({
                 "event": "action_end",

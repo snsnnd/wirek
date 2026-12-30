@@ -77,15 +77,18 @@ def _is_ignored(rel_posix: str, name: str, is_dir: bool, gi_patterns: list[str])
     if any(p in _DEFAULT_IGNORE_DIRS for p in parts[:-1]):
         return True
     for raw in gi_patterns:
-        pat = raw.rstrip("/")
+        pat = raw.strip().rstrip("/")
         if raw.endswith("/") and not is_dir:
             continue
-        if "/" in pat.lstrip("/"):
-            clean_pat = pat.lstrip("/")
+        anchored = pat.startswith("/")
+        clean_pat = pat.lstrip("/")
+        if not clean_pat:
+            continue
+        if anchored or "/" in clean_pat:
             if fnmatch.fnmatch(rel_posix, clean_pat) or rel_posix.startswith(clean_pat + "/"):
                 return True
         else:
-            if fnmatch.fnmatch(name, pat):
+            if fnmatch.fnmatch(name, clean_pat):
                 return True
     return False
 
@@ -916,15 +919,18 @@ class FsGrepStep(StepPlugin):
                     files.append(fp)
 
         for fp in files:
-            if include_glob and not fnmatch.fnmatch(fp.name, include_glob):
-                continue
+            rel = fp.relative_to(root).as_posix()
+            if include_glob:
+                norm_glob = include_glob.replace("\\", "/")
+                target_str = rel if "/" in norm_glob else fp.name
+                if not fnmatch.fnmatch(target_str, norm_glob):
+                    continue
             try:
                 if fp.stat().st_size > 2 * 1024 * 1024:
                     continue
                 content = fp.read_text(encoding="utf-8", errors="ignore")
             except Exception:
                 continue
-            rel = fp.relative_to(root).as_posix()
             for lineno, line in enumerate(content.splitlines(), start=1):
                 if rx.search(line):
                     matches.append({"path": rel, "line": lineno, "text": line[:240]})

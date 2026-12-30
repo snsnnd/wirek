@@ -866,7 +866,10 @@ class CapabilityGraphRuntime:
             if len(matches) < max_matches:
                 lo = max(0, idx - ctx_lines)
                 hi = min(len(lines), idx + ctx_lines + 1)
-                snippet = "\n".join(f"{j + 1}: {lines[j]}" for j in range(lo, hi))
+                snippet = "\n".join(
+                    f"{j + 1}: {lines[j][:240] + ('...' if len(lines[j]) > 240 else '')}"
+                    for j in range(lo, hi)
+                )
                 matches.append({"line": idx + 1, "snippet": snippet})
 
         return True, {
@@ -890,16 +893,35 @@ class CapabilityGraphRuntime:
             return False, {"ok": False, "error": f"Artifact 文件不存在: {art_id}"}, []
         start = max(1, int(targs.get("start_line") or 1))
         end = max(start, int(targs.get("end_line") or (start + 119)))
+        max_chars = max(500, min(16000, int(targs.get("max_chars") or 8000)))
         lines = fp.read_text(encoding="utf-8", errors="replace").splitlines()
         sliced = lines[start - 1 : end]
-        return True, {
+        text = "\n".join(sliced)
+        truncated = False
+        next_start_line: int | None = None
+        if len(text) > max_chars:
+            text = text[:max_chars]
+            truncated = True
+            consumed = text.count("\n") + 1
+            actual_end = min(len(lines), start + consumed - 1)
+            if actual_end < len(lines):
+                next_start_line = actual_end + 1
+        else:
+            actual_end = min(end, len(lines))
+            if actual_end < len(lines):
+                next_start_line = actual_end + 1
+        res: dict[str, Any] = {
             "ok": True,
             "artifact_id": art_id,
             "start_line": start,
-            "end_line": min(end, len(lines)),
+            "end_line": actual_end,
             "total_lines": len(lines),
-            "content": "\n".join(sliced),
-        }, []
+            "truncated": truncated,
+            "content": text,
+        }
+        if next_start_line is not None:
+            res["next_start_line"] = next_start_line
+        return True, res, []
 
     def _emit_node_progress(
         self,
