@@ -5,6 +5,8 @@ mode: once
 vars:
   workspace_dir: "."
   draft_report: ""
+  critic_session_id: ""
+  parent_session_id: ""
 nodes:
   - id: ws
     action: workspace.open
@@ -15,7 +17,11 @@ nodes:
     action: harness.context
     label: 复核独立上下文
     params:
-      persist: false
+      session_id: "{{critic_session_id}}"
+      parent_session_id: "{{parent_session_id}}"
+      role_label: 只读复核官
+      persist: true
+      reset_messages: true
       compact: true
   - id: critic
     action: harness.agent

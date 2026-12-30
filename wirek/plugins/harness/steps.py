@@ -330,6 +330,18 @@ class HarnessContextStep(StepPlugin):
                 "title": "会话 ID (可选，填写后自动读写 .harness/sessions/ 独立 JSON)",
                 "default": "",
             },
+            "parent_session_id": {
+                "type": "string",
+                "title": "父会话 ID (可选，子流程挂载到根会话下显示为树形子会话)",
+                "default": "",
+                "x_advanced": True,
+            },
+            "role_label": {
+                "type": "string",
+                "title": "子会话角色名称 (可选，如「只读复核官」)",
+                "default": "",
+                "x_advanced": True,
+            },
             "persist": {
                 "type": "boolean",
                 "title": "自动保存为会话记录（未填写 session_id 时每次运行创建新会话）",
@@ -395,7 +407,7 @@ class HarnessContextStep(StepPlugin):
                 hctx = disk_ctx
                 loaded_from_disk = True
             else:
-                hctx = _resolve_context_input(raw_ctx_arg, ctx)
+                hctx = normalize_context(None)
                 hctx["session_id"] = req_sid
         else:
             # persist=true 且未指定 session_id / 显式 context 时始终创建一个全新会话，
@@ -419,10 +431,20 @@ class HarnessContextStep(StepPlugin):
 
         if bool(params.get("reset_messages")):
             hctx["messages"] = []
+            meta = hctx.setdefault("meta", {})
+            meta["turns"] = 0
+            meta["compactions"] = 0
+            meta["usage"] = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "cached_tokens": 0}
 
         flow_id = str((vars_map or {}).get("flow_id") or "") if isinstance(vars_map, dict) else ""
         if flow_id:
             hctx.setdefault("meta", {})["flow_id"] = flow_id
+        parent_sid = str(params.get("parent_session_id") or "").strip()
+        if parent_sid and parent_sid != hctx.get("session_id"):
+            hctx.setdefault("meta", {})["parent_session_id"] = parent_sid
+        role_label = str(params.get("role_label") or "").strip()
+        if role_label:
+            hctx.setdefault("meta", {})["role_label"] = role_label
 
         # Context 仅负责会话记忆读写、窗口压缩与共享能力绑定；角色规则与任务输入统一归属下游 Agent / Model
 

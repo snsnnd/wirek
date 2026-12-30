@@ -222,6 +222,8 @@ export interface HarnessSessionSummary {
   messages_count: number;
   turns: number;
   flow_id?: string;
+  parent_session_id?: string;
+  role_label?: string;
   usage?: Record<string, any>;
   updated_at?: string;
   mtime?: number;
@@ -332,9 +334,9 @@ export const api = {
       `/api/projects/${encodeURIComponent(pid)}/harness/sessions/${encodeURIComponent(sessionId)}`,
       { method: "PUT", body: JSON.stringify({ new_id: newId }) }
     ),
-  deleteHarnessSession: (pid: string, sessionId: string) =>
+  deleteHarnessSession: (pid: string, sessionId: string, cascade = true) =>
     req<{ ok: boolean; session_id: string }>(
-      `/api/projects/${encodeURIComponent(pid)}/harness/sessions/${encodeURIComponent(sessionId)}`,
+      `/api/projects/${encodeURIComponent(pid)}/harness/sessions/${encodeURIComponent(sessionId)}${cascade ? "?cascade=true" : ""}`,
       { method: "DELETE" }
     ),
   renameItem: (pid: string, kind: "flow" | "script" | "env", oldId: string, newId: string) =>

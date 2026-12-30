@@ -599,8 +599,15 @@ export function App() {
         await api.deleteEnv(projectId, id);
         if (activeEnv === id) setActiveEnv("");
       } else if (kind === "session") {
-        if (!window.confirm(`确定删除会话记录 ${id} 吗？此操作会删除本地会话文件且不可恢复。`)) return;
-        await api.deleteHarnessSession(projectId, id);
+        const childCount = (tree?.harness_sessions || []).filter(
+          (s) => String(s.parent_session_id || "").trim() === id
+        ).length;
+        const msg =
+          childCount > 0
+            ? `确定删除会话记录 ${id} 及其 ${childCount} 个子会话吗？此操作会删除本地会话文件且不可恢复。`
+            : `确定删除会话记录 ${id} 吗？此操作会删除本地会话文件且不可恢复。`;
+        if (!window.confirm(msg)) return;
+        await api.deleteHarnessSession(projectId, id, true);
       }
       closeTab(`${kind}:${id}`, true);
       await loadWorkspace(projectId, false);

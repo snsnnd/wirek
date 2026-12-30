@@ -989,11 +989,79 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
             n.id === target.id ? { ...n, data: { ...n.data, status: "ok" } } : n
           )
         );
+        // 同步回填挂载在当前根会话下的子会话输出到对应的 control.call_flow 节点
+        const childSessions = (harnessSessions || []).filter(
+          (ch) => String(ch.parent_session_id || "").trim() === sid && ch.flow_id
+        );
+        for (const ch of childSessions) {
+          const callNode = nodes.find(
+            (n) =>
+              n.data.action === "control.call_flow" &&
+              String(n.data.params?.flow_id || "").trim() === String(ch.flow_id || "").trim()
+          );
+          if (!callNode) continue;
+          const cid = ch.session_id || ch.id;
+          api
+            .getHarnessSession(projectId, cid)
+            .then((cDetail) => {
+              const cMsgs = Array.isArray(cDetail.messages) ? cDetail.messages : [];
+              const cLastAssistant = [...cMsgs]
+                .reverse()
+                .find((m: any) => m?.role === "assistant" && m?.content !== undefined && m?.content !== null);
+              const cText =
+                cLastAssistant && typeof cLastAssistant.content === "string"
+                  ? cLastAssistant.content
+                  : cLastAssistant
+                    ? JSON.stringify(cLastAssistant.content, null, 2)
+                    : "";
+              const cContext = cDetail.context || {
+                schema: "harness.context.v2",
+                session_id: cDetail.session_id,
+                system: cDetail.system || [],
+                messages: cMsgs,
+                artifacts: cDetail.artifacts || {},
+                capabilities: cDetail.capabilities || {},
+                meta: { turns: cDetail.turns || 0, usage: cDetail.usage || {} },
+              };
+              const cStep = {
+                node_id: callNode.id,
+                action: callNode.data.action,
+                label: callNode.data.label || ch.role_label || callNode.data.action,
+                ok: true,
+                duration_ms: 0,
+                actual: {
+                  harness: `harness.session/${cDetail.session_id}`,
+                  session_id: cDetail.session_id,
+                  provider: "",
+                  model: "",
+                  text: cText,
+                  data: null,
+                  thinking: [],
+                  actions: [],
+                  trace: [],
+                  turns: cDetail.turns || 0,
+                  stop_reason: "",
+                  usage: cDetail.usage || {},
+                  budget_state: {},
+                  hooks_log: [],
+                  context: cContext,
+                  flow_id: cDetail.flow_id || ch.flow_id,
+                },
+              };
+              setNodeOutputs((prev) => ({ ...prev, [callNode.id]: cStep }));
+              setNodes((nds) =>
+                nds.map((n) =>
+                  n.id === callNode.id ? { ...n, data: { ...n.data, status: "ok" } } : n
+                )
+              );
+            })
+            .catch(() => {});
+        }
       })
       .catch(() => {
         lastLoadedHarnessSessionRef.current = "";
       });
-  }, [flowId, projectId, nodes, edges, harnessLoadRequest]);
+  }, [flowId, projectId, nodes, edges, harnessLoadRequest, harnessSessions]);
 
   // 右键资源管理器 Flow →「新开会话」：清除 Harness Agent/Model 当前对话输出，等待下一次运行创建新会话
   useEffect(() => {

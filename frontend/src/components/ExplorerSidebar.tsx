@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  CornerDownRight,
   Download,
   FileCode2,
   FilePlus2,
@@ -460,11 +461,25 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
   const scriptsOpen = isExpanded("root:scripts", true);
   const envsOpen = isExpanded("root:envs", true);
   const harnessSessions: HarnessSessionSummary[] = tree?.harness_sessions || [];
-  const sessionFlowGroups = useMemo(() => {
+  const { sessionFlowGroups, rootSessionsCount, childrenByParent } = useMemo(() => {
     const flowNameMap = new Map<string, string>();
     for (const f of tree?.flows || []) flowNameMap.set(f.id, f.id);
-    const map = new Map<string, { flowId: string; flowName: string; sessions: HarnessSessionSummary[] }>();
+    const idSet = new Set(harnessSessions.map((s) => s.session_id || s.id));
+    const childMap = new Map<string, HarnessSessionSummary[]>();
+    const roots: HarnessSessionSummary[] = [];
     for (const s of harnessSessions) {
+      const pid = String(s.parent_session_id || "").trim();
+      const sid = s.session_id || s.id;
+      if (pid && pid !== sid && idSet.has(pid)) {
+        const list = childMap.get(pid) || [];
+        list.push(s);
+        childMap.set(pid, list);
+      } else {
+        roots.push(s);
+      }
+    }
+    const map = new Map<string, { flowId: string; flowName: string; sessions: HarnessSessionSummary[] }>();
+    for (const s of roots) {
       const fid = String(s.flow_id || "").trim();
       const key = fid || "__unlinked__";
       let grp = map.get(key);
@@ -474,11 +489,12 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
       }
       grp.sessions.push(s);
     }
-    return Array.from(map.values()).sort((a, b) => {
+    const groups = Array.from(map.values()).sort((a, b) => {
       if (!a.flowId && b.flowId) return 1;
       if (a.flowId && !b.flowId) return -1;
       return a.flowId.localeCompare(b.flowId);
     });
+    return { sessionFlowGroups: groups, rootSessionsCount: roots.length, childrenByParent: childMap };
   }, [harnessSessions, tree?.flows]);
 
   return (
@@ -699,7 +715,7 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
               <MessageSquare className="w-3.5 h-3.5 text-violet-500" />
               <span className="flex-1">会话记录</span>
               <span className="text-[10px] font-normal text-zinc-400">
-                {harnessSessions.length}
+                {rootSessionsCount}
               </span>
             </div>
             {sessionsOpen && (
@@ -752,31 +768,88 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
                             const sid = s.session_id || s.id;
                             const tabKey = `session:${sid}`;
                             const isActive = activeTabKey === tabKey || activeSessionId === sid;
+                            const children = childrenByParent.get(sid) || [];
+                            const childKey = `session-children:${sid}`;
+                            const childrenOpen = isExpanded(childKey, true);
                             return (
-                              <div
-                                key={sid}
-                                onClick={() => onOpenSession?.(s)}
-                                onContextMenu={(e) => openMenu(e, { type: "session", session: s })}
-                                title={`${s.title || sid}\n${s.messages_count} 条消息${s.updated_at ? ` · ${s.updated_at}` : ""}\n点击打开关联 Flow 并加载该会话记录`}
-                                style={{ paddingLeft: "36px" }}
-                                className={`group flex items-center gap-1.5 pr-2 py-1 text-[12px] cursor-pointer select-none rounded-sm transition-colors ${
-                                  isActive
-                                    ? "bg-zinc-200/75 text-zinc-900 font-medium"
-                                    : "text-zinc-700 hover:bg-zinc-100"
-                                }`}
-                              >
-                                <MessageSquare
-                                  className={`w-3.5 h-3.5 shrink-0 ${isActive ? "text-zinc-900" : "text-violet-500"}`}
-                                />
-                                <div className="min-w-0 flex-1">
-                                  <div className="truncate font-mono text-[11.5px]">{sid}</div>
-                                  {s.title && s.title !== sid && (
-                                    <div className="truncate text-[10px] text-zinc-400">{s.title}</div>
+                              <div key={sid} className="space-y-0.5">
+                                <div
+                                  onClick={() => onOpenSession?.(s)}
+                                  onContextMenu={(e) => openMenu(e, { type: "session", session: s })}
+                                  title={`${s.title || sid}\n${s.messages_count} 条消息${children.length > 0 ? ` · ${children.length} 个子会话` : ""}${s.updated_at ? ` · ${s.updated_at}` : ""}\n点击打开关联 Flow 并加载该会话记录`}
+                                  style={{ paddingLeft: children.length > 0 ? "24px" : "36px" }}
+                                  className={`group flex items-center gap-1.5 pr-2 py-1 text-[12px] cursor-pointer select-none rounded-sm transition-colors ${
+                                    isActive
+                                      ? "bg-zinc-200/75 text-zinc-900 font-medium"
+                                      : "text-zinc-700 hover:bg-zinc-100"
+                                  }`}
+                                >
+                                  {children.length > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        toggle(childKey, true);
+                                      }}
+                                      title={childrenOpen ? "收起子会话" : "展开子会话"}
+                                      className="p-0.5 -ml-1 rounded hover:bg-zinc-200/70 text-zinc-400 shrink-0"
+                                    >
+                                      {childrenOpen ? (
+                                        <ChevronDown className="w-3 h-3" />
+                                      ) : (
+                                        <ChevronRight className="w-3 h-3" />
+                                      )}
+                                    </button>
                                   )}
+                                  <MessageSquare
+                                    className={`w-3.5 h-3.5 shrink-0 ${isActive ? "text-zinc-900" : "text-violet-500"}`}
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="truncate font-mono text-[11.5px]">{sid}</div>
+                                    {s.title && s.title !== sid && (
+                                      <div className="truncate text-[10px] text-zinc-400">{s.title}</div>
+                                    )}
+                                  </div>
+                                  <span className="px-1.5 py-0 text-[10px] rounded-full bg-violet-50 text-violet-700 border border-violet-200/80 font-mono shrink-0">
+                                    {s.messages_count}
+                                  </span>
                                 </div>
-                                <span className="px-1.5 py-0 text-[10px] rounded-full bg-violet-50 text-violet-700 border border-violet-200/80 font-mono shrink-0">
-                                  {s.messages_count}
-                                </span>
+                                {children.length > 0 && childrenOpen && (
+                                  <div className="space-y-0.5">
+                                    {children.map((ch) => {
+                                      const cid = ch.session_id || ch.id;
+                                      const cTabKey = `session:${cid}`;
+                                      const cActive = activeTabKey === cTabKey || activeSessionId === cid;
+                                      const cLabel = ch.role_label || cid;
+                                      const cSub = ch.flow_id ? ch.flow_id.split("/").pop() || ch.flow_id : cid;
+                                      return (
+                                        <div
+                                          key={cid}
+                                          onClick={() => onOpenSession?.(ch)}
+                                          onContextMenu={(e) => openMenu(e, { type: "session", session: ch })}
+                                          title={`子会话: ${cid}\n关联子流程: ${ch.flow_id || "未关联"}\n${ch.turns} 轮 · ${ch.messages_count} 条消息${ch.updated_at ? ` · ${ch.updated_at}` : ""}\n点击打开子流程并加载对话`}
+                                          style={{ paddingLeft: "48px" }}
+                                          className={`group flex items-center gap-1.5 pr-2 py-1 text-[11.5px] cursor-pointer select-none rounded-sm transition-colors ${
+                                            cActive
+                                              ? "bg-zinc-200/75 text-zinc-900 font-medium"
+                                              : "text-zinc-600 hover:bg-zinc-100"
+                                          }`}
+                                        >
+                                          <CornerDownRight
+                                            className={`w-3 h-3 shrink-0 ${cActive ? "text-violet-700" : "text-zinc-400"}`}
+                                          />
+                                          <div className="min-w-0 flex-1">
+                                            <div className="truncate">{cLabel}</div>
+                                            <div className="truncate text-[9.5px] font-mono text-zinc-400">{cSub}</div>
+                                          </div>
+                                          <span className="px-1.5 py-0 text-[10px] rounded-full bg-zinc-100 text-zinc-600 border border-zinc-200/80 font-mono shrink-0">
+                                            {ch.messages_count}
+                                          </span>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
                               </div>
                             );
                           })}

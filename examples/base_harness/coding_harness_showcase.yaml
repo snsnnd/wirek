@@ -144,6 +144,8 @@ nodes:
       vars:
         workspace_dir: "{{workspace_dir}}"
         draft_report: "{{agent_out.text}}"
+        critic_session_id: "{{session_id}}__critic"
+        parent_session_id: "{{session_id}}"
   - id: deliver
     action: control.call_flow
     label: 汇总交付

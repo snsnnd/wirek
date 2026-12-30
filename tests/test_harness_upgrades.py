@@ -376,6 +376,56 @@ class TestHarnessUpgrades(unittest.TestCase):
         chk = next(s["actual"] for s in res["steps"] if s["node_id"] == "chk")
         self.assertEqual(chk, "parent_msg|ECHO:override_val")
 
+    def test_parent_child_session_metadata_and_cascade_delete(self) -> None:
+        from wirek.plugins.harness.state import (
+            delete_session,
+            list_session_summaries,
+            load_session_detail,
+        )
+
+        reg = self._reg()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            plan = {
+                "id": "parent_flow",
+                "vars": {"root_dir": str(root), "project_id": "p1"},
+                "nodes": [
+                    {
+                        "id": "ctx_root",
+                        "action": "harness.context",
+                        "params": {"session_id": "root_s", "persist": True},
+                    },
+                    {
+                        "id": "ctx_child",
+                        "action": "harness.context",
+                        "params": {
+                            "session_id": "root_s__critic",
+                            "parent_session_id": "root_s",
+                            "role_label": "只读复核官",
+                            "persist": True,
+                            "reset_messages": True,
+                        },
+                    },
+                ],
+                "edges": [{"from": "ctx_root", "to": "ctx_child", "port": "out"}],
+            }
+            res = GenericEngine(reg).run(plan)
+            self.assertTrue(res["summary"]["ok"], res)
+
+            sums = {s["session_id"]: s for s in list_session_summaries(root, "p1")}
+            self.assertIn("root_s", sums)
+            self.assertIn("root_s__critic", sums)
+            self.assertEqual(sums["root_s__critic"]["parent_session_id"], "root_s")
+            self.assertEqual(sums["root_s__critic"]["role_label"], "只读复核官")
+
+            detail = load_session_detail(root, "p1", "root_s__critic")
+            self.assertIsNotNone(detail)
+            self.assertEqual(detail["parent_session_id"], "root_s")
+            self.assertEqual(detail["role_label"], "只读复核官")
+
+            self.assertTrue(delete_session(root, "p1", "root_s", cascade_children=True))
+            self.assertEqual(list_session_summaries(root, "p1"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

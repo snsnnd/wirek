@@ -195,12 +195,12 @@ def build_harness_router(api_ctx: dict[str, Any]) -> APIRouter:
             raise HTTPException(400, str(e))
 
     @router.delete("/api/projects/{project_id}/harness/sessions/{session_id}")
-    def api_harness_session_delete(project_id: str, session_id: str):
+    def api_harness_session_delete(project_id: str, session_id: str, cascade: bool = False):
         try:
-            ok = delete_session(root_dir_fn(), project_id, session_id)
+            ok = delete_session(root_dir_fn(), project_id, session_id, cascade_children=cascade)
             if not ok:
                 raise HTTPException(404, f"会话不存在: {session_id}")
-            return {"ok": True, "session_id": session_id}
+            return {"ok": True, "session_id": session_id, "cascade": cascade}
         except HTTPException:
             raise
         except ValueError as e:

@@ -322,6 +322,8 @@ def _session_summary_from_file(fp: Path) -> dict[str, Any] | None:
         "messages_count": len(messages),
         "turns": int(meta.get("turns") or 0),
         "flow_id": str(meta.get("flow_id") or ""),
+        "parent_session_id": str(meta.get("parent_session_id") or ""),
+        "role_label": str(meta.get("role_label") or ""),
         "usage": usage,
         "updated_at": updated_at,
         "mtime": mtime,
@@ -376,6 +378,8 @@ def load_session_detail(root_dir: Path, project_id: str, session_id: str) -> dic
         "messages_count": len(ctx.get("messages") or []),
         "turns": int((ctx.get("meta") or {}).get("turns") or 0),
         "flow_id": str((ctx.get("meta") or {}).get("flow_id") or summary.get("flow_id") or ""),
+        "parent_session_id": str((ctx.get("meta") or {}).get("parent_session_id") or summary.get("parent_session_id") or ""),
+        "role_label": str((ctx.get("meta") or {}).get("role_label") or summary.get("role_label") or ""),
         "usage": (ctx.get("meta") or {}).get("usage") or {},
         "system": ctx.get("system") or [],
         "messages": ctx.get("messages") or [],
@@ -393,8 +397,14 @@ def _validate_session_name(raw: str) -> str:
     return s
 
 
-def delete_session(root_dir: Path, project_id: str, session_id: str) -> bool:
-    """删除指定 Harness 会话记录文件。"""
+def delete_session(
+    root_dir: Path,
+    project_id: str,
+    session_id: str,
+    *,
+    cascade_children: bool = False,
+) -> bool:
+    """删除指定 Harness 会话记录文件；cascade_children=True 时一并清理挂载的子会话。"""
     try:
         sid = _validate_session_name(session_id)
     except ValueError:
@@ -404,6 +414,25 @@ def delete_session(root_dir: Path, project_id: str, session_id: str) -> bool:
     if not fp.is_file():
         return False
     fp.unlink()
+    if cascade_children and base.is_dir():
+        queue = [sid]
+        visited = {sid}
+        while queue:
+            parent_id = queue.pop(0)
+            for child_fp in list(base.glob("*.json")):
+                if not child_fp.is_file():
+                    continue
+                try:
+                    raw = json.loads(child_fp.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                meta = raw.get("meta") if isinstance(raw, dict) and isinstance(raw.get("meta"), dict) else {}
+                if str(meta.get("parent_session_id") or "") == parent_id:
+                    cid = str(raw.get("session_id") or child_fp.stem)
+                    child_fp.unlink(missing_ok=True)
+                    if cid not in visited:
+                        visited.add(cid)
+                        queue.append(cid)
     return True
 
 
