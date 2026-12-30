@@ -734,6 +734,18 @@ class GenericEngine:
                     if k == "last":
                         parent_ctx.vars[k] = v
                         continue
+                    # 累计型账本变量（如 _agent_control_usage）按分支增量累加，避免并发覆盖导致预算失真
+                    if k == "_agent_control_usage" and isinstance(v, dict):
+                        base_d = base_vars.get(k) if isinstance(base_vars.get(k), dict) else {}
+                        cur_d = parent_ctx.vars.get(k) if isinstance(parent_ctx.vars.get(k), dict) else dict(base_d)
+                        merged_d = dict(cur_d)
+                        for fk, fv in v.items():
+                            if isinstance(fv, (int, float)):
+                                base_f = base_d.get(fk, 0) if isinstance(base_d.get(fk), (int, float)) else 0
+                                cur_f = cur_d.get(fk, base_f) if isinstance(cur_d.get(fk), (int, float)) else base_f
+                                merged_d[fk] = cur_f + (fv - base_f)
+                        parent_ctx.vars[k] = merged_d
+                        continue
                     if k in written_by and written_by[k][1] != v:
                         prev_idx, prev_val = written_by[k]
                         msg = f"并行分支变量冲突: '{k}' (分支 p{prev_idx + 1}={prev_val!r} vs p{b_idx + 1}={v!r})，已按分支顺序取 p{b_idx + 1}"
@@ -1346,12 +1358,13 @@ class GenericEngine:
                             next_port="pass" if ok_sub else "fail",
                         )
                 v_ctx.last_ok = res.is_ok
+                saved_val = res.output_var if res.output_var is not None else res.actual
                 if res.output_var is not None:
                     v_ctx.vars["last"] = res.output_var
-                    save_as = str(node.get("save_as") or params.get("save_as") or "").strip()
-                    if save_as:
-                        v_ctx.vars[save_as] = res.output_var
-                v_ctx.record_node_output(nid, res.output_var if res.output_var is not None else res.actual)
+                save_as = str(node.get("save_as") or params.get("save_as") or "").strip()
+                if save_as and saved_val is not None:
+                    v_ctx.vars[save_as] = saved_val
+                v_ctx.record_node_output(nid, saved_val)
                 _emit_rec(v_ctx, nid, action, label, params, res, cur_branch)
                 if not res.is_ok and on_error == "stop":
                     with state_lock:
@@ -1495,12 +1508,13 @@ class GenericEngine:
                 res.meta["retry_delays_ms"] = retry_delays_ms
 
             v_ctx.last_ok = res.is_ok
+            saved_val = res.output_var if res.output_var is not None else res.actual
             if res.output_var is not None:
                 v_ctx.vars["last"] = res.output_var
-                save_as = str(node.get("save_as") or params.get("save_as") or "").strip()
-                if save_as:
-                    v_ctx.vars[save_as] = res.output_var
-            v_ctx.record_node_output(nid, res.output_var if res.output_var is not None else res.actual)
+            save_as = str(node.get("save_as") or params.get("save_as") or "").strip()
+            if save_as and saved_val is not None:
+                v_ctx.vars[save_as] = saved_val
+            v_ctx.record_node_output(nid, saved_val)
 
             _emit_rec(v_ctx, nid, action, label, params, res, cur_branch)
 

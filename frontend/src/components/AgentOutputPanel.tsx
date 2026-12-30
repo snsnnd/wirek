@@ -1363,6 +1363,8 @@ export const AgentReplyView: React.FC<{
   templatePrompt?: string;
   onSendFollowUp?: (text: string) => void;
   onResetSession?: () => void;
+  /** Compact mode for floating/pinned popups: render only the core model reply. */
+  compact?: boolean;
 }> = ({
   data,
   onCopy,
@@ -1373,6 +1375,7 @@ export const AgentReplyView: React.FC<{
   templatePrompt,
   onSendFollowUp,
   onResetSession,
+  compact = false,
 }) => {
   const [dataOpen, setDataOpen] = useState(false);
   const [copiedSess, setCopiedSess] = useState(false);
@@ -1388,6 +1391,71 @@ export const AgentReplyView: React.FC<{
   const compactions = Number(data.context?.meta?.compactions ?? 0);
   const hasUsage = Boolean(usage && (inTok > 0 || outTok > 0 || totalTok > 0));
   const stopInfo = data.stop_reason ? STOP_REASON_LABELS[data.stop_reason] : null;
+
+  if (compact) {
+    const hasText = Boolean(data.text && data.text.trim());
+    const hasData = data.data !== null && data.data !== undefined;
+    const copyPayload = hasText
+      ? data.text || ""
+      : hasData
+        ? JSON.stringify(data.data, null, 2)
+        : "";
+    return (
+      <div className="space-y-1.5">
+        {(isRunning || data.streaming) && <LiveWorkingBanner />}
+        <div
+          data-agent-reply-compact="true"
+          className="group relative bg-white border border-zinc-200/80 rounded-lg px-2.5 py-2"
+        >
+          <div className="absolute top-1.5 right-1.5 z-10 inline-flex items-center gap-0.5 p-0.5 rounded-md bg-white/92 backdrop-blur border border-zinc-200/70 shadow-xs opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+            {copyPayload && (
+              <button
+                type="button"
+                title="复制回复"
+                onClick={() => {
+                  navigator.clipboard?.writeText(copyPayload).catch(() => {});
+                  setCopiedReply(true);
+                  setTimeout(() => setCopiedReply(false), 1200);
+                  onCopy?.(copyPayload);
+                }}
+                className="p-1 rounded text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100"
+              >
+                {copiedReply ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+              </button>
+            )}
+            <button
+              type="button"
+              title="放大查看完整对话、思考与动作记录"
+              onClick={() => setWorkbenchOpen(true)}
+              className="p-1 rounded text-zinc-500 hover:text-violet-700 hover:bg-violet-50"
+            >
+              <Maximize2 className="w-3 h-3" />
+            </button>
+          </div>
+          {hasText ? (
+            <MarkdownView content={data.text || ""} onCopy={onCopy} />
+          ) : hasData ? (
+            <pre className="text-[11px] font-mono text-zinc-700 overflow-x-auto whitespace-pre-wrap break-all leading-relaxed">
+              {JSON.stringify(data.data, null, 2)}
+            </pre>
+          ) : (
+            <div className="text-[11px] text-zinc-400 italic">（无文本回复）</div>
+          )}
+        </div>
+        <AgentWorkbenchModal
+          open={workbenchOpen}
+          onClose={() => setWorkbenchOpen(false)}
+          nodeLabel={nodeLabel}
+          templatePrompt={templatePrompt}
+          data={data}
+          isRunning={isRunning}
+          onSendFollowUp={onSendFollowUp}
+          onResetSession={onResetSession}
+          onCopy={onCopy}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-2">

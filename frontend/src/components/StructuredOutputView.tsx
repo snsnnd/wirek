@@ -75,6 +75,8 @@ interface StructuredOutputViewProps {
   templatePrompt?: string;
   onSendFollowUp?: (text: string) => void;
   onResetSession?: () => void;
+  /** Compact popup mode: for agent/model nodes show only the core reply without metadata chrome. */
+  compact?: boolean;
 }
 
 const WAVE_COLORS = ["#4f46e5", "#10b981", "#f59e0b", "#ec4899", "#06b6d4", "#8b5cf6"];
@@ -1483,6 +1485,7 @@ export const StructuredOutputView: React.FC<StructuredOutputViewProps> = ({
   templatePrompt,
   onSendFollowUp,
   onResetSession,
+  compact = false,
 }) => {
   const { value, extraLines } = useMemo(() => parseMixedOutput(rawValue), [rawValue]);
   const { charts, isExplicit } = useMemo(
@@ -1530,12 +1533,15 @@ export const StructuredOutputView: React.FC<StructuredOutputViewProps> = ({
   };
 
   const isComplex = value !== null && typeof value === "object";
-  const metricEntries = Object.entries(metrics || {});
+  const metricEntries = Object.entries(metrics || {}).filter(([mk]) =>
+    agentOutput ? mk !== "duration_ms" && mk !== "total_tokens" : true
+  );
+  const isCompactAgentMode = Boolean(compact && agentOutput && !hasExplicitViews);
 
   return (
     <div className="space-y-2">
       {/* Toolbar: clean domain tabs (no redundant 结构化 / JSON tabs) + copy */}
-      {(hasExplicitViews || agentOutput || images.length > 0 || charts.length > 0 || branch) && (
+      {!isCompactAgentMode && (hasExplicitViews || agentOutput || images.length > 0 || charts.length > 0 || branch) && (
         <div className="flex items-center justify-between gap-2 flex-nowrap">
           <div className="inline-flex items-center rounded-md bg-zinc-200/70 p-0.5 text-[10.5px] shrink-0">
             {hasExplicitViews && (
@@ -1637,7 +1643,7 @@ export const StructuredOutputView: React.FC<StructuredOutputViewProps> = ({
       )}
 
       {/* Metrics Chips */}
-      {metricEntries.length > 0 && (
+      {!isCompactAgentMode && metricEntries.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
           {metricEntries.map(([mk, mv]) => (
             <span
@@ -1669,6 +1675,7 @@ export const StructuredOutputView: React.FC<StructuredOutputViewProps> = ({
           templatePrompt={templatePrompt}
           onSendFollowUp={onSendFollowUp}
           onResetSession={onResetSession}
+          compact={compact}
         />
       ) : mode === "actions" && agentOutput ? (
         <AgentActionsView data={agentOutput} onCopy={copyText} />

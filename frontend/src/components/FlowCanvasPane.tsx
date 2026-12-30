@@ -4853,6 +4853,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                             onTogglePinToken={() => togglePinTokenNode(nid)}
                             isRunning={n.data.status === "running"}
                             nodeLabel={n.data.label || n.data.action}
+                            compact
                             onCopied={(txt) => showToast(`已复制 ${txt.slice(0, 32)}`)}
                           />
                         )}

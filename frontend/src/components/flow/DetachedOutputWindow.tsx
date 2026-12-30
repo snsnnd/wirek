@@ -141,6 +141,7 @@ export const DetachedOutputWindow: React.FC<DetachedOutputWindowProps> = ({
           isRunning={outNode.data.status === "running"}
           nodeLabel={outNode.data.label || outNode.data.action}
           templatePrompt={String(outNode.data.params?.prompt || "")}
+          compact
           onSendFollowUp={onSendFollowUp}
           onResetSession={onResetSession}
           onCopied={onCopied}

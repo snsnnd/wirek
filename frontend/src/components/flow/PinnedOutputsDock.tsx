@@ -166,6 +166,8 @@ export const PinnedOutputsDock: React.FC<PinnedOutputsDockProps> = ({
                     savedFileUrls={stepOut.saved_file_urls}
                     error={stepOut.error}
                     branch={stepOut.branch}
+                    nodeLabel={nodeObj?.data?.label || nodeObj?.data?.action}
+                    compact
                     onCopied={onCopied}
                   />
                 )}
