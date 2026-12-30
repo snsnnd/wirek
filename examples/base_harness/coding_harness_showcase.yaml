@@ -17,7 +17,6 @@ nodes:
     label: 工具包：工作区与代码
     x: 680
     y: 40
-    flip_x: true
     params:
       flow_id: base_harness/toolkits/workspace_fs
   - id: kit_git
@@ -32,28 +31,29 @@ nodes:
     label: 工具包：联网搜索与抓取
     x: 1340
     y: 40
+    flip_x: true
     params:
       flow_id: base_harness/toolkits/web_research
   - id: kit_flow
     action: control.call_flow
     label: 工具包：Flow 自编排
     x: 680
-    y: 175
-    flip_x: true
+    y: 155
     params:
       flow_id: base_harness/toolkits/flow_ops
   - id: kit_notify
     action: control.call_flow
     label: 工具包：通知桥接
     x: 1010
-    y: 175
+    y: 155
     params:
       flow_id: base_harness/toolkits/notify_bridge
   - id: sub_ask
     action: control.call_flow
     label: 工具：快速询问
     x: 1340
-    y: 175
+    y: 155
+    flip_x: true
     params:
       flow_id: base_harness/subflows/quick_ask
       vars:

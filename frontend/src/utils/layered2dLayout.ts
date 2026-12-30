@@ -19,12 +19,12 @@ export interface LayoutResult {
   flipXUpdates: Map<string, boolean>;
 }
 
-const COL_GAP = 48;
-const ROW_GAP = 54;
-const ARCH_GAP_ABOVE_OWNER = 86;
-const ARCH_GAP_BELOW_OWNER = 86;
+const COL_GAP = 68;
+const ROW_GAP = 32;
+const ARCH_GAP_ABOVE_OWNER = 78;
+const ARCH_GAP_BELOW_OWNER = 78;
 const SCRATCH_GAP_BELOW = 120;
-const CLUSTER_SAFE_GAP = 48;
+const CLUSTER_SAFE_GAP = 56;
 
 function getNodeSize(n: Node): { w: number; h: number } {
   const outPorts = Array.isArray((n.data as any)?.ports) ? (n.data as any).ports : ["out"];
@@ -334,20 +334,19 @@ export async function computeLayered2DLayout(
       : op.y + osz.h + ARCH_GAP_BELOW_OWNER;
 
     ids.forEach((id, idx) => {
-      const row = Math.floor(idx / b.cols);
-      const col = idx % b.cols;
-      // 若最后一行未满，居中对齐
-      const itemsInRow = row === b.rows - 1 ? ids.length - row * b.cols : b.cols;
-      const rowW = itemsInRow * b.maxW + (itemsInRow - 1) * COL_GAP;
-      const rowStartX = ownerCenterX - rowW / 2;
-      const x = Math.round(itemsInRow < b.cols ? rowStartX + col * (b.maxW + COL_GAP) : startX + col * (b.maxW + COL_GAP));
+      // 按列优先填充（每列形成整齐的垂直总线通道，避免连线穿过中间卡片）
+      const col = Math.floor(idx / b.rows);
+      const row = idx % b.rows;
+      const x = Math.round(startX + col * (b.maxW + COL_GAP));
       const y = Math.round(baseY + row * (b.maxH + ROW_GAP));
       positions.set(id, { x, y });
 
-      // 仅在非全局镜像模式下，让宿主左侧的能力卡入线口朝右对着宿主
+      // PCB 总线式翻转规则（零穿卡！）：
+      // - 仅 1 列：flipX = false（左侧总线）
+      // - 2 列及以上：最右列 flipX = true（右侧外置总线），其余列 flipX = false（左侧/通道总线）
       if (!reverseLayout) {
-        const cardCenterX = x + (sizeMap.get(id)?.w || 240) / 2;
-        flipXUpdates.set(id, cardCenterX < ownerCenterX - 16);
+        const isRightmostCol = b.cols >= 2 && col === b.cols - 1;
+        flipXUpdates.set(id, isRightmostCol);
       }
     });
   };

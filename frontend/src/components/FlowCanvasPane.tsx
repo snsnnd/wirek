@@ -4,6 +4,7 @@ import {
   addEdge,
   Background,
   Connection,
+  SelectionMode,
   Controls,
   Edge,
   MarkerType,
@@ -3827,6 +3828,9 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
           }}
           fitView
           fitViewOptions={{ padding: 0.25 }}
+          multiSelectionKeyCode={["Control", "Meta", "Shift"]}
+          selectionKeyCode="Shift"
+          selectionMode={SelectionMode.Partial}
           proOptions={{ hideAttribution: true }}
         >
           <Background gap={18} size={1} color="#e4e4e7" />
