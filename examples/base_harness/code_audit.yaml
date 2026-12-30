@@ -1,20 +1,113 @@
 id: base_harness/code_audit
 name: 代码审计与二次复核
-description: 只读白盒代码审计闭环：先设置共享目标（harness.goal）与压缩免疫任务清单（harness.todo），由审计 Agent 梳理数据流与问题（带行号读取 + Git 历史），再经独立只读复核 Agent 逐条回查源码剔除误报。
+description: 只读白盒代码审计闭环（2D 分层布局）：ws 并行扇出 goal/todo -> 汇合审计上下文 -> auditor（顶部扇出只读能力）-> 独立只读 critic 二次复核剔除误报。
 mode: once
 vars:
   workspace_dir: "."
   task: 梳理指定模块的完整数据流，列出真实可复现的问题与改进建议（严禁修改文件）。
 nodes:
+  # ── 上方能力层：auditor 只读能力扇出 ──
+  - id: t_list
+    action: fs.list
+    label: 列出目录
+    x: 640
+    y: 40
+    flip_x: true
+    params:
+      path: "{{ai:相对目录路径，默认 .}}"
+      glob: "{{ai:可选通配符如 *.py}}"
+  - id: t_grep
+    action: fs.grep
+    label: 搜索代码
+    x: 940
+    y: 40
+    params:
+      pattern: "{{ai:检索关键词或正则}}"
+      path: "{{ai:可选子目录如 web/src，默认 .}}"
+      include: "{{ai:可选文件名或路径通配如 *.py 或 web/src/*.ts}}"
+  - id: t_symbols
+    action: fs.symbols
+    label: 代码符号索引
+    x: 1240
+    y: 40
+    params:
+      mode: "{{ai:outline / search}}"
+      path: "{{ai:文件或子目录，默认 .}}"
+      query: "{{ai:search 模式的符号关键词}}"
+  - id: t_read
+    action: fs.read
+    label: 读取文件
+    x: 640
+    y: 170
+    flip_x: true
+    params:
+      path: "{{ai:相对文件路径}}"
+      start_line: "{{ai:起始行号，默认 1}}"
+      end_line: "{{ai:结束行号，0=到末尾}}"
+  - id: t_git
+    action: git.history
+    label: 查看 Git 历史
+    x: 940
+    y: 170
+    params:
+      mode: "{{ai:log / show / blame}}"
+      path: "{{ai:可选相对文件路径}}"
+      ref: "{{ai:show 模式提交引用，默认 HEAD}}"
+  - id: t_todo
+    action: harness.todo
+    label: 更新任务清单
+    x: 1240
+    y: 170
+    params:
+      mode: "{{ai:update / add / list / set}}"
+      id: "{{ai:任务 ID}}"
+      status: "{{ai:pending / in_progress / done / blocked}}"
+      note: "{{ai:可选备注}}"
+  - id: t_sub
+    action: harness.subagent
+    label: 只读子 Agent
+    x: 1240
+    y: 540
+    params:
+      prompt: "{{ai:要委派给独立只读子 Agent 的局部调研问题}}"
+      max_turns: 10
+
+  # ── 上方能力层：critic 复核只读能力 ──
+  - id: c_read
+    action: fs.read
+    label: 复核读源码
+    x: 1620
+    y: 170
+    flip_x: true
+    params:
+      path: "{{ai:相对文件路径}}"
+      start_line: "{{ai:起始行号，默认 1}}"
+      end_line: "{{ai:结束行号，0=到末尾}}"
+  - id: c_grep
+    action: fs.grep
+    label: 复核搜代码
+    x: 1920
+    y: 170
+    params:
+      pattern: "{{ai:检索关键词或正则}}"
+      path: "{{ai:可选子目录，默认 .}}"
+      include: "{{ai:可选路径通配}}"
+
+  # ── 中间主干 ──
   - id: ws
     action: workspace.open
     label: 打开代码工作区
     start_node: true
+    parallel: true
+    x: 80
+    y: 360
     params:
       path: "{{workspace_dir}}"
   - id: goal
     action: harness.goal
     label: 声明审计目标
+    x: 380
+    y: 280
     params:
       mode: set
       objective: "{{task}}"
@@ -26,6 +119,8 @@ nodes:
   - id: todo
     action: harness.todo
     label: 初始化审计清单
+    x: 380
+    y: 440
     params:
       mode: set
       items:
@@ -35,6 +130,10 @@ nodes:
   - id: ctx_audit
     action: harness.context
     label: 审计上下文
+    join: true
+    join_mode: all
+    x: 680
+    y: 360
     params:
       persist: false
       compact: true
@@ -42,10 +141,12 @@ nodes:
     action: harness.agent
     label: 代码审计 Agent
     save_as: audit_draft
+    x: 980
+    y: 360
     params:
       system_prompt: |
         你是严谨的代码审计工程师（全程只读）。
-        1) 用 fs_list / fs_grep（支持 path 与路径通配 include）定位模块，再用 fs_read（已自动带行号前缀）精读关键函数；必要时用 git_history 了解最近改动背景；
+        1) 用 fs_list / fs_symbols / fs_grep（支持 path 与路径通配 include）定位模块，再用 fs_read（已自动带行号前缀）精读关键函数；必要时用 git_history 了解最近改动背景；
         2) 遇到大模块调研时可用 harness_subagent 派生只读子 Agent，保持主上下文清爽；
         3) 实时用 harness_todo(mode='update') 更新进度；
         4) 输出初稿报告：按「数据流 -> 核心文件 -> 问题清单（含文件:行号 + 源码证据）」组织。
@@ -58,6 +159,8 @@ nodes:
   - id: ctx_critic
     action: harness.context
     label: 复核独立上下文
+    x: 1320
+    y: 360
     params:
       persist: false
       compact: true
@@ -65,6 +168,8 @@ nodes:
     action: harness.agent
     label: 二次复核节点
     save_as: verified_report
+    x: 1680
+    y: 360
     params:
       system_prompt: |
         你是独立的只读代码复核官（Critic）。你的唯一职责是逐条核验审计初稿中的每项问题声明是否真实属实。
@@ -80,71 +185,11 @@ nodes:
       auto_compact_tokens: 48000
       keep_recent: 12
       max_tool_output_chars: 12000
-  - id: t_list
-    action: fs.list
-    label: 列出目录
-    params:
-      path: "{{ai:相对目录路径，默认 .}}"
-      glob: "{{ai:可选通配符如 *.py}}"
-  - id: t_grep
-    action: fs.grep
-    label: 搜索代码
-    params:
-      pattern: "{{ai:检索关键词或正则}}"
-      path: "{{ai:可选子目录如 web/src，默认 .}}"
-      include: "{{ai:可选文件名或路径通配如 *.py 或 web/src/*.ts}}"
-  - id: t_read
-    action: fs.read
-    label: 读取文件
-    params:
-      path: "{{ai:相对文件路径}}"
-      start_line: "{{ai:起始行号，默认 1}}"
-      end_line: "{{ai:结束行号，0=到末尾}}"
-  - id: t_symbols
-    action: fs.symbols
-    label: 代码符号索引
-    params:
-      mode: "{{ai:outline / search}}"
-      path: "{{ai:文件或子目录，默认 .}}"
-      query: "{{ai:search 模式的符号关键词}}"
-  - id: t_git
-    action: git.history
-    label: 查看 Git 历史
-    params:
-      mode: "{{ai:log / show / blame}}"
-      path: "{{ai:可选相对文件路径}}"
-      ref: "{{ai:show 模式提交引用，默认 HEAD}}"
-  - id: t_todo
-    action: harness.todo
-    label: 更新任务清单
-    params:
-      mode: "{{ai:update / add / list / set}}"
-      id: "{{ai:任务 ID}}"
-      status: "{{ai:pending / in_progress / done / blocked}}"
-      note: "{{ai:可选备注}}"
-  - id: t_sub
-    action: harness.subagent
-    label: 只读子 Agent
-    params:
-      prompt: "{{ai:要委派给独立只读子 Agent 的局部调研问题}}"
-      max_turns: 10
-  - id: c_read
-    action: fs.read
-    label: 复核读源码
-    params:
-      path: "{{ai:相对文件路径}}"
-      start_line: "{{ai:起始行号，默认 1}}"
-      end_line: "{{ai:结束行号，0=到末尾}}"
-  - id: c_grep
-    action: fs.grep
-    label: 复核搜代码
-    params:
-      pattern: "{{ai:检索关键词或正则}}"
-      path: "{{ai:可选子目录，默认 .}}"
-      include: "{{ai:可选路径通配}}"
+
 edges:
   - { from: ws, to: goal, port: out }
-  - { from: goal, to: todo, port: out }
+  - { from: ws, to: todo, port: out }
+  - { from: goal, to: ctx_audit, port: out }
   - { from: todo, to: ctx_audit, port: out }
   - { from: ctx_audit, to: auditor, port: out }
   - { from: auditor, to: t_list, port: cap }

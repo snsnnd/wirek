@@ -113,7 +113,11 @@ When a flow mutates real hardware, device parameters, or shared state:
 2. **Always wire cleanup on BOTH outcomes**: Connect both `pass` and `fail` edges from assertions/probes into the restore node (or use `control.restore_snapshot`).
 3. **Avoid leaving devices dirty**: When a flow fails mid-run, check `config_diff.json` via `inspect_run` and confirm rollback executed cleanly (see `run-triage`).
 
-### Canvas / Node Mirror Flip
+### Canvas / Node Mirror Flip & 2D Layered Flow Layout Standard
+- **Avoid 1D horizontal spaghetti lines** — write explicit `x`/`y` coordinates using a clean 2D layered grid (card size `220–260px × ~90px`; recommended column step `300–320px`, row step `135–160px`):
+  1. **Top capability layer (`y ≈ 40..175`)**: Mount `control.call_flow` toolkit cards (or atomic tool nodes) in a compact **2×3 arch directly above `agent`**, wired to `agent`'s top `cap` port. Set **`flip_x: true`** on capability cards placed **left** of `agent` (so their input handle faces right toward `agent`) and keep `flip_x: false` on cards **right** of `agent` to avoid crossing wires.
+  2. **Middle main spine (`y ≈ 360..380`, left → right)**: Fan out independent preparation nodes in parallel (`parallel: true` on `ws`, e.g. `ws -> [goal, todo]` at `y ± 80`), then merge via `join: true, join_mode: all` into `ctx -> agent -> control.branch -> [true: verify / false: skip] -> deliver (join_mode: any)`.
+  3. **Bottom-left isolated scratch corner (`y ≈ 600+`)**: Place temporary/debug/side-question nodes (like `quick_ask_temp`) unconnected in their own corner, protected by `start_node: true` on the main entry node so they never auto-run.
 - Toolbar flip buttons mirror the whole canvas: all node coordinates are mirrored and every node's port orientation is toggled; ELK auto-layout follows the horizontal canvas orientation.
 - Shortcuts (`Shift+H` / `Shift+V`) and node right-click menu flip only the selected/clicked node(s) in place, without moving coordinates.
 - Horizontal node flip swaps left/right input/output handles and persists `flip_x: true`; vertical node flip moves top `cap`/`hook` ports to the bottom and persists `flip_y: true`.

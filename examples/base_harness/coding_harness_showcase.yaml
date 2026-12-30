@@ -1,6 +1,6 @@
 id: base_harness/coding_harness_showcase
 name: Coding Harness 旗舰全链路示例
-description: 串联 wirek 全部核心能力的主案例：环境自检（call_flow toolkits）-> 共享目标 harness.goal -> 压缩免疫清单 harness.todo -> 主编码 Agent（挂载文件/符号/补丁/后台服务/Git/联网/受控 Flow-as-Subagent MCP）-> 独立二次复核子流程（code_verifier）-> 变更汇总与通知交付子流程（delivery_notify）。
+description: 立体 2D 分层架构：上方能力层 6 张 control.call_flow 卡片对称扇出连到 agent 顶部 cap 口（5 个 toolkits 自动展开 + quick_ask 工具）；中间主干并行初始化 goal/todo -> 汇合 ctx -> agent -> 条件分支二次复核 -> 交付通知；左下角放置不随主流执行的孤立同源侧问节点 quick_ask_temp。
 mode: once
 vars:
   workspace_dir: "."
@@ -11,47 +11,71 @@ vars:
   notify_to: "ops@example.local"
   notify_dry_run: true
 nodes:
+  # ── 上方能力层（2×3 对称扇出 -> agent 顶部 cap 口，左侧 flip_x=true 朝向中心）──
+  - id: kit_ws
+    action: control.call_flow
+    label: 工具包：工作区与代码
+    x: 680
+    y: 40
+    flip_x: true
+    params:
+      flow_id: base_harness/toolkits/workspace_fs
+  - id: kit_git
+    action: control.call_flow
+    label: 工具包：终端与 Git
+    x: 1010
+    y: 40
+    params:
+      flow_id: base_harness/toolkits/shell_and_git
+  - id: kit_web
+    action: control.call_flow
+    label: 工具包：联网搜索与抓取
+    x: 1340
+    y: 40
+    params:
+      flow_id: base_harness/toolkits/web_research
+  - id: kit_flow
+    action: control.call_flow
+    label: 工具包：Flow 自编排
+    x: 680
+    y: 175
+    flip_x: true
+    params:
+      flow_id: base_harness/toolkits/flow_ops
+  - id: kit_notify
+    action: control.call_flow
+    label: 工具包：通知桥接
+    x: 1010
+    y: 175
+    params:
+      flow_id: base_harness/toolkits/notify_bridge
+  - id: sub_ask
+    action: control.call_flow
+    label: 工具：快速询问
+    x: 1340
+    y: 175
+    params:
+      flow_id: base_harness/subflows/quick_ask
+      vars:
+        session_id: "{{session_id}}"
+        readonly: true
+        persist: false
+
+  # ── 中间主干（ws 启动并扇出 goal/todo 并行 -> 汇合 ctx -> agent -> 条件复核 -> 交付）──
   - id: ws
     action: workspace.open
     label: 打开代码工作区
     start_node: true
+    parallel: true
+    x: 80
+    y: 380
     params:
       path: "{{workspace_dir}}"
-  - id: quick_ask_temp
-    action: control.call_flow
-    label: 临时同源侧问 (不随主流执行)
-    params:
-      flow_id: base_harness/subflows/quick_ask
-      vars:
-        question: "{{ai:临时想询问的问题}}"
-        session_id: "{{session_id}}"
-        readonly: true
-        persist: false
-  - id: chk_ws
-    action: control.call_flow
-    label: 加载工作区工具包
-    save_as: ws_kit_out
-    params:
-      flow_id: base_harness/toolkits/workspace_fs
-      vars:
-        workspace_dir: "{{workspace_dir}}"
-  - id: chk_git
-    action: control.call_flow
-    label: 加载 Git 与终端包
-    save_as: git_kit_out
-    params:
-      flow_id: base_harness/toolkits/shell_and_git
-      vars:
-        workspace_dir: "{{workspace_dir}}"
-  - id: chk_notify
-    action: control.call_flow
-    label: 加载通知桥接包
-    save_as: notify_kit_out
-    params:
-      flow_id: base_harness/toolkits/notify_bridge
   - id: goal
     action: harness.goal
     label: 声明共享目标
+    x: 390
+    y: 300
     params:
       mode: set
       objective: "{{task}}"
@@ -63,6 +87,8 @@ nodes:
   - id: todo
     action: harness.todo
     label: 初始化任务清单
+    x: 390
+    y: 460
     params:
       mode: set
       items:
@@ -72,6 +98,10 @@ nodes:
   - id: ctx
     action: harness.context
     label: 主编码上下文
+    join: true
+    join_mode: all
+    x: 700
+    y: 380
     params:
       session_id: "{{session_id}}"
       persist: true
@@ -80,12 +110,14 @@ nodes:
     action: harness.agent
     label: 主 Coding Agent
     save_as: agent_out
+    x: 1010
+    y: 380
     params:
       system_prompt: |
         你是 wirek Coding Harness 的主工程师 Agent。
-        1) 用 fs_symbols / fs_grep / fs_list 定位代码，用 fs_read（带行号）精读；
+        1) 顶部已挂载 workspace_fs、shell_and_git、web_research、flow_ops、notify_bridge 五个能力包（按需用 harness_open 展开）；
         2) 单处改动用 fs_edit，多处/跨文件联动改动用 fs_patch（原子提交）；需要起服务用 shell_bg；
-        3) 需要查外部文档用 web_search / web_fetch；复杂子调研可用 harness_subagent 或受控 MCP run_plan/run_flow；
+        3) 复杂子调研可用受控 MCP run_plan/run_flow；需要简洁侧问可调 quick_ask；
         4) 用 harness_todo 实时更新进度；完成后汇报简洁摘要与验证证据。
       prompt: "{{task}}"
       max_turns: 24
@@ -93,121 +125,21 @@ nodes:
       auto_compact_tokens: 48000
       keep_recent: 12
       max_tool_output_chars: 12000
-  - id: t_list
-    action: fs.list
-    label: 列出目录
-    params:
-      path: "{{ai:相对目录，默认 .}}"
-      glob: "{{ai:可选通配符如 *.py}}"
-  - id: t_grep
-    action: fs.grep
-    label: 搜索代码
-    params:
-      pattern: "{{ai:检索关键词或正则}}"
-      path: "{{ai:可选子目录，默认 .}}"
-      include: "{{ai:可选路径通配}}"
-  - id: t_symbols
-    action: fs.symbols
-    label: 符号索引
-    params:
-      mode: "{{ai:outline / search}}"
-      path: "{{ai:文件或子目录，默认 .}}"
-      query: "{{ai:符号关键词}}"
-  - id: t_read
-    action: fs.read
-    label: 读取文件
-    params:
-      path: "{{ai:相对文件路径}}"
-      start_line: "{{ai:起始行号，默认 1}}"
-      end_line: "{{ai:结束行号，0=到末尾}}"
-  - id: t_edit
-    action: fs.edit
-    label: 局部编辑
-    params:
-      path: "{{ai:相对文件路径}}"
-      old_text: "{{ai:待替换原文本}}"
-      new_text: "{{ai:新文本}}"
-  - id: t_patch
-    action: fs.patch
-    label: 原子多处补丁
-    params:
-      patches: "{{ai:补丁列表 [{path, old_text, new_text}]}}"
-  - id: t_write
-    action: fs.write
-    label: 写入文件
-    params:
-      path: "{{ai:相对文件路径}}"
-      content: "{{ai:完整文件内容}}"
-  - id: t_shell
-    action: shell.exec
-    label: 执行命令/测试
-    params:
-      command: "{{ai:要在工作区执行的命令}}"
-      timeout_s: 60
-  - id: t_bg
-    action: shell.bg
-    label: 管理后台进程
-    params:
-      mode: "{{ai:start / status / logs / stop / list}}"
-      command: "{{ai:start 模式命令}}"
-      proc_id: "{{ai:进程 ID}}"
-  - id: t_git
-    action: git.history
-    label: Git 历史
-    params:
-      mode: "{{ai:log / show / blame}}"
-      path: "{{ai:可选路径}}"
-  - id: t_web_search
-    action: web.search
-    label: 联网搜索
-    params:
-      query: "{{ai:搜索关键词}}"
-      max_results: 5
-  - id: t_web_fetch
-    action: web.fetch
-    label: 抓取网页
-    params:
-      url: "{{ai:目标 URL}}"
-  - id: t_todo
-    action: harness.todo
-    label: 更新任务清单
-    params:
-      mode: "{{ai:update / add / list}}"
-      id: "{{ai:任务 ID}}"
-      status: "{{ai:pending / in_progress / done / blocked}}"
-      note: "{{ai:可选备注}}"
-  - id: t_sub
-    action: harness.subagent
-    label: 隔离子 Agent
-    params:
-      prompt: "{{ai:委派给只读子 Agent 的局部调研任务}}"
-      max_turns: 10
-  - id: t_mcp_run_plan
-    action: harness.mcp
-    label: run_plan
-    params:
-      tool: run_plan
-  - id: t_mcp_validate
-    action: harness.mcp
-    label: validate_plan
-    params:
-      tool: validate_plan
-  - id: t_mcp_plugins
-    action: harness.mcp
-    label: list_plugins
-    params:
-      tool: list_plugins
   - id: branch_critic
     action: control.branch
     label: 是否执行二次复核
+    x: 1340
+    y: 380
     params:
       actual: "{{enable_critic}}"
       op: eq
       expect: true
   - id: verify
     action: control.call_flow
-    label: 调用二次复核子流程
+    label: 独立二次复核
     save_as: verify_out
+    x: 1650
+    y: 300
     params:
       flow_id: base_harness/subflows/code_verifier
       vars:
@@ -215,8 +147,12 @@ nodes:
         draft_report: "{{agent_out.text}}"
   - id: deliver
     action: control.call_flow
-    label: 调用汇总与通知交付
+    label: 汇总与通知交付
     save_as: delivery_out
+    join: true
+    join_mode: any
+    x: 1960
+    y: 380
     params:
       flow_id: base_harness/subflows/delivery_notify
       vars:
@@ -225,31 +161,36 @@ nodes:
         notify_channel: "{{notify_channel}}"
         notify_to: "{{notify_to}}"
         notify_dry_run: "{{notify_dry_run}}"
+
+  # ── 左下孤立临时区（无连线，因 ws 已标记 start_node: true，整条 Flow 运行时不会执行）──
+  - id: quick_ask_temp
+    action: control.call_flow
+    label: 临时同源侧问 (不随主流执行)
+    x: 80
+    y: 620
+    params:
+      flow_id: base_harness/subflows/quick_ask
+      vars:
+        question: "{{ai:临时想询问的问题}}"
+        session_id: "{{session_id}}"
+        readonly: true
+        persist: false
+
 edges:
-  - { from: ws, to: chk_ws, port: out }
-  - { from: chk_ws, to: chk_git, port: out }
-  - { from: chk_git, to: chk_notify, port: out }
-  - { from: chk_notify, to: goal, port: out }
-  - { from: goal, to: todo, port: out }
+  # 主干并行扇出与汇合
+  - { from: ws, to: goal, port: out }
+  - { from: ws, to: todo, port: out }
+  - { from: goal, to: ctx, port: out }
   - { from: todo, to: ctx, port: out }
   - { from: ctx, to: agent, port: out }
-  - { from: agent, to: t_list, port: cap }
-  - { from: agent, to: t_grep, port: cap }
-  - { from: agent, to: t_symbols, port: cap }
-  - { from: agent, to: t_read, port: cap }
-  - { from: agent, to: t_edit, port: cap }
-  - { from: agent, to: t_patch, port: cap }
-  - { from: agent, to: t_write, port: cap }
-  - { from: agent, to: t_shell, port: cap }
-  - { from: agent, to: t_bg, port: cap }
-  - { from: agent, to: t_git, port: cap }
-  - { from: agent, to: t_web_search, port: cap }
-  - { from: agent, to: t_web_fetch, port: cap }
-  - { from: agent, to: t_todo, port: cap }
-  - { from: agent, to: t_sub, port: cap }
-  - { from: agent, to: t_mcp_run_plan, port: cap }
-  - { from: agent, to: t_mcp_validate, port: cap }
-  - { from: agent, to: t_mcp_plugins, port: cap }
+  # 顶部能力层（6 张子 Flow 卡片直接扇出到 agent cap 口）
+  - { from: agent, to: kit_ws, port: cap }
+  - { from: agent, to: kit_git, port: cap }
+  - { from: agent, to: kit_web, port: cap }
+  - { from: agent, to: kit_flow, port: cap }
+  - { from: agent, to: kit_notify, port: cap }
+  - { from: agent, to: sub_ask, port: cap }
+  # 条件分支二次复核与统一交付
   - { from: agent, to: branch_critic, port: out }
   - { from: branch_critic, to: verify, port: "true" }
   - { from: branch_critic, to: deliver, port: "false" }

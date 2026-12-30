@@ -102,4 +102,9 @@ edges:
    - 喂给模型的 `fs_read` 自动带 1-indexed 行号前缀，并按 `.gitignore`（含 `/out/` 等根锚定规则）裁剪扫描；自动压缩时自动清空 `_fs_read_cache`。
    - 连续同参重复调用（`>= 3` 次，即使 `ok=True`）自动注入打断提示；`max_turns >= 6` 时倒数第 2 轮自动注入收尾提示。
    - 多处/跨文件修改优先用 `fs.patch`（两阶段原子提交 + 失败回滚），大文件或跨文件调研优先配合 `fs.symbols` / `git.history` / `shell.bg`。
+6. **2D 分层布局与对称翻转规范（避免拉成一条直线）**：
+   - 节点卡片宽约 `220~260px`；推荐列距 `300~320px`、行距 `135~160px`，显式写 `x` / `y` 坐标：
+     - **上方能力层（`cap` 口）**：把 `toolkits/*.yaml`（`control.call_flow`）或工具节点排成 `agent` 上方的 2×3 对称网格；位于 `agent` **左侧**的能力卡设 `flip_x: true`（让入线口朝右指向 `agent`），右侧保持 `flip_x: false`，消除跨线遮挡。
+     - **中间主干（左 → 右）**：可并行的准备节点（如 `harness.goal` / `harness.todo`）从入口 `parallel: true` 扇出，下游用 `join: true, join_mode: all` 汇合进 `ctx -> agent -> control.branch -> [verify / skip] -> deliver (join_mode: any)`。
+     - **左下孤立临时区**：把 `quick_ask` 等临时侧问/草稿节点单独放左下角不连线，配合主入口 `start_node: true` 隔离执行。
 

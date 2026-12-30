@@ -1,20 +1,107 @@
 id: base_harness/coding_agent
 name: Coding Agent 编程助手
-description: 白盒编码闭环：workspace.open 自动注入 OS/Shell、目录骨架与 AGENTS.md/CLAUDE.md 约定；顶部挂载高速检索/去重读取/容错编辑/工作区直执行命令工具，结束后输出 workspace.diff 供审查与回滚。
+description: 日常轻量白盒编码闭环：2D 分层布局（上方两行对称扇出文件/符号/补丁/后台服务/命令工具，中间主干 ws -> ctx -> agent -> diff）。
 mode: once
 vars:
   workspace_dir: "."
   task: 请先了解工作区结构并汇报核心入口文件。
 nodes:
+  # ── 上方能力层（对称扇出，左侧 flip_x=true 朝向 agent 中心）──
+  - id: t_list
+    action: fs.list
+    label: 列出目录
+    x: 240
+    y: 40
+    flip_x: true
+    params:
+      path: "{{ai:相对目录路径，默认 .}}"
+      glob: "{{ai:可选通配符如 *.py}}"
+  - id: t_grep
+    action: fs.grep
+    label: 搜索代码
+    x: 540
+    y: 40
+    flip_x: true
+    params:
+      pattern: "{{ai:检索关键词或正则}}"
+      path: "{{ai:可选子目录如 web/src，默认 .}}"
+      include: "{{ai:可选文件名或路径通配如 *.py 或 web/src/*.ts}}"
+  - id: t_symbols
+    action: fs.symbols
+    label: 代码符号索引
+    x: 840
+    y: 40
+    params:
+      mode: "{{ai:outline / search}}"
+      path: "{{ai:文件或子目录，默认 .}}"
+      query: "{{ai:search 模式的符号关键词}}"
+  - id: t_read
+    action: fs.read
+    label: 读取文件
+    x: 1140
+    y: 40
+    params:
+      path: "{{ai:相对文件路径}}"
+      start_line: "{{ai:起始行号，默认 1}}"
+      end_line: "{{ai:结束行号，0=到末尾}}"
+  - id: t_edit
+    action: fs.edit
+    label: 编辑文件
+    x: 240
+    y: 170
+    flip_x: true
+    params:
+      path: "{{ai:相对文件路径}}"
+      old_text: "{{ai:待替换的原文本片段}}"
+      new_text: "{{ai:替换后的新文本片段}}"
+  - id: t_patch
+    action: fs.patch
+    label: 原子多处补丁
+    x: 540
+    y: 170
+    flip_x: true
+    params:
+      patches: "{{ai:多处/多文件补丁列表 [{path, old_text, new_text}]}}"
+  - id: t_write
+    action: fs.write
+    label: 新建/覆写文件
+    x: 840
+    y: 170
+    params:
+      path: "{{ai:相对文件路径}}"
+      content: "{{ai:完整文件内容}}"
+  - id: t_bg
+    action: shell.bg
+    label: 管理后台进程
+    x: 1140
+    y: 170
+    params:
+      mode: "{{ai:start / status / logs / stop / list}}"
+      command: "{{ai:start 模式的命令}}"
+      proc_id: "{{ai:进程 ID}}"
+  - id: t_shell
+    action: shell.exec
+    label: 执行命令/测试
+    x: 1440
+    y: 170
+    params:
+      command: "{{ai:要执行的命令（如 pytest -q，默认已在工作区根目录执行）}}"
+      timeout_s: 60
+
+  # ── 中间主干 ──
   - id: ws
     action: workspace.open
     label: 打开代码工作区
     start_node: true
+    x: 80
+    y: 360
     params:
       path: "{{workspace_dir}}"
   - id: ctx
     action: harness.context
     label: 初始化编码会话
+    x: 390
+    y: 360
     params:
       persist: true
       compact: true
@@ -22,6 +109,8 @@ nodes:
     action: harness.agent
     label: 编码 Agent
     save_as: agent_out
+    x: 700
+    y: 360
     params:
       system_prompt: |
         你是务实的软件工程助手。
@@ -34,69 +123,14 @@ nodes:
       auto_compact_tokens: 48000
       keep_recent: 12
       max_tool_output_chars: 12000
-  - id: t_list
-    action: fs.list
-    label: 列出目录
-    params:
-      path: "{{ai:相对目录路径，默认 .}}"
-      glob: "{{ai:可选通配符如 *.py}}"
-  - id: t_grep
-    action: fs.grep
-    label: 搜索代码
-    params:
-      pattern: "{{ai:检索关键词或正则}}"
-      path: "{{ai:可选子目录如 web/src，默认 .}}"
-      include: "{{ai:可选文件名或路径通配如 *.py 或 web/src/*.ts}}"
-  - id: t_read
-    action: fs.read
-    label: 读取文件
-    params:
-      path: "{{ai:相对文件路径}}"
-      start_line: "{{ai:起始行号，默认 1}}"
-      end_line: "{{ai:结束行号，0=到末尾}}"
-  - id: t_edit
-    action: fs.edit
-    label: 编辑文件
-    params:
-      path: "{{ai:相对文件路径}}"
-      old_text: "{{ai:待替换的原文本片段}}"
-      new_text: "{{ai:替换后的新文本片段}}"
-  - id: t_patch
-    action: fs.patch
-    label: 原子多处补丁
-    params:
-      patches: "{{ai:多处/多文件补丁列表 [{path, old_text, new_text}]}}"
-  - id: t_write
-    action: fs.write
-    label: 新建/覆写文件
-    params:
-      path: "{{ai:相对文件路径}}"
-      content: "{{ai:完整文件内容}}"
-  - id: t_symbols
-    action: fs.symbols
-    label: 代码符号索引
-    params:
-      mode: "{{ai:outline / search}}"
-      path: "{{ai:文件或子目录，默认 .}}"
-      query: "{{ai:search 模式的符号关键词}}"
-  - id: t_bg
-    action: shell.bg
-    label: 管理后台进程
-    params:
-      mode: "{{ai:start / status / logs / stop / list}}"
-      command: "{{ai:start 模式的命令}}"
-      proc_id: "{{ai:进程 ID}}"
-  - id: t_shell
-    action: shell.exec
-    label: 执行命令/测试
-    params:
-      command: "{{ai:要执行的命令（如 pytest -q，默认已在工作区根目录执行）}}"
-      timeout_s: 60
   - id: diff
     action: workspace.diff
     label: 汇总代码变更
+    x: 1030
+    y: 360
     params:
       cleanup_worktree: false
+
 edges:
   - { from: ws, to: ctx, port: out }
   - { from: ctx, to: agent, port: out }
