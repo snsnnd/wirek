@@ -22,11 +22,13 @@ from typing import Any
 
 from ...core.contracts import Attachment, StepPlugin, StepResult
 from ...core.registry import PluginRegistry, get_default_registry
+from .acp_client import resolve_acp_argv, run_acp_agent
 from .adapters import (
     StreamEventAccumulator,
     build_agent_spec,
     build_wirek_mcp_config,
     diagnose_cli_error,
+    extract_json_payload,
     extract_total_tokens,
     is_stream_flag_unsupported,
 )
@@ -34,11 +36,11 @@ from .adapters import (
 PACK_META = {
     "id": "agent_control",
     "name": "Agent 控制",
-    "description": "控制外部 CLI Agent（Claude Code / Gemini CLI / Codex / 自定义 CLI），支持流式思考与动作记录、Skills/MCP 注入、Git Worktree 隔离与预算上限",
+    "description": "控制外部 CLI Agent（Claude Code / OpenCode / ACP / Gemini CLI / Codex / 自定义 CLI），支持流式思考与动作记录、Skills/MCP 注入、Git Worktree 隔离与预算上限",
     "order": 12,
 }
 
-_SUPPORTED_AGENTS = ["claude", "gemini", "codex", "flow", "custom"]
+_SUPPORTED_AGENTS = ["claude", "opencode", "acp", "gemini", "codex", "flow", "custom"]
 _PERMISSION_MODES = ["", "default", "acceptEdits", "plan", "bypassPermissions"]
 
 
@@ -312,7 +314,7 @@ class AgentControlRunStep(StepPlugin):
     action = "agent_control.run"
     group = "Agent 控制"
     label = "运行外部 CLI Agent"
-    description = "以流式无头模式控制 Claude Code / Gemini CLI / Codex / 自定义 CLI，支持续聊、Skills 多选、Git Worktree 隔离与预算上限。"
+    description = "以流式无头模式控制 Claude Code / OpenCode (ACP) / 通用 ACP / Gemini CLI / Codex / 自定义 CLI，支持续聊、Skills 多选、Git Worktree 隔离与预算上限。"
     color = "#7c3aed"
     lane = "agent"
     ports = ["pass", "fail"]
@@ -685,6 +687,86 @@ class AgentControlRunStep(StepPlugin):
                     error=str(fres.get("error") or f"内部 Agent Flow 执行失败: {flow_id}"),
                     actual=out_payload,
                     output_var=out_payload,
+                )
+
+            if harness in ("opencode", "acp"):
+                try:
+                    acp_argv, via_wsl = resolve_acp_argv(harness, command=command)
+                except (FileNotFoundError, ValueError) as exc:
+                    return StepResult(ok=False, error=str(exc), next_port="fail")
+                proc_env = dict(os.environ)
+                for k, v in extra_env.items():
+                    proc_env[str(k)] = str(v)
+                acp_mcp_servers: list[dict[str, Any]] = []
+                if inject_mcp and not via_wsl:
+                    # 原生 ACP 进程支持直接透传 stdio MCP Server 配置
+                    acp_mcp_servers.append({
+                        "name": "wirek",
+                        "command": sys.executable if "sys" in globals() else __import__("sys").executable,
+                        "args": ["-m", "wirek.core.mcp_server"],
+                        "env": [
+                            {"name": "WIREK_ROOT", "value": str(root_dir)},
+                            *([{"name": "WIREK_PROJECT_ID", "value": str(project_id)}] if project_id else []),
+                        ],
+                    })
+                    mcp_injection_mode = "acp_native"
+                acp_res = run_acp_agent(
+                    argv=acp_argv,
+                    prompt=prompt,
+                    cwd=str(run_cwd),
+                    via_wsl=via_wsl,
+                    system_prompt=system_prompt,
+                    model=model,
+                    resume_session_id=resume_session_id,
+                    permission_mode=permission_mode,
+                    mcp_servers=acp_mcp_servers,
+                    env=proc_env,
+                    timeout_s=timeout_s,
+                    cancel_token=getattr(ctx, "cancel_token", None),
+                    on_progress=getattr(ctx, "on_progress", None),
+                )
+                wt_info = _collect_worktree_diff(wt_dir) if use_worktree and wt_dir is not None else None
+                if isinstance(usage_ledger, dict):
+                    usage_ledger["runs"] = usage_ledger.get("runs", 0) + 1
+                    usage_ledger["tokens"] = usage_ledger.get("tokens", 0) + extract_total_tokens(acp_res.usage)
+                parsed_data = extract_json_payload(acp_res.text) if output_format == "json" else None
+                out_payload = {
+                    "harness": harness,
+                    "protocol": "acp",
+                    "exit_code": acp_res.exit_code,
+                    "text": acp_res.text,
+                    "data": parsed_data,
+                    "thinking": acp_res.thinking,
+                    "actions": acp_res.actions,
+                    "trace": acp_res.trace,
+                    "session_id": acp_res.session_id,
+                    "stop_reason": acp_res.stop_reason,
+                    "usage": acp_res.usage,
+                    "agent_info": acp_res.agent_info,
+                    "via_wsl": via_wsl,
+                    "mcp_injection_mode": mcp_injection_mode,
+                    "duration_ms": acp_res.duration_ms,
+                    "cwd": str(run_cwd),
+                }
+                if wt_info is not None:
+                    out_payload["worktree"] = wt_info
+                if acp_res.ok:
+                    return StepResult(
+                        ok=True,
+                        duration_ms=acp_res.duration_ms,
+                        next_port="pass",
+                        actual=out_payload,
+                        output_var=out_payload,
+                        metrics={"duration_ms": acp_res.duration_ms, "total_tokens": extract_total_tokens(acp_res.usage)},
+                    )
+                return StepResult(
+                    ok=False,
+                    duration_ms=acp_res.duration_ms,
+                    next_port="fail",
+                    error=acp_res.error or "ACP Agent 执行失败",
+                    actual=out_payload,
+                    output_var=out_payload,
+                    metrics={"duration_ms": acp_res.duration_ms},
                 )
 
             mcp_config_path = ""
