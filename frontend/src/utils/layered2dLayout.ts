@@ -307,10 +307,24 @@ export async function computeLayered2DLayout(
     const cols = chooseCols(ids.length);
     const rows = Math.ceil(ids.length / cols);
     const maxW = Math.max(...ids.map((id) => sizeMap.get(id)?.w || 240));
-    const maxH = Math.max(...ids.map((id) => sizeMap.get(id)?.h || 72));
+    const rowTopMargins: number[] = Array(rows).fill(0);
+    const rowCardHeights: number[] = Array(rows).fill(0);
+    const rowBotMargins: number[] = Array(rows).fill(0);
+    ids.forEach((id, idx) => {
+      const row = idx % rows;
+      const mg = marginOf(id);
+      const h = sizeMap.get(id)?.h || 72;
+      rowTopMargins[row] = Math.max(rowTopMargins[row], mg.top);
+      rowCardHeights[row] = Math.max(rowCardHeights[row], h);
+      rowBotMargins[row] = Math.max(rowBotMargins[row], mg.bottom);
+    });
+    const rowEffHeights = rowCardHeights.map(
+      (ch, r) => rowTopMargins[r] + ch + rowBotMargins[r]
+    );
     const totalW = cols * maxW + (cols - 1) * COL_GAP;
-    const totalH = rows * maxH + (rows - 1) * ROW_GAP;
-    return { cols, rows, maxW, maxH, totalW, totalH };
+    const totalH =
+      rowEffHeights.reduce((acc, v) => acc + v, 0) + Math.max(0, rows - 1) * ROW_GAP;
+    return { cols, rows, maxW, totalW, totalH, rowTopMargins, rowEffHeights };
   };
 
   // 3. 预计算宿主上下拱形尺寸：
@@ -469,12 +483,19 @@ export async function computeLayered2DLayout(
       ? op.y - mg.top - ARCH_GAP_ABOVE_OWNER - b.totalH
       : op.y + osz.h + mg.bottom + ARCH_GAP_BELOW_OWNER;
 
+    const rowOffsets: number[] = [];
+    let accY = 0;
+    for (let r = 0; r < b.rows; r++) {
+      rowOffsets.push(accY + b.rowTopMargins[r]);
+      accY += b.rowEffHeights[r] + ROW_GAP;
+    }
+
     ids.forEach((id, idx) => {
       // 按列优先填充（每列形成整齐的垂直总线通道，避免连线穿过中间卡片）
       const col = Math.floor(idx / b.rows);
       const row = idx % b.rows;
       const x = Math.round(startX + col * (b.maxW + COL_GAP));
-      const y = Math.round(baseY + row * (b.maxH + ROW_GAP));
+      const y = Math.round(baseY + rowOffsets[row]);
       positions.set(id, { x, y });
 
       // PCB 总线式翻转规则（零穿卡，正向/反向画布几何一致）：
