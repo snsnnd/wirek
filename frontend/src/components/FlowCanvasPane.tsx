@@ -72,6 +72,7 @@ import {
   getElkInstance,
   hydrateContextOutputs,
 } from "./flow/PortSmoothStepEdge";
+import { computeLayered2DLayout } from "../utils/layered2dLayout";
 import { FlowSettingsPopover } from "./flow/FlowSettingsPopover";
 import { DetachedOutputWindow } from "./flow/DetachedOutputWindow";
 import { PinnedOutputsDock } from "./flow/PinnedOutputsDock";
@@ -1226,87 +1227,32 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
     try {
       const reverseLayout = nodes.every((n) => Boolean(n.data.flipX));
       const elk = await getElkInstance();
-      const nodePortsMap = new Map<string, string[]>();
-      const elkNodes = nodes.map((n) => {
-        const outPorts =
-          Array.isArray(n.data.ports) && n.data.ports.length > 0 ? n.data.ports : ["out"];
-        nodePortsMap.set(n.id, outPorts);
-        const w = Math.max(220, Math.round((n as any).measured?.width || (n as any).width || 240));
-        const defaultH = n.data.save_as ? 94 : outPorts.length > 2 ? 88 : 68;
-        const h = Math.max(56, Math.round((n as any).measured?.height || (n as any).height || defaultH));
-        return {
-          id: n.id,
-          width: w,
-          height: h,
-          layoutOptions: {
-            "org.eclipse.elk.portConstraints": "FIXED_ORDER",
-          },
-          ports: [
-            {
-              id: `${n.id}::in`,
-              layoutOptions: { "org.eclipse.elk.port.side": reverseLayout ? "EAST" : "WEST" },
-            },
-            ...outPorts.map((p, idx) => ({
-              id: `${n.id}::out::${p}`,
-              layoutOptions: {
-                "org.eclipse.elk.port.side": reverseLayout ? "WEST" : "EAST",
-                "org.eclipse.elk.port.index": String(idx),
-              },
-            })),
-          ],
-        };
-      });
-
-      const nodeIds = new Set(nodes.map((n) => n.id));
-      const elkEdges = edges
-        .filter((e) => nodeIds.has(e.source) && nodeIds.has(e.target) && e.source !== e.target)
-        .map((e, idx) => {
-          const validPorts = nodePortsMap.get(e.source) || ["out"];
-          const rawPort = e.sourceHandle || "out";
-          const usePort = validPorts.includes(rawPort) ? rawPort : validPorts[0];
-          return {
-            id: e.id || `edge_${idx}`,
-            sources: [`${e.source}::out::${usePort}`],
-            targets: [`${e.target}::in`],
-          };
-        });
-
-      const laid = await elk.layout({
-        id: "root",
-        layoutOptions: {
-          "elk.algorithm": "layered",
-          "elk.direction": reverseLayout ? "LEFT" : "RIGHT",
-          "elk.layered.spacing.nodeNodeBetweenLayers": "88",
-          "elk.spacing.nodeNode": "42",
-          "elk.spacing.edgeNode": "28",
-          "elk.layered.crossingMinimization.strategy": "LAYER_SWEEP",
-          "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
-          "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
-          "elk.separateConnectedComponents": "true",
-          "elk.spacing.componentComponent": "72",
-          "elk.padding": "[top=60,left=60,bottom=60,right=60]",
-        },
-        children: elkNodes,
-        edges: elkEdges,
-      });
-
-      const posMap = new Map<string, { x: number; y: number }>();
-      for (const ch of laid.children || []) {
-        if (typeof ch.x === "number" && typeof ch.y === "number") {
-          posMap.set(ch.id, { x: Math.round(ch.x), y: Math.round(ch.y) });
-        }
-      }
+      const { positions: posMap, flipXUpdates } = await computeLayered2DLayout(
+        elk,
+        nodes,
+        edges,
+        { reverseLayout }
+      );
 
       pushHistory();
       setNodes((nds) =>
         nds.map((n) => {
           const p = posMap.get(n.id);
-          return p ? { ...n, position: p } : n;
+          const nextFlipX = flipXUpdates.get(n.id);
+          if (!p && nextFlipX === undefined) return n;
+          return {
+            ...n,
+            position: p || n.position,
+            data:
+              nextFlipX !== undefined
+                ? { ...n.data, flipX: nextFlipX }
+                : n.data,
+          };
         })
       );
-      showToast("已自动整理布局");
+      showToast("已按 2D 分层布局自动整理");
       setTimeout(() => {
-        fitView({ padding: 0.25, duration: 250 });
+        fitView({ padding: 0.22, duration: 250 });
       }, 30);
     } catch (err: any) {
       showToast(`自动整理失败: ${err?.message || String(err)}`);
