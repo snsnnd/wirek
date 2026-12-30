@@ -415,6 +415,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
   const lastHandledFsTickRef = useRef<number>(0);
   const lastLoadedHarnessSessionRef = useRef<string>("");
   const lastHandledNewSessionSeqRef = useRef<number>(0);
+  const lastFittedFlowRef = useRef<string>("");
 
   const atomMap = useMemo(() => {
     const m = new Map<string, StepMeta>();
@@ -895,6 +896,12 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         setExternalDiskChanged(false);
         setPast([]);
         setFuture([]);
+        if (rfNodes.length > 0 && lastFittedFlowRef.current !== `${projectId}:${flowId}`) {
+          lastFittedFlowRef.current = `${projectId}:${flowId}`;
+          window.setTimeout(() => {
+            if (alive) fitView({ padding: 0.22, duration: 0 });
+          }, 80);
+        }
       })
       .catch((err) => {
         if (alive) showToast(`加载失败: ${err.message}`);
@@ -2820,13 +2827,18 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
         )}
 
         {/* In-Place Floating Node Popover (Parameters + Structured Live Output) */}
-        {inspectedNode && (
+        {inspectedNode && (() => {
+          const wrapW = canvasWrapRef.current?.clientWidth || 0;
+          const effW = wrapW > 0 ? Math.min(popoverWidth, Math.max(280, wrapW - 24)) : popoverWidth;
+          const effLeft = wrapW > 0 ? Math.max(12, Math.min(popoverPos.x, wrapW - effW - 12)) : popoverPos.x;
+          return (
           <div
             ref={inspectorRef}
             style={{
-              left: `${popoverPos.x}px`,
+              left: `${effLeft}px`,
               top: `${popoverPos.y}px`,
-              width: `${popoverWidth}px`,
+              width: `${effW}px`,
+              maxWidth: "calc(100% - 24px)",
               maxHeight: "calc(100% - 76px)",
             }}
             onClick={(e) => e.stopPropagation()}
@@ -3709,7 +3721,8 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               )}
             </div>
           </div>
-        )}
+          );
+        })()}
 
 
         {/* Independent Detached Node Output Window (split from Properties) */}

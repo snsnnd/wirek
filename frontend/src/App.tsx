@@ -241,6 +241,7 @@ export function App() {
     flowId: string;
     seq: number;
   } | null>(null);
+  const [tabSessions, setTabSessions] = useState<Record<string, string>>({});
   const [fsTick, setFsTick] = useState<{ tick: number; changed: string[] }>({ tick: 0, changed: [] });
   const [renameModal, setRenameModal] = useState<{ kind: "flow" | "script" | "env" | "session"; oldId: string } | null>(null);
   const [renameInput, setRenameInput] = useState("");
@@ -447,11 +448,12 @@ export function App() {
     setTabs([]);
     setActiveTabKey("");
     setDirtyTabs({});
+    setTabSessions({});
     setLiveOutput(null);
     loadWorkspace(pid, true);
   };
 
-  const openFlowTab = useCallback((flowId: string) => {
+  const openFlowTab = useCallback((flowId: string, opts?: { preserveSession?: boolean }) => {
     const key = `flow:${flowId}`;
     if (!canLeaveActiveTab(key)) return;
     const base = flowId.includes("/") ? flowId.slice(flowId.lastIndexOf("/") + 1) : flowId;
@@ -460,6 +462,14 @@ export function App() {
         ? prev
         : [...prev, { key, kind: "flow", id: flowId, label: `${base}.yaml` }]
     );
+    if (!opts?.preserveSession) {
+      setTabSessions((prev) => {
+        if (!(key in prev)) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }
     setActiveTabKey(key);
     setActivity("explorer");
   }, [canLeaveActiveTab]);
@@ -518,7 +528,9 @@ export function App() {
       const sid = session.session_id || session.id;
       const fid = String(session.flow_id || "").trim();
       if (fid) {
-        openFlowTab(fid);
+        const key = `flow:${fid}`;
+        openFlowTab(fid, { preserveSession: true });
+        setTabSessions((prev) => ({ ...prev, [key]: sid }));
         setHarnessLoadRequest((prev) => ({
           flowId: fid,
           sessionId: sid,
@@ -536,6 +548,12 @@ export function App() {
       if (!window.confirm("当前文件有未保存的修改，确定要关闭吗？")) return;
     }
     setDirtyTabs((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    setTabSessions((prev) => {
       if (!(key in prev)) return prev;
       const next = { ...prev };
       delete next[key];
@@ -891,7 +909,13 @@ export function App() {
             onOpenEnv={openEnvTab}
             activeRunEnv={activeEnv}
             harnessEnabled={harnessEnabled}
-            activeSessionId={activeTab?.kind === "session" ? activeTab.id : null}
+            activeSessionId={
+              activeTab?.kind === "session"
+                ? activeTab.id
+                : activeTab?.kind === "flow"
+                  ? tabSessions[activeTab.key] || null
+                  : null
+            }
             onOpenSession={openHarnessSession}
             onInsertSubflow={(flow) =>
               setPendingInsertSubflow({ flow, seq: Date.now() })
@@ -978,6 +1002,7 @@ export function App() {
               {tabs.map((tab) => {
                 const active = tab.key === activeTabKey;
                 const isDirty = Boolean(dirtyTabs[tab.key]);
+                const tabSessionId = tab.kind === "flow" ? tabSessions[tab.key] || "" : "";
                 return (
                   <div
                     key={tab.key}
@@ -987,7 +1012,9 @@ export function App() {
                     }}
                     title={
                       tab.kind === "flow"
-                        ? `flows/${tab.id}.yaml`
+                        ? tabSessionId
+                          ? `flows/${tab.id}.yaml · session: ${tabSessionId}`
+                          : `flows/${tab.id}.yaml`
                         : tab.kind === "script"
                         ? `scripts/${scriptRelPath(tab.id)}`
                         : tab.kind === "session"
@@ -996,7 +1023,9 @@ export function App() {
                     }
                     className={`group h-full px-3 flex items-center gap-2 border-r border-zinc-200/80 cursor-pointer text-xs shrink-0 transition-colors ${
                       active
-                        ? "bg-white text-zinc-900 font-medium border-t-2 border-t-zinc-900"
+                        ? tabSessionId
+                          ? "bg-white text-zinc-900 font-medium border-t-2 border-t-violet-600"
+                          : "bg-white text-zinc-900 font-medium border-t-2 border-t-zinc-900"
                         : "bg-zinc-100 text-zinc-600 hover:bg-zinc-50"
                     }`}
                   >
@@ -1010,6 +1039,14 @@ export function App() {
                       <Settings2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                     )}
                     <span className="truncate max-w-[160px]">{tab.label}</span>
+                    {tabSessionId && (
+                      <span
+                        title={`当前加载会话: ${tabSessionId}`}
+                        className="px-1.5 py-0.5 rounded bg-violet-50 border border-violet-200/80 text-violet-700 font-mono text-[10px] max-w-[110px] truncate shrink-0"
+                      >
+                        {tabSessionId}
+                      </span>
+                    )}
                     <button
                       type="button"
                       title={isDirty ? "有未保存修改 · 点击关闭" : "关闭标签"}

@@ -292,7 +292,7 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
 
         {sortedFlows.map((flow) => {
           const tabKey = `flow:${flow.id}`;
-          const isActive = activeTabKey === tabKey;
+          const isActive = activeTabKey === tabKey && !activeSessionId;
           const baseName = flow.id.includes("/")
             ? flow.id.slice(flow.id.lastIndexOf("/") + 1)
             : flow.id;

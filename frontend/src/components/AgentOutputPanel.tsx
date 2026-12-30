@@ -94,7 +94,7 @@ function buildTraceItems(data: AgentOutputData): AgentTraceItem[] {
 
 function renderInlineMarkdown(line: string, keyPrefix: string): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
-  const regex = /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\(https?:\/\/[^)]+\))/g;
+  const regex = /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\(https?:\/\/[^)]+\)|(?<!\*)\*(?!\s)(?:[^*]+?)(?<!\s)\*(?!\*))/g;
   let lastIdx = 0;
   let match: RegExpExecArray | null;
   let idx = 0;
@@ -115,8 +115,14 @@ function renderInlineMarkdown(line: string, keyPrefix: string): React.ReactNode[
     } else if (token.startsWith("**") && token.endsWith("**")) {
       nodes.push(
         <strong key={`${keyPrefix}_b_${idx++}`} className="font-semibold text-zinc-900">
-          {token.slice(2, -2)}
+          {renderInlineMarkdown(token.slice(2, -2), `${keyPrefix}_bi_${idx}`)}
         </strong>
+      );
+    } else if (token.startsWith("*") && token.endsWith("*") && token.length > 2) {
+      nodes.push(
+        <em key={`${keyPrefix}_i_${idx++}`} className="italic text-zinc-800">
+          {renderInlineMarkdown(token.slice(1, -1), `${keyPrefix}_ii_${idx}`)}
+        </em>
       );
     } else if (token.startsWith("[")) {
       const m = /^\[([^\]]+)\]\((https?:\/\/[^)]+)\)$/.exec(token);
@@ -142,6 +148,23 @@ function renderInlineMarkdown(line: string, keyPrefix: string): React.ReactNode[
     nodes.push(line.slice(lastIdx));
   }
   return nodes;
+}
+
+function splitTableRow(row: string): string[] {
+  const trimmed = row.trim().replace(/^\|/, "").replace(/\|$/, "");
+  return trimmed.split("|").map((c) => c.trim());
+}
+
+function isTableSeparator(row: string): boolean {
+  const cells = splitTableRow(row);
+  return cells.length > 0 && cells.every((c) => /^:?-{2,}:?$/.test(c));
+}
+
+function isTableStart(lines: string[], idx: number): boolean {
+  if (idx + 1 >= lines.length) return false;
+  const header = lines[idx].trim();
+  const sep = lines[idx + 1].trim();
+  return header.includes("|") && sep.includes("|") && isTableSeparator(sep);
 }
 
 export const MarkdownView: React.FC<{ content: string; onCopy?: (t: string) => void }> = ({
@@ -173,7 +196,7 @@ export const MarkdownView: React.FC<{ content: string; onCopy?: (t: string) => v
           key={`code_${curIdx}`}
           className="rounded-lg border border-zinc-200 bg-zinc-900 text-zinc-100 overflow-hidden my-1.5"
         >
-          <div className="flex items-center justify-between px-2.5 py-1 bg-zinc-800/90 text-[10px] text-zinc-400">
+          <div className="flex items-center justify-between px-2.5 py-1 bg-zinc-800/90 text-[10px] text-zinc-400 select-none">
             <span className="font-mono">{lang || "code"}</span>
             <button
               type="button"
@@ -279,6 +302,53 @@ export const MarkdownView: React.FC<{ content: string; onCopy?: (t: string) => v
       continue;
     }
 
+    if (/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
+      elements.push(<hr key={`hr_${blockKey++}`} className="my-2 border-zinc-200" />);
+      i++;
+      continue;
+    }
+
+    if (isTableStart(lines, i)) {
+      const headers = splitTableRow(lines[i]);
+      i += 2;
+      const bodyRows: string[][] = [];
+      while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
+        bodyRows.push(splitTableRow(lines[i]));
+        i++;
+      }
+      const tKey = blockKey++;
+      elements.push(
+        <div key={`tbl_${tKey}`} className="my-2 overflow-x-auto rounded-lg border border-zinc-200">
+          <table className="min-w-full border-collapse text-[11.5px] text-left">
+            <thead className="bg-zinc-50 text-zinc-700">
+              <tr>
+                {headers.map((h, hi) => (
+                  <th
+                    key={hi}
+                    className="px-2.5 py-1.5 font-semibold border-b border-zinc-200 whitespace-nowrap"
+                  >
+                    {renderInlineMarkdown(h, `th_${tKey}_${hi}`)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-100 bg-white">
+              {bodyRows.map((row, ri) => (
+                <tr key={ri} className="hover:bg-zinc-50/70">
+                  {headers.map((_, ci) => (
+                    <td key={ci} className="px-2.5 py-1.5 text-zinc-700 align-top">
+                      {renderInlineMarkdown(row[ci] ?? "", `td_${tKey}_${ri}_${ci}`)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+      continue;
+    }
+
     const pLines: string[] = [];
     while (
       i < lines.length &&
@@ -287,7 +357,9 @@ export const MarkdownView: React.FC<{ content: string; onCopy?: (t: string) => v
       !/^(#{1,4})\s+/.test(lines[i]) &&
       !lines[i].trimStart().startsWith("> ") &&
       !/^\s*[-*+]\s+/.test(lines[i]) &&
-      !/^\s*\d+\.\s+/.test(lines[i])
+      !/^\s*\d+\.\s+/.test(lines[i]) &&
+      !/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(lines[i]) &&
+      !isTableStart(lines, i)
     ) {
       pLines.push(lines[i]);
       i++;
@@ -791,13 +863,16 @@ export const AgentWorkbenchModal: React.FC<{
   const effSystem = (data?.system_prompt || systemPrompt || "").trim();
   const hasSessionContext = Boolean(data?.context && typeof data.context === "object");
 
-  // Split context.messages into earlier chronological history + latest turn
-  // When streaming a new follow-up (pendingUserMsg), all existing contextMessages belong to prior history.
+  // Split context.messages into earlier chronological history + latest real user turn
+  // Internal "[系统提示]" wrap-up/loop-guard nudges are NOT real user prompts.
+  const isSystemNoticeMsg = (m: any): boolean =>
+    Boolean(m && m.role === "user" && /^\s*\[系统提示\]/.test(String(m.content || "")));
+
   let lastUserIdx = -1;
   if (!pendingUserMsg) {
     for (let i = contextMessages.length - 1; i >= 0; i--) {
       const m = contextMessages[i];
-      if (m && m.role === "user" && String(m.content || "").trim()) {
+      if (m && m.role === "user" && String(m.content || "").trim() && !isSystemNoticeMsg(m)) {
         lastUserIdx = i;
         break;
       }
@@ -808,12 +883,82 @@ export const AgentWorkbenchModal: React.FC<{
     : lastUserIdx > 0
       ? contextMessages.slice(0, lastUserIdx)
       : [];
-  const historyBubbles = historySlice
-    .filter((m) => m && (m.role === "user" || m.role === "assistant") && String(m.content || "").trim())
-    .map((m) => ({
-      role: m.role as "user" | "assistant",
-      content: String(m.content || "").trim(),
-    }));
+
+  type TimelineEntry =
+    | { kind: "user"; content: string }
+    | { kind: "notice"; content: string }
+    | { kind: "assistant"; content: string }
+    | { kind: "tool_group"; rounds: number; calls: Array<{ name: string; args: string; result?: string }> };
+
+  const buildTimelineEntries = (slice: any[]): TimelineEntry[] => {
+    const out: TimelineEntry[] = [];
+    let pendingGroup: { kind: "tool_group"; rounds: number; calls: Array<{ name: string; args: string; result?: string }> } | null = null;
+    const callById = new Map<string, { name: string; args: string; result?: string }>();
+    const flushGroup = () => {
+      if (pendingGroup && pendingGroup.calls.length > 0) {
+        out.push(pendingGroup);
+      }
+      pendingGroup = null;
+      callById.clear();
+    };
+    for (const m of slice) {
+      if (!m || typeof m !== "object") continue;
+      const role = String(m.role || "");
+      const txt = String(m.content ?? "").trim();
+      if (role === "user") {
+        if (!txt) continue;
+        flushGroup();
+        if (isSystemNoticeMsg(m)) {
+          out.push({ kind: "notice", content: txt });
+        } else {
+          out.push({ kind: "user", content: txt });
+        }
+      } else if (role === "assistant") {
+        const tcs = Array.isArray(m.tool_calls) ? m.tool_calls : [];
+        if (txt) {
+          flushGroup();
+          out.push({ kind: "assistant", content: txt });
+        }
+        if (tcs.length > 0) {
+          if (!pendingGroup) pendingGroup = { kind: "tool_group", rounds: 0, calls: [] };
+          pendingGroup.rounds += 1;
+          for (const tc of tcs) {
+            const name = String(tc?.name || tc?.function?.name || "tool");
+            const rawArgs = tc?.arguments ?? tc?.function?.arguments ?? {};
+            const argsStr = typeof rawArgs === "string" ? rawArgs : JSON.stringify(rawArgs);
+            const item = { name, args: argsStr };
+            pendingGroup.calls.push(item);
+            if (tc?.id) callById.set(String(tc.id), item);
+          }
+        }
+      } else if (role === "tool") {
+        const tid = m.tool_call_id ? String(m.tool_call_id) : "";
+        const target = (tid && callById.get(tid)) || null;
+        if (target) {
+          target.result = txt.length > 800 ? `${txt.slice(0, 800)}…` : txt;
+        } else {
+          if (!pendingGroup) pendingGroup = { kind: "tool_group", rounds: 0, calls: [] };
+          pendingGroup.calls.push({
+            name: String(m.name || "tool"),
+            args: "",
+            result: txt.length > 800 ? `${txt.slice(0, 800)}…` : txt,
+          });
+        }
+      }
+    }
+    flushGroup();
+    return out;
+  };
+
+  const historyEntries = buildTimelineEntries(historySlice);
+  const currentTurnSlice =
+    !pendingUserMsg && lastUserIdx >= 0 ? contextMessages.slice(lastUserIdx + 1) : [];
+  // When viewing a persisted session (traceItems is empty), reconstruct tool calls & system notices
+  // between the user prompt and the final assistant reply so turns never silently disappear.
+  const currentTurnEntries =
+    traceItems.length === 0 && currentTurnSlice.length > 0
+      ? buildTimelineEntries(currentTurnSlice.slice(0, Math.max(0, currentTurnSlice.length - (data?.text ? 1 : 0))))
+      : [];
 
   const currentTurnUser = pendingUserMsg
     ? pendingUserMsg
@@ -949,23 +1094,50 @@ export const AgentWorkbenchModal: React.FC<{
           )}
 
           {/* Earlier conversation history (multi-turn chronological) */}
-          {historyBubbles.map((msg, idx) =>
-            msg.role === "user" ? (
+          {historyEntries.map((entry, idx) =>
+            entry.kind === "user" ? (
               <div key={`hist_u_${idx}`} className="flex items-start gap-2.5 justify-end">
                 <div className="max-w-[82%] rounded-2xl rounded-tr-sm bg-zinc-800/90 text-white px-4 py-2.5 text-[12.5px] leading-relaxed whitespace-pre-wrap shadow-xs">
-                  {msg.content}
+                  {entry.content}
                 </div>
                 <div className="w-7 h-7 rounded-full bg-zinc-200 flex items-center justify-center shrink-0 mt-0.5">
                   <User className="w-3.5 h-3.5 text-zinc-600" />
                 </div>
               </div>
+            ) : entry.kind === "notice" ? (
+              <div key={`hist_n_${idx}`} className="flex justify-center">
+                <div className="max-w-[90%] rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-[11px] text-amber-800">
+                  {entry.content}
+                </div>
+              </div>
+            ) : entry.kind === "tool_group" ? (
+              <details
+                key={`hist_t_${idx}`}
+                className="group ml-9 rounded-xl border border-zinc-200/90 bg-white/90 px-3 py-2 text-[11.5px] text-zinc-600"
+              >
+                <summary className="cursor-pointer select-none flex items-center gap-1.5 text-[11px] font-medium text-zinc-600">
+                  <Wrench className="w-3 h-3 text-violet-500 shrink-0" />
+                  已执行 {entry.rounds || 1} 轮工具调用（{entry.calls.length} 次动作）·{" "}
+                  <span className="group-open:hidden">点击展开明细</span>
+                  <span className="hidden group-open:inline">点击收起明细</span>
+                </summary>
+                <div className="mt-2 space-y-1.5 max-h-72 overflow-y-auto pr-1">
+                  {entry.calls.map((c, ci) => (
+                    <div key={ci} className="rounded-lg bg-zinc-50 border border-zinc-100 px-2.5 py-1.5 font-mono text-[10.5px]">
+                      <div className="font-semibold text-indigo-700">{c.name}</div>
+                      {c.args && <div className="text-zinc-500 break-all mt-0.5">{c.args.length > 240 ? `${c.args.slice(0, 240)}…` : c.args}</div>}
+                      {c.result && <div className="text-zinc-600 whitespace-pre-wrap break-all mt-1 pt-1 border-t border-zinc-200/70">{c.result}</div>}
+                    </div>
+                  ))}
+                </div>
+              </details>
             ) : (
               <div key={`hist_a_${idx}`} className="flex items-start gap-2.5">
                 <div className="w-7 h-7 rounded-full bg-violet-100 text-violet-700 flex items-center justify-center shrink-0 mt-0.5">
                   <Sparkles className="w-3.5 h-3.5" />
                 </div>
                 <div className="flex-1 min-w-0 rounded-2xl rounded-tl-sm bg-white/90 border border-zinc-200/80 px-4 py-3 shadow-xs">
-                  <MarkdownView content={msg.content} onCopy={onCopy} />
+                  <MarkdownView content={entry.content} onCopy={onCopy} />
                 </div>
               </div>
             )
@@ -980,6 +1152,51 @@ export const AgentWorkbenchModal: React.FC<{
               <div className="w-7 h-7 rounded-full bg-zinc-200 flex items-center justify-center shrink-0 mt-0.5">
                 <User className="w-3.5 h-3.5 text-zinc-600" />
               </div>
+            </div>
+          )}
+
+          {/* Reconstructed tool timeline & system notices when viewing a loaded session */}
+          {currentTurnEntries.length > 0 && (
+            <div className="space-y-2.5">
+              {currentTurnEntries.map((entry, idx) =>
+                entry.kind === "notice" ? (
+                  <div key={`cur_n_${idx}`} className="flex justify-center">
+                    <div className="max-w-[90%] rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-[11px] text-amber-800">
+                      {entry.content}
+                    </div>
+                  </div>
+                ) : entry.kind === "tool_group" ? (
+                  <details
+                    key={`cur_t_${idx}`}
+                    className="group ml-9 rounded-xl border border-zinc-200/90 bg-white/90 px-3 py-2 text-[11.5px] text-zinc-600"
+                  >
+                    <summary className="cursor-pointer select-none flex items-center gap-1.5 text-[11px] font-medium text-zinc-600">
+                      <Wrench className="w-3 h-3 text-violet-500 shrink-0" />
+                      已执行 {entry.rounds || 1} 轮工具调用（{entry.calls.length} 次动作）·{" "}
+                      <span className="group-open:hidden">点击展开明细</span>
+                      <span className="hidden group-open:inline">点击收起明细</span>
+                    </summary>
+                    <div className="mt-2 space-y-1.5 max-h-72 overflow-y-auto pr-1">
+                      {entry.calls.map((c, ci) => (
+                        <div key={ci} className="rounded-lg bg-zinc-50 border border-zinc-100 px-2.5 py-1.5 font-mono text-[10.5px]">
+                          <div className="font-semibold text-indigo-700">{c.name}</div>
+                          {c.args && <div className="text-zinc-500 break-all mt-0.5">{c.args.length > 240 ? `${c.args.slice(0, 240)}…` : c.args}</div>}
+                          {c.result && <div className="text-zinc-600 whitespace-pre-wrap break-all mt-1 pt-1 border-t border-zinc-200/70">{c.result}</div>}
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                ) : entry.kind === "assistant" ? (
+                  <div key={`cur_a_${idx}`} className="flex items-start gap-2.5">
+                    <div className="w-7 h-7 rounded-full bg-violet-100 text-violet-700 flex items-center justify-center shrink-0 mt-0.5">
+                      <Sparkles className="w-3.5 h-3.5" />
+                    </div>
+                    <div className="flex-1 min-w-0 rounded-2xl rounded-tl-sm bg-white/90 border border-zinc-200/80 px-4 py-3 shadow-xs">
+                      <MarkdownView content={entry.content} onCopy={onCopy} />
+                    </div>
+                  </div>
+                ) : null
+              )}
             </div>
           )}
 
@@ -1053,7 +1270,7 @@ export const AgentWorkbenchModal: React.FC<{
             </div>
           )}
 
-          {!activeStreaming && !data && !currentTurnUser && historyBubbles.length === 0 && (
+          {!activeStreaming && !data && !currentTurnUser && historyEntries.length === 0 && (
             <div className="h-48 flex flex-col items-center justify-center text-center text-xs text-zinc-400 gap-2">
               <MessageSquare className="w-6 h-6 text-zinc-300" />
               <div>尚无对话记录，可在下方输入临时指令直接发送运行</div>
