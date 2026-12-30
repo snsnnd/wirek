@@ -5,6 +5,7 @@ mode: once
 vars:
   workspace_dir: "."
   task: 请先了解工作区结构，使用符号索引定位核心入口并汇报验证建议。
+  session_id: coding_main
   enable_critic: true
   notify_channel: memory
   notify_to: "ops@example.local"
@@ -18,11 +19,14 @@ nodes:
       path: "{{workspace_dir}}"
   - id: quick_ask_temp
     action: control.call_flow
-    label: 临时快速询问 (不随主流执行)
+    label: 临时同源侧问 (不随主流执行)
     params:
       flow_id: base_harness/subflows/quick_ask
       vars:
         question: "{{ai:临时想询问的问题}}"
+        session_id: "{{session_id}}"
+        readonly: true
+        persist: false
   - id: chk_ws
     action: control.call_flow
     label: 加载工作区工具包
@@ -69,7 +73,8 @@ nodes:
     action: harness.context
     label: 主编码上下文
     params:
-      persist: false
+      session_id: "{{session_id}}"
+      persist: true
       compact: true
   - id: agent
     action: harness.agent

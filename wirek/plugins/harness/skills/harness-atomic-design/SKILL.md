@@ -92,8 +92,11 @@ edges:
    - `harness.subagent` 派生空白独立上下文的只读子 Agent，只把精炼结论返回主上下文。
 3. **用 `harness.model` + `control.while` 自建白盒 Loop**：
    - `context` 参数同时接受 `string` 与 `object`（`dict`）；循环内传 `context: "{{loop_ctx.context}}"`、`save_as: loop_ctx`，首轮后清空 `turn_prompt` 并用 `loop_continue = {{loop_ctx.has_tool_calls}}` 控制退出（完整示例见 `base_harness/subflows/custom_model_loop.yaml`）。
-4. **子 Flow 挂载边界与 Flow-as-Subagent 安全护栏**：
-   - 普通 `control.call_flow` 挂到 `cap` 口时暴露为单个 `subflow_tool`（无需先进入子 Flow）；不会自动展开内部普通业务节点。
+4. **子 Flow 挂载展开规则与 Flow-as-Subagent 安全护栏**：
+   - 将 `control.call_flow` 连到 Agent `cap` 口时，引擎自动区分两种模式：
+     - **纯能力包（入口为 `harness.kit` / `harness.skill` / `harness.mcp`，如 `base_harness/toolkits/*.yaml`）**：自动展开为渐进式能力图（不要在入口前放 `workspace.open`，否则会被判定为普通子流程）。
+     - **业务/子 Agent 子流程（如 `subflows/quick_ask`）**：暴露为单个 `subflow_tool`（无需先进入子流程）。
+   - **同源上下文侧问**：主 `harness.context` 开启 `persist: true` + 固定 `session_id` 后，其他节点/子流程指向同一 `session_id` 即可共享会话；`readonly: true` 只读旁路询问不污染主会话，`readonly: false` 会把问答写回同一会话 JSON。
    - MCP 工具 `run_plan` / `run_flow` 默认启用 3 道护栏：`depth` 嵌套熔断（默认 `max_depth=2`）、`readonly` 权限只降不升（父级只读时拦截副作用节点且子级无法提权）、`compact: true` 精炼回传（完整详情走 `inspect_run`）。
 5. **Coding 可靠性内置机制**：
    - 喂给模型的 `fs_read` 自动带 1-indexed 行号前缀，并按 `.gitignore`（含 `/out/` 等根锚定规则）裁剪扫描；自动压缩时自动清空 `_fs_read_cache`。

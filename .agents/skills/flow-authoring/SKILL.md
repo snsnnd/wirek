@@ -137,7 +137,10 @@ When a flow mutates real hardware, device parameters, or shared state:
 - Node-level `parallel: true` fans out outgoing branches of that node. Parallel branches merge vars with conflict logging; join nodes (`join` or in_deg > 1) support `join_mode: any | all`.
 
 ### Subflow Capability Mounting & Flow-as-Subagent Guardrails
-- Mounting a `control.call_flow` node directly onto an Agent's `cap` port exposes it as a single composite `subflow_tool` (callable on demand without entering the subflow first). Note: it does **not** flatten non-kit internal nodes into separate atomic tools unless the subflow's entry is `harness.kit` / `harness.skill` / `harness.mcp`.
+- Mounting a `control.call_flow` node directly onto an Agent's `cap` port has two modes automatically selected by `_is_capability_subflow()`:
+  - **Entry is `harness.kit` / `harness.skill` / `harness.mcp`** (e.g. all 5 flows in `base_harness/toolkits/*.yaml`): **automatically expands** the subflow into a progressive capability graph on the parent Agent with a single wire. Keep toolkit flows pure (`harness.kit` entry, no `workspace.open` before it).
+  - **Ordinary business / sub-Agent subflow** (e.g. `subflows/quick_ask`, `subflows/code_verifier`): exposed as a single composite `subflow_tool` (callable on demand without entering the subflow first).
+- **Same-session side questions (`session_id` + `readonly`)**: To query a main Agent's live conversation from a separate `quick_ask` helper node, persist the main `harness.context` (`persist: true`, fixed `session_id`) and point the helper's `harness.context` at the same `session_id`. Use `readonly: true` to peek without mutating the main session JSON, or `readonly: false` (`persist: true`) to append the Q&A back into the shared session.
 - MCP `run_plan` and `run_flow` enforce 3 guardrails by default: `depth` circuit breaker (`max_depth=2`, via `ContextVar`), downward-only `readonly` privilege scoping (blocks mutating/exec/notify nodes and prevents child escalation), and `compact: true` concise summary returns (use `inspect_run(run_id)` for full details).
 
 ### Self-Built Agent Loop (`harness.model` + `control.while`)

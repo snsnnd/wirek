@@ -1,24 +1,14 @@
 id: base_harness/toolkits/workspace_fs
 name: 工具包：工作区与代码读写
-description: 可复用的工作区文件能力子流程（workspace.open + 列表/检索/符号索引/带行号读取/编辑/原子多 hunk 补丁/写入），供上层 Flow 通过 control.call_flow 直接挂载或调用。
+description: 纯 harness.kit 入口的工作区文件能力包：连到任意 Agent 的 cap 口即可自动展开为渐进式工具图（list/grep/symbols/read/edit/patch/write）；也可单独调用。
 mode: once
-vars:
-  workspace_dir: "."
-  action_mode: inspect
-  target_path: "."
-  pattern: ""
 nodes:
-  - id: ws
-    action: workspace.open
-    label: 打开工作区
-    params:
-      path: "{{workspace_dir}}"
   - id: kit
     action: harness.kit
     label: 文件与符号能力包
     params:
       name: workspace_fs
-      description: 工作区目录浏览、内容检索、AST/结构化符号索引、带行号读取、局部编辑与原子多处补丁
+      description: 工作区目录浏览、内容检索、AST/结构化符号索引、带行号读取、局部编辑、原子多 hunk 补丁与文件写入
   - id: t_list
     action: fs.list
     label: 列出目录
@@ -64,14 +54,7 @@ nodes:
     params:
       path: "{{ai:相对文件路径}}"
       content: "{{ai:完整文件内容}}"
-  - id: snapshot
-    action: fs.list
-    label: 汇总工作区顶层
-    save_as: ws_entries
-    params:
-      path: "{{target_path}}"
 edges:
-  - { from: ws, to: kit, port: out }
   - { from: kit, to: t_list, port: cap }
   - { from: kit, to: t_grep, port: cap }
   - { from: kit, to: t_symbols, port: cap }
@@ -79,4 +62,3 @@ edges:
   - { from: kit, to: t_edit, port: cap }
   - { from: kit, to: t_patch, port: cap }
   - { from: kit, to: t_write, port: cap }
-  - { from: ws, to: snapshot, port: out }
