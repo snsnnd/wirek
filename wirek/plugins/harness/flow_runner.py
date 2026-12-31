@@ -238,6 +238,7 @@ def run_flow_by_id(
         cancel_token=getattr(ctx, "cancel_token", None),
         on_progress=getattr(ctx, "on_progress", None),
         root_dir=eff_root,
+        internal=True,
     )
 
     raw_steps = res.get("steps") if isinstance(res.get("steps"), list) else res.get("records")

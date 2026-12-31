@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from ..core.triggers import TriggerStore, emit_trigger_event
+from ..core.triggers import TriggerStore, emit_trigger_event, ensure_scheduler
 from . import deps
 
 router = APIRouter()
@@ -61,7 +61,9 @@ def api_create_trigger(req: CreateTriggerReq) -> dict[str, Any]:
             stop_on_success=req.stop_on_success,
             note=req.note,
         )
-        return {"ok": True, "trigger": trig}
+        # 运行期新建的 Trigger 需要调度器在场，否则只会写库不会执行
+        sched = ensure_scheduler(deps.get_root())
+        return {"ok": True, "trigger": trig, "scheduler_active": sched is not None}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

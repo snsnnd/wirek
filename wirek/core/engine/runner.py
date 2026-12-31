@@ -128,6 +128,7 @@ class GenericEngine:
         allow_external_dataset: bool | None = None,
         resume_from: dict[str, Any] | None = None,
         on_checkpoint: Callable[[dict[str, Any]], None] | None = None,
+        internal: bool = False,
     ) -> dict[str, Any]:
         plan_id = str(plan.get("id") or "custom")
         safe_id = re.sub(r"[^0-9A-Za-z_\-\u4e00-\u9fa5]+", "_", plan_id).strip("_") or "run"
@@ -195,6 +196,11 @@ class GenericEngine:
             "preflight": preflight,
             "parallel_conflicts": [],
         }
+        # internal=True 表示「被别人当作积木/用例调用」，不算一次正式运行：
+        # 不发射 flow_done / flow_ok / flow_fail，避免 Agent 调子流程或 eval_suite
+        # 批量跑用例时把内部执行广播成外部事件（进而误触发触发器）。
+        if internal:
+            extra["internal"] = True
         diff: list[dict[str, Any]] = []
         active_resources: dict[str, ResourcePlugin] = {}
         before_snaps: dict[str, dict[str, Any]] = {}
@@ -424,7 +430,7 @@ class GenericEngine:
 
         listener_out = ctx.emit_end(summary, diff, extra) if started else {}
         # 顶层 Flow 结束后自动发射 flow_done / flow_ok / flow_fail 事件，供跨 Flow 事件触发器消费
-        if root_dir and plan.get("id") and not extra.get("is_subflow"):
+        if root_dir and plan.get("id") and not extra.get("internal"):
             try:
                 from ..triggers import emit_trigger_event
 

@@ -6,6 +6,7 @@ wirek Web 后端启动入口（轻量组装层）：
 """
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -16,17 +17,41 @@ from . import flow_store
 from .api import configure_api_deps, mount_core_routers
 from .api.deps import safe_project_enabled
 from .core import JobManager, default_root_dir, get_default_registry
+from .core.triggers import TriggerStore, ensure_scheduler
 
 DIST_DIR = Path(__file__).resolve().parent / "web" / "dist"
-
-app = FastAPI(title="wirek Studio · 通用插件化工作台")
-if (DIST_DIR / "assets").is_dir():
-    app.mount("/assets", StaticFiles(directory=str(DIST_DIR / "assets")), name="assets")
-JOB_MANAGER = JobManager(db_path=default_root_dir() / ".wirek_runtime.db")
 
 
 def _root() -> Path:
     return default_root_dir()
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    """服务端充当 Trigger 宿主：启动时若已有活动 Trigger 就拉起常驻调度器。
+
+    运行期新建的 Trigger 由 API / MCP 侧调用 `ensure_scheduler` 按需拉起，
+    所以这里只负责「重启后恢复」与「退出时优雅停机」。设 `WIREK_DISABLE_TRIGGERS=1`
+    可整体关闭调度。
+    """
+    scheduler = None
+    try:
+        store = TriggerStore(_root() / ".wirek_triggers.sqlite3")
+        if store.list_triggers(status="active", limit=1):
+            scheduler = ensure_scheduler(_root())
+    except Exception:
+        scheduler = None
+    try:
+        yield
+    finally:
+        if scheduler is not None:
+            scheduler.stop()
+
+
+app = FastAPI(title="wirek Studio · 通用插件化工作台", lifespan=_lifespan)
+if (DIST_DIR / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=str(DIST_DIR / "assets")), name="assets")
+JOB_MANAGER = JobManager(db_path=default_root_dir() / ".wirek_runtime.db")
 
 
 configure_api_deps(

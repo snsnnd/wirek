@@ -1091,13 +1091,15 @@ class WirekMCPServer:
             }
 
         if name == "schedule_flow":
-            from .triggers import TriggerStore
+            from .triggers import TriggerStore, get_active_scheduler
 
             pid = str(args.get("project_id") or "").strip()
             fid = str(args.get("flow_id") or "").strip()
             if not pid or not fid:
                 raise ValueError("project_id 与 flow_id 均不能为空")
-            sched = getattr(self, "trigger_scheduler", None)
+            # MCP 可能独立进程运行，不在这里拉起调度器（会与宿主重复执行），
+            # 只复用宿主已有的调度器；没有则落库等宿主启动后接管。
+            sched = getattr(self, "trigger_scheduler", None) or get_active_scheduler(self.root_dir)
             if sched is not None:
                 trig = sched.schedule(
                     project_id=pid,
@@ -1123,7 +1125,7 @@ class WirekMCPServer:
                     stop_on_success=bool(args.get("stop_on_success", False)),
                     note=str(args.get("note") or ""),
                 )
-            return {"ok": True, "trigger": trig}
+            return {"ok": True, "trigger": trig, "host_active": sched is not None}
 
         if name == "list_triggers":
             from .triggers import TriggerStore

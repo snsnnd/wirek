@@ -12,10 +12,12 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -367,8 +369,38 @@ class TriggerScheduler:
         self._wake_ev = threading.Event()
         self._in_flight_lock = threading.Lock()
         self._in_flight: set[str] = set()
+        # 同一次运行结束会发射 flow_done + flow_ok/flow_fail 两个 topic，
+        # 用 (trigger, run_id) 去重，避免通配订阅者被派发两次。
+        self._dispatched = OrderedDict()
+        self._dispatched_lock = threading.Lock()
+        self._dispatched_max = 2048
         self._thread: threading.Thread | None = None
         self._pool: ThreadPoolExecutor | None = None
+
+    def is_alive(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def _dedupe_key(self, trigger_id: str, topic: str, payload: Any) -> str:
+        """仅在 flow_* 完成事件上做去重：同一次 run 只算一次派发。"""
+        if not isinstance(payload, dict):
+            return ""
+        rid = str(payload.get("run_id") or "").strip()
+        base = str(topic or "").split(":", 1)[0].strip()
+        if not rid or base not in ("flow_done", "flow_ok", "flow_fail"):
+            return ""
+        return f"{trigger_id}|{rid}"
+
+    def _claim_once(self, key: str) -> bool:
+        """占用去重键；已占用返回 False。"""
+        if not key:
+            return True
+        with self._dispatched_lock:
+            if key in self._dispatched:
+                return False
+            self._dispatched[key] = None
+            while len(self._dispatched) > self._dispatched_max:
+                self._dispatched.popitem(last=False)
+            return True
 
     def _default_run_trigger(self, trig: dict[str, Any]) -> dict[str, Any]:
         from ..flow_store import load_flow
@@ -451,6 +483,8 @@ class TriggerScheduler:
                 self.store.record_blocked_event(tid, f"事件递归深度已达上限 ({cur_depth}/{limit}): {event_topic}")
                 blocked.append(tid)
                 continue
+            if not self._claim_once(self._dedupe_key(tid, event_topic, payload)):
+                continue
             with self._in_flight_lock:
                 if tid in self._in_flight:
                     continue
@@ -513,9 +547,10 @@ class TriggerScheduler:
         while not self._stop_ev.is_set():
             try:
                 self.tick_once()
+                next_at = self.store.next_due_at()
             except Exception:
-                pass
-            next_at = self.store.next_due_at()
+                # 存储临时不可用（被删/被锁）时保持存活，不能把调度线程打死
+                next_at = None
             if next_at is None:
                 wait_s = self._poll_interval_s
             else:
@@ -524,7 +559,7 @@ class TriggerScheduler:
             self._wake_ev.clear()
 
     def start(self) -> None:
-        if self._thread is not None and self._thread.is_alive():
+        if self.is_alive():
             return
         self._stop_ev.clear()
         self._wake_ev.clear()
@@ -545,7 +580,7 @@ class TriggerScheduler:
             self._pool = None
 
 
-_SCHED_LOCK = threading.Lock()
+_SCHED_LOCK = threading.RLock()
 _ACTIVE_SCHEDULERS: dict[str, TriggerScheduler] = {}
 
 
@@ -573,6 +608,28 @@ def get_active_scheduler(root_dir: Path | str) -> TriggerScheduler | None:
         return _ACTIVE_SCHEDULERS.get(_root_key(root_dir))
 
 
+def ensure_scheduler(
+    root_dir: Path | str,
+    *,
+    runner: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+) -> TriggerScheduler | None:
+    """获取或启动该 root_dir 的常驻调度器（进程内单例）。
+
+    这是 Trigger 接入面的「发动机」：服务端启动、或运行期新建 Trigger 时调用一次即可。
+    设置 `WIREK_DISABLE_TRIGGERS=1` 可整体关闭（测试 / 只读部署）。
+    """
+    if str(os.environ.get("WIREK_DISABLE_TRIGGERS") or "").strip().lower() in ("1", "true", "yes", "on"):
+        return None
+    root = Path(root_dir)
+    with _SCHED_LOCK:
+        cur = _ACTIVE_SCHEDULERS.get(_root_key(root))
+        if cur is not None and cur.is_alive():
+            return cur
+        sched = TriggerScheduler(root, runner=runner)
+        sched.start()
+        return sched
+
+
 def emit_trigger_event(
     root_dir: Path | str,
     event_topic: str,
@@ -588,4 +645,4 @@ def emit_trigger_event(
     return sched.emit_event(event_topic, payload=payload, project_id=project_id, depth=depth)
 
 
-__all__ = ["TriggerScheduler", "TriggerStore", "emit_trigger_event", "get_active_scheduler"]
+__all__ = ["TriggerScheduler", "TriggerStore", "emit_trigger_event", "ensure_scheduler", "get_active_scheduler"]
