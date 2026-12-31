@@ -88,13 +88,36 @@ class PluginRegistry:
         self._loaded_packages: set[str] = set()
         self._loaded_ep_groups: set[str] = set()
         self._ep_module_roots: set[str] = set()
+        self._step_conflicts: list[dict[str, str]] = []
         self._load_errors: list[dict[str, str]] = []
 
-    def register_step(self, step: StepPlugin) -> None:
+    def register_step(self, step: StepPlugin, *, override: bool = False) -> None:
+        """注册积木；同名 action 来自不同实现时记录冲突（只报告，不阻断）。
+
+        默认保留后注册者（插件覆盖语义不变），但把冲突留在 `step_conflicts()`
+        里，避免「谁悄悄顶掉了谁」无从查证。热重载导致的同名同类不算冲突。
+        """
         if not step.action:
             raise ValueError(f"StepPlugin 缺少 action: {step}")
         with self._lock:
+            prev = self._steps.get(step.action)
+            if prev is not None and not override:
+                prev_src = f"{type(prev).__module__}.{type(prev).__qualname__}"
+                new_src = f"{type(step).__module__}.{type(step).__qualname__}"
+                if prev_src != new_src:
+                    self._step_conflicts.append(
+                        {
+                            "action": step.action,
+                            "existing": prev_src,
+                            "incoming": new_src,
+                        }
+                    )
             self._steps[step.action] = step
+
+    def step_conflicts(self) -> list[dict[str, str]]:
+        """返回同 action 被不同实现重复注册的冲突记录。"""
+        return list(self._step_conflicts)
+
 
 
     def register_resource(self, resource_cls: Type[ResourcePlugin]) -> None:

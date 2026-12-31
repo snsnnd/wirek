@@ -30,7 +30,13 @@ router = APIRouter()
 def api_health():
     reg = get_default_registry()
     errs = reg.list_load_errors()
-    return {"ok": len(errs) == 0, "kernel_version": "v3", "load_errors": errs}
+    conflicts = reg.step_conflicts()
+    return {
+        "ok": len(errs) == 0,
+        "kernel_version": "v3",
+        "load_errors": errs,
+        "step_conflicts": conflicts,
+    }
 
 
 

@@ -100,3 +100,37 @@ def _summary(undeclared: dict[str, list[str]], stale: dict[str, list[str]], tota
     if stale:
         parts.append(f"声明过期 {len(stale)} 个积木")
     return "；".join(parts)
+
+
+def detect_var_contention(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """检测「同一个变量键被多个不同积木写入」的争用情况。
+
+    这是键归属问题的数据侧答案：不需要先定命名规范，跑一遍就能看出真实冲突。
+    同一积木多次写同一键属正常（重试、循环），只有跨积木时才算争用。
+    """
+    owners: dict[str, set[str]] = {}
+    for rec in records or []:
+        if not isinstance(rec, dict):
+            continue
+        action = str(rec.get("action") or "").strip()
+        if not action:
+            continue
+        meta = rec.get("meta") if isinstance(rec.get("meta"), dict) else {}
+        written = meta.get("var_writes") or []
+        if isinstance(written, str):
+            written = [written]
+        for key in {str(k) for k in written if str(k)}:
+            owners.setdefault(key, set()).add(action)
+
+    contended = {k: sorted(v) for k, v in owners.items() if len(v) > 1}
+    return {
+        "contended": contended,
+        "contended_keys": sorted(contended),
+        "ok": not contended,
+        "summary": (
+            "无变量键争用"
+            if not contended
+            else "；".join(f"{k} 被 {len(v)} 个积木写入" for k, v in sorted(contended.items()))
+        ),
+    }
+
