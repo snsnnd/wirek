@@ -23,6 +23,7 @@ export interface NodeDecorationContext {
   effectiveProvider: string;
   latestOutput?: Record<string, any> | null;
   durationMs?: number;
+  hookOwnerAction?: string;
   isQuotaHidden: boolean;
   siwcQuota?: SiwcQuotaSnapshot | null;
   onOpenSiwcQuota: () => void;
@@ -163,6 +164,38 @@ registerNodeDecoration({
       label: `Todo ${done}/${out.count}${ready > 0 ? ` · ${ready} 可认领` : ""}${blocked > 0 ? ` · ${blocked} 阻塞` : ""}`,
       tone: done === out.count && out.count > 0 ? "ok" : blocked > 0 ? "warn" : "info",
       title: `完成 ${done} / 总计 ${out.count}，可认领 ${ready}，阻塞 ${blocked}`,
+    };
+  },
+});
+
+registerNodeDecoration({
+  id: "harness.compact_strategy_badge",
+  order: 28,
+  resolve: (ctx) => {
+    if (ctx.action !== "harness.compact") return null;
+    const raw = String(ctx.params?.strategy || "auto").trim().toLowerCase();
+    const ownerAct = String(ctx.hookOwnerAction || ctx.latestOutput?.owner_action || "").trim().toLowerCase();
+    const isAuto = !raw || raw === "auto";
+    const resolved = !isAuto
+      ? raw
+      : ownerAct === "harness.agent" || ownerAct === "harness.model"
+        ? "hybrid"
+        : "rule";
+    const isLlm = resolved === "hybrid" || resolved === "llm";
+    const saved = typeof ctx.latestOutput?.saved_tokens === "number" ? ctx.latestOutput.saved_tokens : 0;
+    const suffix = ctx.latestOutput?.compacted && saved > 0 ? ` · -${saved} tok` : "";
+    const reason = isAuto
+      ? ownerAct === "harness.agent" || ownerAct === "harness.model"
+        ? `跟随 ${ownerAct} 钩子：先折叠大输出，超阈值再调 LLM 摘要（可在高级配置覆写）`
+        : ownerAct === "harness.context"
+          ? "跟随 harness.context 钩子：零成本规则压缩（可在高级配置覆写）"
+          : "主干模式：零成本规则压缩（可在高级配置覆写）"
+      : `已显式覆写为 ${raw}`;
+    return {
+      id: "harness.compact_strategy_badge",
+      label: `压缩 · ${resolved}${suffix}`,
+      tone: isLlm ? "info" : "muted",
+      title: reason,
     };
   },
 });

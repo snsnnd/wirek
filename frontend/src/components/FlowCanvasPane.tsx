@@ -4823,6 +4823,12 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
               }
               // 动态/扩展装饰徽章统一外置到 NodeBottomStack（卡片本体保持干净定高）
               const effProv = resolveEffectiveProvider(n.data?.params, flowDoc?.vars, st?.actual);
+              const hookParentEdge = edges.find(
+                (e) => e.target === nid && String(e.sourceHandle || "") === "hook"
+              );
+              const hookOwnerAction = hookParentEdge
+                ? String(nodes.find((pn) => pn.id === hookParentEdge.source)?.data?.action || "")
+                : "";
               const nodeDecorations = resolveNodeDecorations({
                 nodeId: nid,
                 action: String(n.data?.action || ""),
@@ -4831,6 +4837,7 @@ const FlowCanvasInner: React.FC<FlowCanvasPaneProps> = ({
                 effectiveProvider: effProv,
                 latestOutput: st?.actual && typeof st.actual === "object" ? st.actual : null,
                 durationMs: typeof st?.duration_ms === "number" ? st.duration_ms : undefined,
+                hookOwnerAction,
                 isQuotaHidden: hiddenQuotaNodeIds.includes(nid),
                 siwcQuota,
                 onOpenSiwcQuota: () => {

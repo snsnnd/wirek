@@ -326,6 +326,8 @@ class CapabilityGraphRuntime:
                 "event": ev,
                 "event_source": spec["event_source"],
                 "match_tools": spec["match_tools"],
+                "owner_node_id": owner_nid,
+                "owner_action": str((nodes.get(owner_nid) or {}).get("action") or ""),
             }
             if not any(h["node_id"] == tid and h["event"] == ev for h in self.hooks[ev]):
                 self.hooks[ev].append(hook_item)

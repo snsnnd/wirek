@@ -22,8 +22,48 @@ class TestHarnessCompactNode(unittest.TestCase):
         reg = get_default_registry(auto_discover=True)
         step = reg.get_step("harness.compact")
         self.assertIsNotNone(step)
+        strat_prop = step.params_schema["properties"]["strategy"]
+        self.assertEqual(strat_prop["default"], "auto")
+        self.assertTrue(strat_prop.get("x_advanced"))
         spec = resolve_hook_spec({"id": "cmp", "action": "harness.compact", "params": {"strategy": "hybrid"}})
         self.assertEqual(spec["event"], "before_model")
+
+    def test_auto_strategy_follows_hook_owner(self) -> None:
+        def make_hctx():
+            return normalize_context({
+                "messages": [
+                    {"role": "user", "content": "old 1 " * 40},
+                    {"role": "assistant", "content": "old 2 " * 40},
+                    {"role": "user", "content": "recent"},
+                ]
+            })
+
+        # 1) Hook on harness.context -> auto resolves to rule
+        ctx_c = RunContext(run_id="r_auto_c", initial_vars={"hook_context": make_hctx(), "hook_owner_action": "harness.context"})
+        res_c = HarnessCompactStep().execute(ctx_c, {"keep_recent": 1, "force": True})
+        self.assertEqual(res_c.actual["resolved_strategy"], "rule")
+        self.assertEqual(res_c.actual["strategy_used"], "rule")
+
+        # 2) Hook on harness.agent -> auto resolves to hybrid
+        ctx_a = RunContext(
+            run_id="r_auto_a",
+            initial_vars={
+                "hook_context": make_hctx(),
+                "hook_owner_action": "harness.agent",
+                "llm_provider": "openai_compatible",
+                "llm_api_key": "k",
+            },
+        )
+        with patch("wirek.plugins.harness.compaction.call_provider", return_value=SimpleNamespace(text="AUTO_HYBRID")):
+            res_a = HarnessCompactStep().execute(ctx_a, {"keep_recent": 1, "force": True})
+        self.assertEqual(res_a.actual["resolved_strategy"], "hybrid")
+        self.assertEqual(res_a.actual["strategy_used"], "hybrid")
+
+        # 3) Spine mode -> auto resolves to rule
+        ctx_s = RunContext(run_id="r_auto_s", initial_vars={})
+        ctx_s.vars["last"] = {"context": make_hctx()}
+        res_s = HarnessCompactStep().execute(ctx_s, {"keep_recent": 1, "force": True})
+        self.assertEqual(res_s.actual["resolved_strategy"], "rule")
 
     def test_hybrid_fold_skips_llm_when_folding_suffices(self) -> None:
         hctx = normalize_context({

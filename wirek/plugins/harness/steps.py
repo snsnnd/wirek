@@ -575,20 +575,15 @@ class HarnessCompactStep(StepPlugin):
     color = "#0891b2"
     ports = ["out"]
     description = (
-        "可插拔的上下文压缩策略节点（支持 rule / hybrid / llm 三种策略，可自由替换模型与摘要提示词）："
-        "既可挂在 Agent / Model 顶部 `hook` 端口（自动推断为 before_model 钩子，接管内置自动压缩），"
-        "也可直接串在主干（ctx -> compact -> agent）做显式单次压缩。"
+        "可插拔的上下文压缩节点（默认 strategy=auto，按连线自动决定策略）："
+        "串主干（ctx -> compact -> agent）或挂 harness.context 的 `hook` 口自动走零成本 `rule`；"
+        "挂 harness.agent / harness.model 的 `hook` 口自动走 `hybrid`（先折叠大输出，超阈值再调该节点模型摘要）。"
+        "如需强制指定策略，可在「高级配置」里覆写。"
     )
 
     params_schema = {
         "type": "object",
         "properties": {
-            "strategy": {
-                "type": "string",
-                "title": "压缩策略",
-                "enum": ["rule", "hybrid", "llm"],
-                "default": "rule",
-            },
             "max_tokens_threshold": {
                 "type": "integer",
                 "title": "触发压缩 Token 阈值（force=true 时忽略）",
@@ -617,6 +612,13 @@ class HarnessCompactStep(StepPlugin):
                 "title": "自定义摘要提示词（hybrid / llm 生效，留空用默认）",
                 "x_widget": "textarea",
                 "default": "",
+            },
+            "strategy": {
+                "type": "string",
+                "title": "覆写压缩策略（默认 auto 按连线自动选择）",
+                "enum": ["auto", "rule", "hybrid", "llm"],
+                "x_advanced": True,
+                "default": "auto",
             },
             "provider": {
                 "type": "string",
@@ -650,7 +652,14 @@ class HarnessCompactStep(StepPlugin):
         else:
             hctx = _resolve_context_input(params.get("context"), ctx)
 
-        strategy = str(params.get("strategy") or _env_var(ctx, "context_compact_strategy", "rule") or "rule").strip().lower()
+        raw_strategy = str(params.get("strategy") or "auto").strip().lower()
+        owner_action = str(vmap.get("hook_owner_action") or "").strip().lower()
+        if raw_strategy in ("rule", "hybrid", "llm"):
+            strategy = raw_strategy
+        elif is_hook_mode and owner_action in ("harness.agent", "harness.model"):
+            strategy = "hybrid"
+        else:
+            strategy = "rule"
         max_tokens_threshold = max(0, int(params.get("max_tokens_threshold") if params.get("max_tokens_threshold") is not None else (_env_var(ctx, "context_auto_compact_tokens", 16000) or 16000)))
         max_messages = max(0, int(params.get("max_messages") if params.get("max_messages") is not None else 40))
         keep_recent = max(1, int(params.get("keep_recent") if params.get("keep_recent") is not None else (_env_var(ctx, "context_keep_recent", 6) or 6)))
@@ -687,6 +696,8 @@ class HarnessCompactStep(StepPlugin):
         saved_tokens = max(0, int(cmp_res.get("before_tokens", 0)) - int(cmp_res.get("after_tokens", 0)))
         out: dict[str, Any] = {
             **cmp_res,
+            "resolved_strategy": strategy,
+            "owner_action": owner_action,
             "saved_tokens": saved_tokens,
             "allow": True,
             "session_id": str(hctx.get("session_id") or ""),

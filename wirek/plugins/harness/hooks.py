@@ -185,8 +185,11 @@ def execute_hook_chain(
             elif reg.has_step(action):
                 vars_map = getattr(ctx, "vars", None)
                 saved_keys: dict[str, Any] = {}
+                eff_extra_vars = dict(extra_vars)
+                if h.get("owner_action") and "hook_owner_action" not in eff_extra_vars:
+                    eff_extra_vars["hook_owner_action"] = str(h["owner_action"])
                 if isinstance(vars_map, dict):
-                    for k, v in extra_vars.items():
+                    for k, v in eff_extra_vars.items():
                         if k in vars_map:
                             saved_keys[k] = vars_map[k]
                         vars_map[k] = v
@@ -201,7 +204,7 @@ def execute_hook_chain(
                     err_msg = str(sres.error or "")
                 finally:
                     if isinstance(vars_map, dict):
-                        for k in extra_vars:
+                        for k in eff_extra_vars:
                             if k in saved_keys:
                                 vars_map[k] = saved_keys[k]
                             else:
