@@ -50,11 +50,12 @@ class TestHarnessSessionStore(unittest.TestCase):
         self.assertIsNotNone(loaded)
         self.assertEqual(loaded["messages"][0]["content"], "hi there")
 
-    def test_legacy_raw_file_still_loads(self) -> None:
+    def test_legacy_raw_file_is_skipped(self) -> None:
+        """早期裸格式不再兼容：应被当作过期数据跳过，而不是半解析。"""
         legacy = self._ctx("old", "legacy text")
         (self.sessions / "old.json").write_text(json.dumps(legacy, ensure_ascii=False), encoding="utf-8")
-        loaded = load_session_context("old", self.storage)
-        self.assertEqual(loaded["messages"][0]["content"], "legacy text")
+        self.assertIsNone(load_session_context("old", self.storage))
+        self.assertEqual(list_session_summaries(self.root, self.project), [])
 
     def test_list_summaries_reads_envelope(self) -> None:
         save_session_context(self._ctx("s1", "标题行\n正文"), self.storage)
@@ -78,13 +79,16 @@ class TestHarnessSessionStore(unittest.TestCase):
         loaded = load_session_context("s1", self.storage)
         self.assertEqual((loaded.get("meta") or {}).get("env_override"), "prod")
 
-    def test_non_project_layout_falls_back_to_plain_file(self) -> None:
+    def test_non_project_layout_still_writes_readable_envelope(self) -> None:
+        """无法识别项目布局时直接落盘，但仍写内核信封，保证自己读得回来。"""
         plain = self.root / "loose" / "sessions"
         plain.mkdir(parents=True, exist_ok=True)
         save_session_context(self._ctx("s9"), self.root / "loose")
         raw = json.loads((plain / "s9.json").read_text(encoding="utf-8"))
-        # 无法识别项目布局时保持旧格式（顶层直接是 hctx）
-        self.assertIn("messages", raw)
+        self.assertEqual(raw["schema_version"], SESSION_SCHEMA_VERSION)
+        self.assertIn("messages", raw["payload"])
+        loaded = load_session_context("s9", self.root / "loose")
+        self.assertEqual(loaded["messages"][0]["content"], "hello")
 
 
 if __name__ == "__main__":

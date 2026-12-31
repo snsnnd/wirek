@@ -297,22 +297,34 @@ def _session_store_pair(storage_dir: Path) -> tuple[Any, str] | None:
     return FileSessionStore(root, subdir=".harness/sessions"), project_id
 
 
-def _unwrap_session_raw(raw: Any) -> dict[str, Any] | None:
-    """兼容两种落盘格式：内核信封（含 payload）与旧版直接存 hctx。"""
+def _read_session_file(fp: Path) -> dict[str, Any] | None:
+    """读取会话文件并还原成 hctx（只认内核信封格式）。
+
+    早期版本的会话文件是裸 hctx（无 payload 信封），这里直接视为过期数据跳过，
+    不再做双格式兼容——需要保留时请手工迁移。
+    """
+    try:
+        raw = json.loads(Path(fp).read_text(encoding="utf-8"))
+    except Exception:
+        return None
     if not isinstance(raw, dict):
         return None
     payload = raw.get("payload")
-    if isinstance(payload, dict) and "schema_version" in raw:
-        return payload
-    return raw
+    return payload if isinstance(payload, dict) else None
 
 
-def _read_session_file(fp: Path) -> dict[str, Any] | None:
-    """读取会话文件并还原成 hctx（自动兼容内核信封格式）。"""
-    try:
-        return _unwrap_session_raw(json.loads(Path(fp).read_text(encoding="utf-8")))
-    except Exception:
-        return None
+def _session_envelope(session_id: str, payload: dict[str, Any], project_id: str = "") -> dict[str, Any]:
+    """构造与内核存储一致的信封，供无法识别项目布局时直接落盘（保持自洽可读）。"""
+    from ...core.session_store import SessionRecord
+
+    meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+    return SessionRecord(
+        session_id=session_id,
+        project_id=project_id or "_local",
+        payload=payload,
+        flow_id=str(meta.get("flow_id") or ""),
+        run_id=str(meta.get("run_id") or ""),
+    ).to_dict()
 
 
 def _write_session_payload(storage_dir: Path, session_id: str, payload: dict[str, Any]) -> Path:
@@ -337,7 +349,7 @@ def _write_session_payload(storage_dir: Path, session_id: str, payload: dict[str
         except Exception:
             pass
     fp = Path(storage_dir) / "sessions" / f"{session_id}.json"
-    _atomic_write_json(fp, payload)
+    _atomic_write_json(fp, _session_envelope(session_id, payload))
     return fp
 
 
@@ -371,7 +383,7 @@ def save_session_context(hctx: dict[str, Any], storage_dir: Path) -> Path:
         except Exception:
             # 内核存储不可用（权限/版本）时退回旧路径，保证会话不丢
             pass
-    _atomic_write_json(fp, snap)
+    _atomic_write_json(fp, _session_envelope(sid, snap))
     return fp
 
 
