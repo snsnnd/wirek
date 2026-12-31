@@ -221,6 +221,20 @@ class HttpRequestStep(StepPlugin):
         "required": ["path"],
     }
 
+    def declared_writes(self, params: dict[str, Any] | None = None) -> dict[str, str]:
+        """输出契约：extract / extract_headers / extract_status / extract_sha256 写入的变量。"""
+        p = params or {}
+        out: dict[str, str] = {}
+        for key in ("extract", "extract_headers"):
+            cfg = p.get(key)
+            if isinstance(cfg, dict):
+                out.update({str(k): "any" for k in cfg})
+        for key in ("extract_status", "extract_sha256"):
+            name = str(p.get(key) or "").strip()
+            if name:
+                out[name] = "any"
+        return out
+
     def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
         res: HttpResource = ctx.get_resource(params.get("resource"))
         method = str(params.get("method") or "GET").upper()

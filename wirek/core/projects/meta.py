@@ -340,8 +340,15 @@ def plan_used_packs(plan: dict[str, Any], packs: list[dict[str, Any]] | None = N
     return sorted(used)
 
 
-def find_plan_template_vars(plan: dict[str, Any]) -> list[str]:
-    """扫描流程中引用但未在流程自身 vars 或提取规则中定义的 {{var}} 键名。"""
+def find_plan_template_vars(
+    plan: dict[str, Any],
+    declared_writes: Any = None,
+) -> list[str]:
+    """扫描流程中引用但未在流程自身 vars 或提取规则中定义的 {{var}} 键名。
+
+    declared_writes(action, params) 用于把积木自带的输出契约（StepPlugin.writes）
+    一并算作「已定义」，这样插件新增输出时无需再改内核里的硬编码规则表。
+    """
     defined: set[str] = set((plan.get("vars") or {}).keys())
     referenced: set[str] = set()
 
@@ -367,6 +374,15 @@ def find_plan_template_vars(plan: dict[str, Any]) -> list[str]:
         for k in ("extract_status", "extract_sha256"):
             if params.get(k):
                 defined.add(str(params[k]))
+        if declared_writes is not None and node.get("action"):
+            try:
+                for key in (declared_writes(str(node["action"]), params) or {}):
+                    k = str(key)
+                    # 通配声明（如 row.*）只登记前缀，不参与精确匹配
+                    if not k.endswith("*"):
+                        defined.add(k)
+            except Exception:
+                pass
 
     def _scan_refs(obj: Any) -> None:
         if isinstance(obj, str) and "{{" in obj:

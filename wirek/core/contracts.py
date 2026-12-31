@@ -208,13 +208,20 @@ class StepPlugin(ABC):
     top_ports: list[str] = []
     hidden_in_palette: bool = False
     required_resource: str | None = None
+    # 输出契约：该积木会写入哪些变量（键 → 类型说明），供变量目录、影响面分析与 Agent 读流程使用。
+    # 键名可含 `*` 通配（如 "row.*"），表示由参数/数据动态决定；留空表示未声明。
+    writes: dict[str, str] = {}
     params_schema: dict[str, Any] = {
         "type": "object",
         "properties": {},
     }
 
+    def declared_writes(self, params: dict[str, Any] | None = None) -> dict[str, str]:
+        """返回本节点会写入的变量集合；可按 params 动态计算（如 extract 的键）。"""
+        return dict(self.writes)
+
     def describe(self) -> dict[str, Any]:
-        return {
+        out = {
             "action": self.action,
             "group": self.group,
             "label": self.label or self.action,
@@ -227,6 +234,10 @@ class StepPlugin(ABC):
             "required_resource": self.required_resource,
             "params_schema": self.params_schema,
         }
+        declared = self.declared_writes({})
+        if declared:
+            out["writes"] = declared
+        return out
 
     @abstractmethod
     def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:

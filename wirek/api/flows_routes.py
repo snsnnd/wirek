@@ -50,8 +50,8 @@ def api_validate_plan(req: RunPlanReq):
     if disabled_used:
         warnings.append(f"当前项目未启用插件包: {', '.join(disabled_used)}（可在插件中心开启）")
 
-    # 检查环境缺失变量
-    needed_vars = find_plan_template_vars(req.plan)
+    # 检查环境缺失变量（积木自带输出契约的键算作已定义，避免误报）
+    needed_vars = find_plan_template_vars(req.plan, proj_reg.declared_writes)
     env_vars: set[str] = set()
     if req.env:
         try:

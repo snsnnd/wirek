@@ -596,6 +596,17 @@ class PluginRegistry:
         with self._lock:
             return action in self._steps
 
+    def declared_writes(self, action: str, params: dict[str, Any] | None = None) -> dict[str, str]:
+        """返回某个积木声明会写入的变量（未注册或未声明则返回空字典）。"""
+        with self._lock:
+            plugin = self._steps.get(str(action or ""))
+        if plugin is None:
+            return {}
+        try:
+            return dict(plugin.declared_writes(params or {}))
+        except Exception:
+            return {}
+
     def list_steps(self) -> list[dict[str, Any]]:
         with self._lock:
             return [s.describe() for s in self._steps.values()]
