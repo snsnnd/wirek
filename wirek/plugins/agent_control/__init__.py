@@ -648,6 +648,62 @@ def _remove_git_worktree(repo_dir: Path, wt_dir: Path) -> None:
         shutil.rmtree(wt_dir, ignore_errors=True)
 
 
+def _agent_session_key(harness: str, cli_session_id: str) -> str:
+    """内部登记键：`<harness>-<cli_session_id>`，只保留安全字符。"""
+    raw = f"{harness}-{cli_session_id}"
+    cleaned = "".join(ch if (ch.isalnum() or ch in ("_", "-", ".")) else "-" for ch in raw).strip("-._")
+    return cleaned[:120]
+
+
+def _agent_session_store() -> Any:
+    from ...core.session_store import get_session_store
+
+    return get_session_store()
+
+
+def load_agent_session(project_id: str, harness: str, cli_session_id: str, *, store: Any = None) -> dict[str, Any] | None:
+    """读取本地登记的 Agent 会话指针（不含任何消息内容）。"""
+    key = _agent_session_key(harness, cli_session_id)
+    if not project_id or not key:
+        return None
+    try:
+        record = (store or _agent_session_store()).load(key, project_id)
+    except Exception:
+        return None
+    return record.payload if record is not None else None
+
+
+def save_agent_session(
+    project_id: str,
+    harness: str,
+    cli_session_id: str,
+    payload: dict[str, Any],
+    *,
+    store: Any = None,
+    flow_id: str = "",
+    run_id: str = "",
+) -> bool:
+    """登记/更新 Agent 会话指针：只存元数据，消息仍由外部 CLI 自己保管。"""
+    key = _agent_session_key(harness, cli_session_id)
+    if not project_id or not key:
+        return False
+    try:
+        from ...core.session_store import SessionRecord
+
+        (store or _agent_session_store()).save(
+            SessionRecord(
+                session_id=key,
+                project_id=project_id,
+                payload=dict(payload),
+                flow_id=str(flow_id or ""),
+                run_id=str(run_id or ""),
+            )
+        )
+        return True
+    except Exception:
+        return False
+
+
 class AgentControlRunStep(StepPlugin):
     action = "agent_control.run"
     group = "Agent 控制"
@@ -679,6 +735,11 @@ class AgentControlRunStep(StepPlugin):
                 "type": "string",
                 "title": "续聊会话 ID（如 {{step1.session_id}}，留空新建会话）",
                 "default": "",
+            },
+            "strict_resume": {
+                "type": "boolean",
+                "title": "续聊时校验会话是否在本地登记（对不上则失败）",
+                "default": False,
             },
             "context": {
                 "title": "上游上下文变量（harness.context，可选）",
@@ -948,6 +1009,49 @@ class AgentControlRunStep(StepPlugin):
         if not prompt.strip():
             return StepResult(ok=False, error="prompt 不能为空", next_port="fail")
 
+        # 会话指针登记与续聊校验：wirek 只存元数据，消息仍由外部 CLI 保管
+        _reg_resume = str(params.get("resume_session_id") or "").strip()
+        _reg_project = str((vars_map or {}).get("project_id") or "")
+        known_session = load_agent_session(_reg_project, harness, _reg_resume) if _reg_resume else None
+        if _reg_resume and bool(params.get("strict_resume", False)) and known_session is None:
+            return StepResult(
+                ok=False,
+                error=f"续聊会话未在本地登记: {_reg_resume}（外部 CLI 可能已清理该会话）",
+                next_port="fail",
+            )
+
+        def _register_agent_session(cli_sid: str, usage_obj: Any, wt_info: dict[str, Any] | None) -> dict[str, Any] | None:
+            """登记会话指针，返回可放进 meta 的摘要。"""
+            sid = str(cli_sid or "").strip()
+            if not sid or not _reg_project:
+                return None
+            prev = known_session if (known_session and _reg_resume) else None
+            prev_usage = prev.get("usage") if isinstance((prev or {}).get("usage"), dict) else {}
+            turns = int((prev or {}).get("turns") or 0) + 1
+            tokens = int(prev_usage.get("tokens") or 0) + extract_total_tokens(usage_obj)
+            saved = save_agent_session(
+                _reg_project,
+                harness,
+                sid,
+                {
+                    "cli_session_id": sid,
+                    "harness": harness,
+                    "first_prompt": str((prev or {}).get("first_prompt") or prompt)[:500],
+                    "turns": turns,
+                    "usage": {"tokens": tokens},
+                    "worktree_base_tree": str(
+                        (wt_info or {}).get("base_tree") or (prev or {}).get("worktree_base_tree") or ""
+                    ),
+                    "last_run_id": str(getattr(ctx, "run_id", "") or ""),
+                    "last_flow_id": str((vars_map or {}).get("flow_id") or ""),
+                },
+                flow_id=str((vars_map or {}).get("flow_id") or ""),
+                run_id=str(getattr(ctx, "run_id", "") or ""),
+            )
+            if not saved:
+                return None
+            return {"turns": turns, "tokens": tokens, "resumed": bool(prev)}
+
         # Flow 级累计预算熔断检查（防死循环烧干额度）
         usage_ledger: dict[str, int] = {}
         if isinstance(vars_map, dict):
@@ -1209,6 +1313,9 @@ class AgentControlRunStep(StepPlugin):
                 if cap_summary:
                     acp_meta["cap_summary"] = cap_summary
                 acp_meta["worktree_mode"] = worktree_mode
+                sess_info = _register_agent_session(str(acp_res.session_id or ""), acp_res.usage, wt_info)
+                if sess_info:
+                    acp_meta["session_registry"] = sess_info
                 if acp_res.ok:
                     return StepResult(
                         ok=True,
@@ -1405,6 +1512,9 @@ class AgentControlRunStep(StepPlugin):
             if cap_summary:
                 meta["cap_summary"] = cap_summary
             meta["worktree_mode"] = worktree_mode
+            sess_info = _register_agent_session(str(parsed["session_id"] or ""), parsed.get("usage"), worktree_info)
+            if sess_info:
+                meta["session_registry"] = sess_info
 
             if exit_code != 0:
                 return StepResult(
