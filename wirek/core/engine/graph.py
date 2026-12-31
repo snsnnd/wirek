@@ -316,6 +316,13 @@ class _GuardedCtx:
         self.vars = _GuardedVars(real.vars, expired)
         self.cancel_token = cancel_token if cancel_token is not None else real.cancel_token
 
+    def __setattr__(self, name: str, value: Any) -> None:
+        # 节点身份类属性必须写回真实上下文，否则写入观测/并发域判断会读到空值
+        if name in ("current_node_id", "current_branch") and "_real" in self.__dict__:
+            setattr(self._real, name, value)
+            return
+        super().__setattr__(name, value)
+
     def __getattr__(self, name: str) -> Any:
         return getattr(self._real, name)
 

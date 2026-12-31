@@ -28,6 +28,10 @@ class SetVarStep(StepPlugin):
         "required": ["name", "value"],
     }
 
+    def declared_writes(self, params: dict[str, Any] | None = None) -> dict[str, str]:
+        name = str((params or {}).get("name") or "").strip()
+        return {name: "any"} if name else {}
+
     def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
         name = str(params.get("name") or "").strip()
         val = params.get("value", "")

@@ -142,6 +142,38 @@ class CancelToken:
         return self._ev.is_set()
 
 
+class _VarBus(dict):
+    """变量总线：在写入时回调，用于观测「哪个节点写了哪些变量」。
+
+    只做观测，不做校验——写入依然宽松（保持零样板的编排体验）。
+    """
+
+    def __init__(self, initial: dict[str, Any] | None = None, *, recorder: Callable[[Any], None] | None = None) -> None:
+        super().__init__(initial or {})
+        self._recorder = recorder
+
+    def _record(self, key: Any) -> None:
+        if self._recorder is None:
+            return
+        try:
+            self._recorder(key)
+        except Exception:
+            pass
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        super().__setitem__(key, value)
+        self._record(key)
+
+    def setdefault(self, key: Any, default: Any = None) -> Any:
+        if key not in self:
+            self[key] = default
+        return self[key]
+
+    def update(self, *args: Any, **kwargs: Any) -> None:  # type: ignore[override]
+        for k, v in dict(*args, **kwargs).items():
+            self[k] = v
+
+
 class RunContext:
     def __init__(
         self,
@@ -164,7 +196,10 @@ class RunContext:
             name: threading.RLock() for name in self.resources
         }
         self.listeners: list[ResultListener] = list(listeners or [])
-        self.vars: dict[str, Any] = {"last": ""}
+        self._state_lock = threading.RLock()
+        # 写入来源观测：node_id -> 写过的变量名（用于与 StepPlugin.writes 声明对账）
+        self.var_writes: dict[str, set[str]] = {}
+        self.vars: dict[str, Any] = _VarBus({"last": ""}, recorder=self._record_var_write)
         if initial_vars:
             self.vars.update(initial_vars)
         self.interface_items: list[dict[str, Any]] = list(interface_items or [])
@@ -175,7 +210,6 @@ class RunContext:
         self.strict_vars = strict_vars
         self.listener_errors: list[str] = []
         self._emit_lock = threading.RLock()
-        self._state_lock = threading.RLock()
         self._events_cond = threading.Condition()
         self._events: dict[str, dict[str, Any]] = {}
         self._exec_local = threading.local()
@@ -222,6 +256,7 @@ class RunContext:
         child.node_outputs = self.node_outputs
         child._var_merge_policies = self._var_merge_policies
         child._secret_values = self._secret_values
+        child.var_writes = self.var_writes
         return child
 
     def register_var_merge(self, key: str, strategy: str = "sum_by_key") -> None:
@@ -232,6 +267,19 @@ class RunContext:
 
     def var_merge_policy(self, key: str) -> str:
         return self._var_merge_policies.get(str(key or ""), "last_write")
+
+    def _record_var_write(self, key: Any) -> None:
+        """记录当前节点写入了哪个变量；节点外（如初始化）的写入不计入。"""
+        nid = str(getattr(self, "current_node_id", "") or "")
+        if not nid:
+            return
+        with self._state_lock:
+            self.var_writes.setdefault(nid, set()).add(str(key))
+
+    def node_writes(self, node_id: str) -> list[str]:
+        """返回某个节点实际写入过的变量名（排序后）。"""
+        with self._state_lock:
+            return sorted(self.var_writes.get(str(node_id or ""), set()))
 
     def note_secret(self, plaintext: str) -> None:
         """登记一份已解析的明文密钥，供输出脱敏统一擦除。"""

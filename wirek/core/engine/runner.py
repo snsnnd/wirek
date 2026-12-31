@@ -773,6 +773,15 @@ class GenericEngine:
             if saved_files:
                 rec["saved_files"] = saved_files
             _enrich_image_previews(rec, res.attachments, per_att_saved)
+            # 输出契约对账依据：记录该节点实际写入的变量名
+            try:
+                written = target_ctx.node_writes(nid)
+            except Exception:
+                written = []
+            if written:
+                rec.setdefault("meta", {})
+                if isinstance(rec["meta"], dict):
+                    rec["meta"]["var_writes"] = written
             with state_lock:
                 records.append(rec)
             target_ctx.emit_step(rec)
