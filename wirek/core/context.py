@@ -182,6 +182,7 @@ class RunContext:
         # 并行分支合并策略：key -> "last_write"(默认) | "sum_by_key"(累计账本)
         self._var_merge_policies: dict[str, str] = dict(_DEFAULT_VAR_MERGE_POLICIES)
         self.current_node_id: str = ""
+        self.current_branch: str = ""
         self.graph: dict[str, Any] = {}
         self.node_outputs: dict[str, Any] = {}
 
@@ -214,6 +215,7 @@ class RunContext:
         child._events = self._events
         child.last_ok = self.last_ok
         child.current_node_id = self.current_node_id
+        child.current_branch = self.current_branch
         child.graph = self.graph
         child.node_outputs = self.node_outputs
         return child

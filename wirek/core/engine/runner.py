@@ -1463,11 +1463,14 @@ class GenericEngine:
                             with ex_lock:
                                 def _run_with_nid_ex(c: RunContext) -> StepResult:
                                     prev_nid = c.current_node_id
+                                    prev_branch = c.current_branch
                                     c.current_node_id = nid
+                                    c.current_branch = cur_branch
                                     try:
                                         return plugin.execute(c, params)
                                     finally:
                                         c.current_node_id = prev_nid
+                                        c.current_branch = prev_branch
                                 res, timed_out, live_t = _exec_with_timeout(
                                     v_ctx,
                                     _run_with_nid_ex,
@@ -1481,11 +1484,14 @@ class GenericEngine:
                         else:
                             def _run_with_nid(c: RunContext) -> StepResult:
                                 prev_nid = c.current_node_id
+                                prev_branch = c.current_branch
                                 c.current_node_id = nid
+                                c.current_branch = cur_branch
                                 try:
                                     return plugin.execute(c, params)
                                 finally:
                                     c.current_node_id = prev_nid
+                                    c.current_branch = prev_branch
                             res, timed_out, live_t = _exec_with_timeout(
                                 v_ctx,
                                 _run_with_nid,

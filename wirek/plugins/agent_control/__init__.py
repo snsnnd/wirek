@@ -439,6 +439,46 @@ def git_worktree_tree(repo_dir: Path) -> tuple[str, str]:
         return tree.stdout.strip(), ""
 
 
+def resolve_worktree_mode(
+    params: dict[str, Any],
+    ctx: Any,
+    base_cwd: Path,
+) -> tuple[bool, str]:
+    """决定本次是否启用 git worktree 隔离：auto / always / never。
+
+    auto 的判定：目录是 Git 仓库，且（当前节点跑在并行分支里，或流程里存在并行扇出）。
+    这样"并行时自动隔离、串行时不折腾"，同时保留显式开关覆盖自动判断。
+    """
+    raw = params.get("git_worktree", "auto")
+    if isinstance(raw, bool):
+        mode = "always" if raw else "never"
+    else:
+        mode = str(raw or "auto").strip().lower() or "auto"
+    if mode not in ("auto", "always", "never"):
+        mode = "auto"
+    if mode != "auto":
+        return mode == "always", mode
+
+    in_repo = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        cwd=str(base_cwd), capture_output=True, text=True, check=False,
+    ).returncode == 0
+    if not in_repo:
+        return False, "auto:not_git"
+
+    branch = str(getattr(ctx, "current_branch", "") or "").strip()
+    if branch:
+        return True, f"auto:branch({branch})"
+
+    graph = getattr(ctx, "graph", {}) or {}
+    nodes = graph.get("nodes") if isinstance(graph, dict) else None
+    if isinstance(nodes, dict):
+        for nd in nodes.values():
+            if isinstance(nd, dict) and nd.get("parallel"):
+                return True, "auto:parallel_graph"
+    return False, "auto:serial"
+
+
 def _create_git_snapshot(repo_root: Path) -> tuple[str, str, str]:
     """把当前工作区（含未提交与未跟踪改动）写成游离快照提交，作为并行基线。
 
@@ -647,9 +687,14 @@ class AgentControlRunStep(StepPlugin):
                 "default": "",
             },
             "git_worktree": {
-                "type": "boolean",
-                "title": "开启独立 Git Worktree 隔离（并行多 Agent 改代码防冲突）",
-                "default": False,
+                "type": ["string", "boolean"],
+                "title": "Git Worktree 隔离（auto 自动判断 / always 强制 / never 关闭）",
+                "description": (
+                    "auto：目录是 Git 仓库且当前跑在并行分支（或流程含并行扇出）时自动隔离，"
+                    "串行执行时不做额外动作；always/never 强制开启或关闭；true/false 等价于 always/never"
+                ),
+                "enum": ["auto", "always", "never"],
+                "default": "auto",
             },
             "keep_worktree": {
                 "type": "boolean",
@@ -1001,10 +1046,10 @@ class AgentControlRunStep(StepPlugin):
                 command = f'"{cli_override}" acp' if " " in cli_override else f"{cli_override} acp"
             else:
                 command = cli_override
-        use_worktree = bool(params.get("git_worktree", False))
         keep_worktree = bool(params.get("keep_worktree", False))
 
         base_cwd = _resolve_cwd(str(params.get("cwd") or ""), ctx)
+        use_worktree, worktree_mode = resolve_worktree_mode(params, ctx, base_cwd)
         if not base_cwd.is_dir():
             return StepResult(ok=False, error=f"工作目录不存在: {base_cwd}", next_port="fail")
 
@@ -1147,6 +1192,7 @@ class AgentControlRunStep(StepPlugin):
                 acp_meta: dict[str, Any] = {"harness": harness, "mcp_injection_mode": mcp_injection_mode}
                 if cap_summary:
                     acp_meta["cap_summary"] = cap_summary
+                acp_meta["worktree_mode"] = worktree_mode
                 if acp_res.ok:
                     return StepResult(
                         ok=True,
@@ -1342,6 +1388,7 @@ class AgentControlRunStep(StepPlugin):
             }
             if cap_summary:
                 meta["cap_summary"] = cap_summary
+            meta["worktree_mode"] = worktree_mode
 
             if exit_code != 0:
                 return StepResult(

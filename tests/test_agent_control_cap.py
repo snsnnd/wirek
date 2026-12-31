@@ -17,6 +17,7 @@ from wirek.plugins.agent_control import (
     _create_git_worktree,
     _extract_harness_context_blocks,
     _remove_git_worktree,
+    resolve_worktree_mode,
 )
 from wirek.plugins.agent_control.adapters import StreamEventAccumulator
 
@@ -253,6 +254,52 @@ class TestAgentControlCapAndHarnessCompat(unittest.TestCase):
             # 用户仓库：工作区与历史都不应被改动
             self.assertEqual(git("status", "--short", cwd=repo), status_before)
             self.assertEqual(git("log", "--oneline", cwd=repo), log_before)
+
+
+class TestWorktreeAutoMode(unittest.TestCase):
+    """worktree 隔离的自动判定：并行时自动开、串行时不动，且显式开关可覆盖。"""
+
+    def _ctx(self, *, branch: str = "", parallel: bool = False) -> RunContext:
+        ctx = RunContext(run_id="wt_mode")
+        ctx.current_branch = branch
+        ctx.graph = {"nodes": {"n1": {"id": "n1", "action": "agent_control.run", "parallel": parallel}}}
+        return ctx
+
+    def test_auto_skips_non_git_and_serial(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            enabled, mode = resolve_worktree_mode({}, self._ctx(), Path(td))
+            self.assertFalse(enabled)
+            self.assertEqual(mode, "auto:not_git")
+
+    def test_auto_enables_inside_parallel_branch(self) -> None:
+        import subprocess
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            subprocess.run(["git", "init", "-q", "."], cwd=str(repo), check=False)
+            enabled, mode = resolve_worktree_mode({}, self._ctx(), repo)
+            self.assertFalse(enabled)
+            self.assertEqual(mode, "auto:serial")
+
+            enabled, mode = resolve_worktree_mode({}, self._ctx(branch="p1"), repo)
+            self.assertTrue(enabled)
+            self.assertIn("auto:branch", mode)
+
+            enabled, mode = resolve_worktree_mode({}, self._ctx(parallel=True), repo)
+            self.assertTrue(enabled)
+            self.assertEqual(mode, "auto:parallel_graph")
+
+    def test_explicit_switch_overrides_auto(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            self.assertEqual(resolve_worktree_mode({"git_worktree": "always"}, self._ctx(), Path(td)), (True, "always"))
+            self.assertEqual(resolve_worktree_mode({"git_worktree": "never"}, self._ctx(), Path(td)), (False, "never"))
+            self.assertEqual(resolve_worktree_mode({"git_worktree": True}, self._ctx(), Path(td)), (True, "always"))
+            self.assertEqual(resolve_worktree_mode({"git_worktree": False}, self._ctx(), Path(td)), (False, "never"))
 
 
 if __name__ == "__main__":
