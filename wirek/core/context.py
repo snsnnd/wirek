@@ -22,6 +22,26 @@ from .utils import redact_sensitive, validate_params
 
 _MAX_CALL_DEPTH = 16
 
+# 并行分支合并时按"累计"处理的内置账本变量；其余键沿用"最后写入者获胜 + 冲突上报"
+_DEFAULT_VAR_MERGE_POLICIES: dict[str, str] = {
+    "_agent_control_usage": "sum_by_key",
+    "_agent_budget": "sum_by_key",
+}
+
+
+class _ExecState:
+    """单个调用线程的执行状态。
+
+    调用嵌套深度与子步骤帧栈必须按线程隔离：同一 RunContext 上的并发 ctx.call
+    （如 harness 节点内部的工具并发）不得互相累加深度或串帧。
+    """
+
+    __slots__ = ("depth", "frames")
+
+    def __init__(self) -> None:
+        self.depth = 0
+        self.frames: list[list[dict[str, Any]]] = []
+
 
 class _OpsNamespace:
     """点号语法糖代理：ctx.ops.http.request(method='GET', ...) -> ctx.call('http.request', ...)。"""
@@ -158,8 +178,9 @@ class RunContext:
         self._state_lock = threading.RLock()
         self._events_cond = threading.Condition()
         self._events: dict[str, dict[str, Any]] = {}
-        self._call_depth: int = 0
-        self._sub_step_stack: list[list[dict[str, Any]]] = []
+        self._exec_local = threading.local()
+        # 并行分支合并策略：key -> "last_write"(默认) | "sum_by_key"(累计账本)
+        self._var_merge_policies: dict[str, str] = dict(_DEFAULT_VAR_MERGE_POLICIES)
         self.current_node_id: str = ""
         self.graph: dict[str, Any] = {}
         self.node_outputs: dict[str, Any] = {}
@@ -196,6 +217,15 @@ class RunContext:
         child.graph = self.graph
         child.node_outputs = self.node_outputs
         return child
+
+    def register_var_merge(self, key: str, strategy: str = "sum_by_key") -> None:
+        """声明某个变量在并行分支合并时的策略（默认 last_write）。"""
+        k = str(key or "").strip()
+        if k:
+            self._var_merge_policies[k] = str(strategy or "sum_by_key")
+
+    def var_merge_policy(self, key: str) -> str:
+        return self._var_merge_policies.get(str(key or ""), "last_write")
 
     def record_node_output(self, node_id: str, value: Any) -> None:
         """线程安全地记录节点最近一次输出，供下游 control.merge 等汇合节点自动读取。"""
@@ -260,13 +290,24 @@ class RunContext:
                     return False, None
                 self._events_cond.wait(timeout=min(remaining, 0.05))
 
+    def _exec_state(self) -> _ExecState:
+        st = getattr(self._exec_local, "state", None)
+        if st is None:
+            st = _ExecState()
+            self._exec_local.state = st
+        return st
+
+    @property
+    def _call_depth(self) -> int:
+        """当前线程的调用嵌套深度（线程隔离，并发调用不再互相累加）。"""
+        return self._exec_state().depth
+
     def _begin_sub_steps(self) -> None:
-        self._sub_step_stack.append([])
+        self._exec_state().frames.append([])
 
     def _end_sub_steps(self) -> list[dict[str, Any]]:
-        if not self._sub_step_stack:
-            return []
-        return self._sub_step_stack.pop()
+        st = self._exec_state()
+        return st.frames.pop() if st.frames else []
 
     def call(self, action: str, params: dict[str, Any] | None = None, **kwargs: Any) -> StepResult:
         """统一插件调用总线：按名称调用任意已注册 StepPlugin，自动完成校验、资源加锁与子步骤追踪。"""
@@ -277,7 +318,8 @@ class RunContext:
             return StepResult(ok=False, error="当前 RunContext 未绑定 PluginRegistry，无法执行 ctx.call")
         if self.cancel_token.cancelled:
             return StepResult(ok=False, error=f"任务已取消: {self.cancel_token.reason}")
-        if self._call_depth >= _MAX_CALL_DEPTH:
+        st = self._exec_state()
+        if st.depth >= _MAX_CALL_DEPTH:
             return StepResult(ok=False, error=f"ctx.call 递归调用深度超过上限 ({_MAX_CALL_DEPTH}): {act}")
 
         merged: dict[str, Any] = {}
@@ -286,7 +328,7 @@ class RunContext:
         merged.update(kwargs)
 
         t0 = time.perf_counter()
-        self._call_depth += 1
+        st.depth += 1
         try:
             try:
                 plugin = self.registry.get_step(act)
@@ -318,8 +360,8 @@ class RunContext:
 
             if not res.duration_ms:
                 res.duration_ms = round((time.perf_counter() - t0) * 1000, 2)
-            if self._sub_step_stack:
-                self._sub_step_stack[-1].append({
+            if st.frames:
+                st.frames[-1].append({
                     "action": act,
                     "params": redact_sensitive(merged),
                     "ok": res.ok,
@@ -329,7 +371,7 @@ class RunContext:
                 })
             return res
         finally:
-            self._call_depth -= 1
+            st.depth -= 1
 
     def get_resource(self, name: str | None = None) -> ResourcePlugin:
         if name and name in self.resources:

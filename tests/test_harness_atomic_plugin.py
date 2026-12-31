@@ -142,6 +142,7 @@ class HarnessV2PluginTests(unittest.TestCase):
             "harness.kit": (["out"], ["cap"], False),
             "harness.skill": (["out"], [], True),
             "harness.mcp": (["out"], [], True),
+            "harness.compact": (["out"], [], False),
         }
         for action, (ports, top_ports, hidden) in expected.items():
             self.assertTrue(reg.has_step(action), f"missing {action}")
@@ -151,7 +152,6 @@ class HarnessV2PluginTests(unittest.TestCase):
             self.assertEqual(desc["hidden_in_palette"], hidden, f"hidden_in_palette mismatch for {action}")
         # 确认 v1 旧节点及已移除的 harness.act 不再存在
         self.assertFalse(reg.has_step("harness.tool"))
-        self.assertFalse(reg.has_step("harness.compact"))
         self.assertFalse(reg.has_step("harness.act"))
 
     def test_graph_native_parallel_partial_binding_and_series_unlock(self) -> None:

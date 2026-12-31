@@ -759,8 +759,8 @@ class GenericEngine:
                     if k == "last":
                         parent_ctx.vars[k] = v
                         continue
-                    # 累计型账本变量（如 _agent_control_usage）按分支增量累加，避免并发覆盖导致预算失真
-                    if k == "_agent_control_usage" and isinstance(v, dict):
+                    # 累计型账本变量按注册策略增量累加，避免并发覆盖导致预算失真
+                    if parent_ctx.var_merge_policy(k) == "sum_by_key" and isinstance(v, dict):
                         base_d = base_vars.get(k) if isinstance(base_vars.get(k), dict) else {}
                         cur_d = parent_ctx.vars.get(k) if isinstance(parent_ctx.vars.get(k), dict) else dict(base_d)
                         merged_d = dict(cur_d)
