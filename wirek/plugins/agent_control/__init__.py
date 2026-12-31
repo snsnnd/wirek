@@ -21,6 +21,7 @@ from typing import Any
 
 from ...core.contracts import Attachment, StepPlugin, StepResult
 from ...core.registry import PluginRegistry, get_default_registry
+from ...core.workspace import WorkspaceHandle, WorkspaceProvider, register_workspace_provider
 from .acp_client import resolve_acp_argv, run_acp_agent
 from .adapters import (
     StreamEventAccumulator,
@@ -444,39 +445,51 @@ def resolve_worktree_mode(
     ctx: Any,
     base_cwd: Path,
 ) -> tuple[bool, str]:
-    """决定本次是否启用 git worktree 隔离：auto / always / never。
+    """是否启用 git worktree 隔离：策略判定已归内核（core.workspace），此处仅做委托。"""
+    from ...core.workspace import resolve_isolation
 
-    auto 的判定：目录是 Git 仓库，且（当前节点跑在并行分支里，或流程里存在并行扇出）。
-    这样"并行时自动隔离、串行时不折腾"，同时保留显式开关覆盖自动判断。
-    """
-    raw = params.get("git_worktree", "auto")
-    if isinstance(raw, bool):
-        mode = "always" if raw else "never"
-    else:
-        mode = str(raw or "auto").strip().lower() or "auto"
-    if mode not in ("auto", "always", "never"):
-        mode = "auto"
-    if mode != "auto":
-        return mode == "always", mode
+    return resolve_isolation(params, ctx, base_cwd)
 
-    in_repo = subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"],
-        cwd=str(base_cwd), capture_output=True, text=True, check=False,
-    ).returncode == 0
-    if not in_repo:
-        return False, "auto:not_git"
 
-    branch = str(getattr(ctx, "current_branch", "") or "").strip()
-    if branch:
-        return True, f"auto:branch({branch})"
+class GitWorktreeProvider(WorkspaceProvider):
+    """git worktree 隔离域的 provider 实现（内核定义的扩展点之一）。"""
 
-    graph = getattr(ctx, "graph", {}) or {}
-    nodes = graph.get("nodes") if isinstance(graph, dict) else None
-    if isinstance(nodes, dict):
-        for nd in nodes.values():
-            if isinstance(nd, dict) and nd.get("parallel"):
-                return True, "auto:parallel_graph"
-    return False, "auto:serial"
+    name = "git_worktree"
+    label = "Git Worktree 隔离"
+
+    def available(self, repo_dir: Path) -> tuple[bool, str]:
+        chk = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            cwd=str(repo_dir), capture_output=True, text=True, check=False,
+        )
+        if chk.returncode != 0 or not chk.stdout.strip():
+            return False, "not_git"
+        return True, "git"
+
+    def create(self, repo_dir: Path, params: dict[str, Any] | None = None) -> tuple[WorkspaceHandle | None, str]:
+        wt_dir, err, base_commit, base_tree, baseline = _create_git_worktree(repo_dir)
+        if wt_dir is None or err:
+            return None, err
+        return WorkspaceHandle(
+            provider=self.name,
+            path=wt_dir,
+            base_commit=base_commit,
+            base_tree=base_tree,
+            baseline=baseline,
+        ), ""
+
+    def collect_diff(self, handle: WorkspaceHandle) -> dict[str, Any]:
+        return _collect_worktree_diff(
+            handle.path,
+            base_commit=handle.base_commit,
+            base_tree=handle.base_tree,
+            baseline=handle.baseline,
+        )
+
+    def release(self, handle: WorkspaceHandle, *, keep: bool = False) -> None:
+        if keep:
+            return
+        _remove_git_worktree(handle.path.parent, handle.path)
 
 
 def _create_git_snapshot(repo_root: Path) -> tuple[str, str, str]:
@@ -1434,6 +1447,14 @@ class AgentControlRunStep(StepPlugin):
 
 def register(registry: PluginRegistry) -> None:
     registry.register_step(AgentControlRunStep())
+    # 把 git worktree 注册为内核隔离域的 provider，供任意插件按名取用
+    register_workspace_provider(GitWorktreeProvider())
 
 
-__all__ = ["AgentControlRunStep", "PACK_META", "register"]
+__all__ = [
+    "AgentControlRunStep",
+    "GitWorktreeProvider",
+    "PACK_META",
+    "register",
+    "resolve_worktree_mode",
+]
