@@ -396,18 +396,22 @@ def _kill_process_tree(proc: subprocess.Popen[bytes]) -> None:
             pass
 
 
-def _create_git_snapshot(repo_root: Path) -> tuple[str, str, str]:
-    """把当前工作区（含未提交与未跟踪改动）写成游离快照提交，作为并行基线。
+def git_worktree_tree(repo_dir: Path) -> tuple[str, str]:
+    """计算"当前工作区内容"的 tree 指纹（含未提交与未跟踪改动，只读、不改 index）。
 
-    只读取仓库状态：用临时 index 文件写入 tree 再 commit-tree，
-    不移动分支指针、不修改真实 index、不产生可见历史，因此不会污染用户仓库。
+    内容寻址：同一份内容必然得到同一个 tree sha，可直接用于并行基线一致性校验。
     """
+    root = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        cwd=str(repo_dir), capture_output=True, text=True, check=False,
+    )
+    if root.returncode != 0 or not root.stdout.strip():
+        return "", f"{repo_dir} 不是有效的 Git 仓库"
+    repo_root = Path(root.stdout.strip())
+
     head = subprocess.run(
         ["git", "rev-parse", "--verify", "HEAD"],
-        cwd=str(repo_root),
-        capture_output=True,
-        text=True,
-        check=False,
+        cwd=str(repo_root), capture_output=True, text=True, check=False,
     )
     parent = head.stdout.strip() if head.returncode == 0 else ""
 
@@ -419,20 +423,39 @@ def _create_git_snapshot(repo_root: Path) -> tuple[str, str, str]:
                 cwd=str(repo_root), env=env, capture_output=True, text=True, check=False,
             )
             if rt.returncode != 0:
-                return "", "", f"读取基线 tree 失败: {(rt.stderr or rt.stdout).strip()}"
+                return "", f"读取基线 tree 失败: {(rt.stderr or rt.stdout).strip()}"
         add = subprocess.run(
             ["git", "add", "-A", "."],
             cwd=str(repo_root), env=env, capture_output=True, text=True, check=False,
         )
         if add.returncode != 0:
-            return "", "", f"快照暂存失败: {(add.stderr or add.stdout).strip()}"
+            return "", f"暂存失败: {(add.stderr or add.stdout).strip()}"
         tree = subprocess.run(
             ["git", "write-tree"],
             cwd=str(repo_root), env=env, capture_output=True, text=True, check=False,
         )
         if tree.returncode != 0:
-            return "", "", f"写入快照 tree 失败: {(tree.stderr or tree.stdout).strip()}"
-        tree_sha = tree.stdout.strip()
+            return "", f"写入 tree 失败: {(tree.stderr or tree.stdout).strip()}"
+        return tree.stdout.strip(), ""
+
+
+def _create_git_snapshot(repo_root: Path) -> tuple[str, str, str]:
+    """把当前工作区（含未提交与未跟踪改动）写成游离快照提交，作为并行基线。
+
+    只读取仓库状态：用临时 index 文件写入 tree 再 commit-tree，
+    不移动分支指针、不修改真实 index、不产生可见历史，因此不会污染用户仓库。
+    """
+    tree_sha, tree_err = git_worktree_tree(repo_root)
+    if not tree_sha:
+        return "", "", f"生成基线 tree 失败: {tree_err}"
+    head = subprocess.run(
+        ["git", "rev-parse", "--verify", "HEAD"],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    parent = head.stdout.strip() if head.returncode == 0 else ""
 
     cmd = ["git", "commit-tree", tree_sha]
     if parent:

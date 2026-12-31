@@ -57,6 +57,16 @@ def _extract_tokens(item: dict[str, Any]) -> int:
         return 0
 
 
+def _extract_base_tree(item: dict[str, Any]) -> str:
+    """取出候选分支的基线指纹（由 agent_control 的 worktree 采集回传）。"""
+    wt = item.get("worktree") if isinstance(item.get("worktree"), dict) else {}
+    for src in (wt.get("base_tree"), item.get("base_tree")):
+        val = str(src or "").strip()
+        if val:
+            return val
+    return ""
+
+
 def _normalize_candidate(raw: Any, idx: int) -> dict[str, Any]:
     if isinstance(raw, dict):
         name = str(raw.get("name") or raw.get("id") or raw.get("harness") or f"branch_{idx + 1}").strip()
@@ -78,6 +88,8 @@ def _normalize_candidate(raw: Any, idx: int) -> dict[str, Any]:
             "tokens": _extract_tokens(raw),
             "duration_ms": int(raw.get("duration_ms") or 0),
             "changed_files": _extract_changed_files(raw),
+            "base_tree": _extract_base_tree(raw),
+            "base_match": None,
             "raw": raw,
         }
     return {
@@ -89,6 +101,8 @@ def _normalize_candidate(raw: Any, idx: int) -> dict[str, Any]:
         "tokens": 0,
         "duration_ms": 0,
         "changed_files": [],
+        "base_tree": "",
+        "base_match": None,
         "raw": raw,
     }
 
@@ -104,6 +118,69 @@ def detect_file_conflicts(candidates: list[dict[str, Any]]) -> list[dict[str, An
         if len(uniq) > 1:
             conflicts.append({"file": fpath, "branches": uniq})
     return conflicts
+
+
+def _resolve_repo_dir(params: dict[str, Any], ctx: Any) -> str:
+    """确定用于基线校验的仓库目录：显式参数优先，其次沿用当前工作区。"""
+    raw = str(params.get("repo_dir") or "").strip()
+    if raw and hasattr(ctx, "interpolate"):
+        try:
+            raw = str(ctx.interpolate(raw) or "").strip()
+        except Exception:
+            pass
+    if raw:
+        return raw
+    vars_map = getattr(ctx, "vars", None)
+    if isinstance(vars_map, dict):
+        for key in ("_workspace_root", "workspace_dir", "cwd", "root_dir"):
+            val = str(vars_map.get(key) or "").strip()
+            if val:
+                return val
+    return ""
+
+
+def _verify_candidate_baselines(
+    params: dict[str, Any],
+    ctx: Any,
+    candidates: list[dict[str, Any]],
+) -> tuple[dict[str, Any], list[str]]:
+    """校验候选基线指纹是否等于当前工作区指纹，返回（检查结论, 过期候选名列表）。
+
+    目的：防止"基于旧代码产出的成果"静默合入，覆盖别人已经改好的内容。
+    """
+    if not bool(params.get("verify_base", True)):
+        return {"checked": False, "reason": "已关闭基线校验"}, []
+    repo_dir = _resolve_repo_dir(params, ctx)
+    if not repo_dir:
+        return {"checked": False, "reason": "未提供仓库目录，跳过基线校验"}, []
+
+    try:
+        from pathlib import Path
+
+        from wirek.plugins.agent_control import git_worktree_tree
+
+        current_tree, err = git_worktree_tree(Path(repo_dir))
+    except Exception as exc:  # 插件缺失或环境异常不应阻断仲裁本身
+        return {"checked": False, "reason": f"基线校验异常: {exc}"}, []
+    if not current_tree:
+        return {"checked": False, "reason": f"无法读取当前工作区指纹: {err}"}, []
+
+    stale: list[str] = []
+    for cand in candidates:
+        base = str(cand.get("base_tree") or "")
+        if not base:
+            cand["base_match"] = None
+            continue
+        cand["base_match"] = base == current_tree
+        if not cand["base_match"]:
+            stale.append(cand["name"])
+    return {
+        "checked": True,
+        "current_tree": current_tree,
+        "verified": sum(1 for c in candidates if c["base_match"] is not None),
+        "matched": [c["name"] for c in candidates if c["base_match"]],
+        "mismatched": stale,
+    }, stale
 
 
 class HarnessArbitrateStep(StepPlugin):
@@ -148,6 +225,23 @@ class HarnessArbitrateStep(StepPlugin):
                 "default": "fail",
                 "enum": list(_VALID_ON_CONFLICT),
             },
+            "verify_base": {
+                "type": "boolean",
+                "title": "校验并行基线（base_tree）",
+                "default": True,
+            },
+            "repo_dir": {
+                "type": "string",
+                "title": "仓库目录（留空自动取当前工作区）",
+                "default": "",
+                "x_advanced": True,
+            },
+            "allow_stale_base": {
+                "type": "boolean",
+                "title": "基线不一致时仅警告（默认拒绝晋级）",
+                "default": False,
+                "x_advanced": True,
+            },
         },
         "required": ["candidates"],
     }
@@ -179,6 +273,13 @@ class HarnessArbitrateStep(StepPlugin):
         min_pass = max(0, int(params.get("min_pass") or 0))
 
         candidates = [_normalize_candidate(item, i) for i, item in enumerate(raw_list)]
+        base_check, stale = _verify_candidate_baselines(params, ctx, candidates)
+        if stale and not bool(params.get("allow_stale_base", False)):
+            stale_set = set(stale)
+            for cand in candidates:
+                if cand["name"] in stale_set and cand["ok"]:
+                    cand["ok"] = False
+                    cand["error"] = "基线已过期：候选基于旧的工作区快照，合并会覆盖他人改动"
         passed = [c for c in candidates if c["ok"]]
         failed = [c for c in candidates if not c["ok"]]
         total_tokens = sum(c["tokens"] for c in candidates)
@@ -224,6 +325,14 @@ class HarnessArbitrateStep(StepPlugin):
         elif has_conflicts:
             reason = f"{reason}；警告：检测到 {len(conflicts)} 个文件冲突"
 
+        if stale:
+            stale_desc = ", ".join(stale[:5])
+            if bool(params.get("allow_stale_base", False)):
+                reason = f"{reason}；警告：{len(stale)} 个候选基线已过期（{stale_desc}）"
+            else:
+                decision_ok = False
+                reason = f"{reason}；{len(stale)} 个候选基线已过期，拒绝晋级（{stale_desc}）"
+
         verdict = {
             "strategy": strategy,
             "decision": "pass" if decision_ok else "fail",
@@ -240,12 +349,15 @@ class HarnessArbitrateStep(StepPlugin):
                     "score": selected["score"],
                     "text": selected["text"],
                     "changed_files": selected["changed_files"],
+                    "base_tree": selected["base_tree"],
+                    "base_match": selected["base_match"],
                 }
                 if selected is not None
                 else None
             ),
             "conflicts": conflicts,
             "has_conflicts": has_conflicts,
+            "base_check": base_check,
             "total_tokens": total_tokens,
             "summary": (
                 f"[{strategy}] {'PASS' if decision_ok else 'FAIL'} | "
@@ -271,6 +383,7 @@ class HarnessArbitrateStep(StepPlugin):
                 "passed_count": len(passed),
                 "failed_count": len(failed),
                 "conflict_count": len(conflicts),
+                "stale_base_count": len(stale),
                 "total_tokens": total_tokens,
             },
             duration_ms=round((time.perf_counter() - t0) * 1000, 2),
