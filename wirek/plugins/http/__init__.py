@@ -22,6 +22,7 @@ import yaml
 
 from ...core.utils import default_root_dir, validate_json_schema
 from ...core.context import _MISSING
+from ...core.secrets import SecretResolutionError, contains_secret_ref, resolve_secret_refs
 from ...core.contracts import ImporterPlugin, Metric, ResourcePlugin, StepPlugin, StepResult
 from ...core.registry import PluginRegistry
 
@@ -260,10 +261,22 @@ class HttpRequestStep(StepPlugin):
                 return StepResult(ok=False, error=f"非法 save_body_to 路径（超出沙箱目录 {sandbox}）: {save_body_to!r}")
             save_target = candidate
 
+        req_headers = params.get("headers") if isinstance(params.get("headers"), dict) else None
+        if contains_secret_ref(path) or contains_secret_ref(body) or contains_secret_ref(req_headers) or contains_secret_ref(multipart_cfg):
+            # 密钥引用只在此处解析成明文：变量黑板与步骤记录里始终保存 secret:// 引用
+            try:
+                path = resolve_secret_refs(path, ctx=ctx)
+                body = resolve_secret_refs(body, ctx=ctx)
+                req_headers = resolve_secret_refs(req_headers, ctx=ctx)
+                if multipart_cfg is not None:
+                    multipart_cfg = resolve_secret_refs(multipart_cfg, ctx=ctx)
+            except SecretResolutionError as exc:
+                return StepResult(ok=False, error=str(exc), next_port="fail")
+
         if multipart_cfg is not None:
-            out = res.request(method, path, body=body, headers=params.get("headers"), multipart=multipart_cfg)
+            out = res.request(method, path, body=body, headers=req_headers, multipart=multipart_cfg)
         else:
-            out = res.request(method, path, body=body, headers=params.get("headers"))
+            out = res.request(method, path, body=body, headers=req_headers)
         if not out.get("ok"):
             return StepResult(ok=False, error=str(out.get("error", "请求失败")), duration_ms=out["duration_ms"])
 

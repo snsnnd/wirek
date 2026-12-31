@@ -181,6 +181,8 @@ class RunContext:
         self._exec_local = threading.local()
         # 并行分支合并策略：key -> "last_write"(默认) | "sum_by_key"(累计账本)
         self._var_merge_policies: dict[str, str] = dict(_DEFAULT_VAR_MERGE_POLICIES)
+        # 已解析的明文密钥（用于输出擦除）；分支共享同一份，便于统一脱敏
+        self._secret_values: set[str] = set()
         self.current_node_id: str = ""
         self.current_branch: str = ""
         self.graph: dict[str, Any] = {}
@@ -218,6 +220,8 @@ class RunContext:
         child.current_branch = self.current_branch
         child.graph = self.graph
         child.node_outputs = self.node_outputs
+        child._var_merge_policies = self._var_merge_policies
+        child._secret_values = self._secret_values
         return child
 
     def register_var_merge(self, key: str, strategy: str = "sum_by_key") -> None:
@@ -228,6 +232,32 @@ class RunContext:
 
     def var_merge_policy(self, key: str) -> str:
         return self._var_merge_policies.get(str(key or ""), "last_write")
+
+    def note_secret(self, plaintext: str) -> None:
+        """登记一份已解析的明文密钥，供输出脱敏统一擦除。"""
+        val = str(plaintext or "")
+        if not val:
+            return
+        with self._state_lock:
+            self._secret_values.add(val)
+
+    def scrub_secrets(self, text: str) -> str:
+        """把已登记的明文密钥从任意文本中擦除（可叠加通用脱敏规则）。"""
+        from .utils import redact_text
+
+        out = redact_text(str(text or ""))
+        with self._state_lock:
+            known = list(self._secret_values)
+        for val in known:
+            if val and val in out:
+                out = out.replace(val, "***")
+        return out
+
+    def resolve_secrets(self, value: Any) -> Any:
+        """在边界解析 `secret://` 引用（返回新结构，入参保持引用不变）。"""
+        from .secrets import resolve_secret_refs
+
+        return resolve_secret_refs(value, ctx=self)
 
     def record_node_output(self, node_id: str, value: Any) -> None:
         """线程安全地记录节点最近一次输出，供下游 control.merge 等汇合节点自动读取。"""
