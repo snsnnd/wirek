@@ -217,22 +217,35 @@ class TestAgentControlCapAndHarnessCompat(unittest.TestCase):
             status_before = git("status", "--short", cwd=repo)
             log_before = git("log", "--oneline", cwd=repo)
 
-            wt_dir, err, base_commit, baseline = _create_git_worktree(repo)
+            wt_dir, err, base_commit, base_tree, baseline = _create_git_worktree(repo)
             try:
                 self.assertEqual(err, "", err)
                 self.assertIsNotNone(wt_dir)
                 self.assertEqual(baseline, "snapshot")
                 self.assertTrue(base_commit)
+                self.assertTrue(base_tree)
                 # 并行工作区看到的是"当前真实状态"，而非最后一次提交
                 self.assertEqual((wt_dir / "a.txt").read_text(encoding="utf-8").strip(), "uncommitted")
                 self.assertTrue((wt_dir / "new.txt").exists())
 
                 # 相对快照采集改动：Agent 新写的文件内容必须进入 diff
                 (wt_dir / "agent_new.py").write_text("print('hi')\n", encoding="utf-8")
-                info = _collect_worktree_diff(wt_dir, base_commit=base_commit, baseline=baseline)
+                info = _collect_worktree_diff(
+                    wt_dir, base_commit=base_commit, base_tree=base_tree, baseline=baseline
+                )
                 self.assertIn("print('hi')", info["diff"])
                 self.assertEqual(info["base_commit"], base_commit)
+                self.assertEqual(info["base_tree"], base_tree)
                 self.assertEqual(info["baseline"], "snapshot")
+
+                # 同一工作区状态再开一路并行：基线指纹（tree）必须一致，否则合并校验会误判
+                wt2, err2, _commit2, tree2, _ = _create_git_worktree(repo)
+                try:
+                    self.assertEqual(err2, "", err2)
+                    self.assertEqual(tree2, base_tree)
+                finally:
+                    if wt2 is not None:
+                        _remove_git_worktree(repo, wt2)
             finally:
                 if wt_dir is not None:
                     _remove_git_worktree(repo, wt_dir)
