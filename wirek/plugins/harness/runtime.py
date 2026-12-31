@@ -199,6 +199,115 @@ class AgentRuntime:
             return ledger
         return {"tokens": 0, "calls": 0}
 
+    def _execute_turn_tools(
+        self,
+        turn_idx: int,
+        tool_calls: list[dict[str, Any]],
+        hooks_log: list[dict[str, Any]],
+        *,
+        parallel_tools: bool,
+        allowed: set[str] | None,
+        blocked: set[str] | None,
+        max_tool_chars: int,
+    ) -> list[dict[str, Any]]:
+        """执行本轮全部工具调用（无钩子时并发，有钩子时串行以保证审批顺序）。"""
+        turn_tool_names = [str(tc.get("name") or "").strip() for tc in tool_calls if isinstance(tc, dict)]
+        has_tool_hooks = self.cap_runtime.has_matching_tool_hooks(turn_tool_names)
+        use_parallel = parallel_tools and len(tool_calls) > 1 and not has_tool_hooks
+
+        def _run_one_tool(idx_tc: tuple[int, dict[str, Any]]) -> dict[str, Any]:
+            idx, tc = idx_tc
+            tc_id = str(tc.get("id") or f"call_{turn_idx}_{idx}")
+            tname = str(tc.get("name") or "").strip()
+            targs = tc.get("arguments") if isinstance(tc.get("arguments"), dict) else {}
+
+            self._emit_stream({"event": "action_start", "id": tc_id, "tool": tname, "input": targs, "turn": turn_idx})
+
+            allowed_go = True
+            reject_reason = ""
+            if self.cap_runtime.has_matching_tool_hooks([tname], event="before_tool"):
+                allowed_go, reject_reason, patch = self.cap_runtime.run_hooks(
+                    "before_tool",
+                    {
+                        "hook_event": "before_tool",
+                        "hook_turn": turn_idx,
+                        "hook_tool": tname,
+                        "hook_args": targs,
+                        "hook_context": self.hctx,
+                    },
+                )
+                if isinstance(patch.get("modified_args"), dict):
+                    targs = patch["modified_args"]
+                hooks_log.append({
+                    "event": "before_tool",
+                    "turn": turn_idx,
+                    "tool": tname,
+                    "allowed": allowed_go,
+                    "reason": reject_reason,
+                })
+
+            unlocked_list: list[str] = []
+            if not allowed_go:
+                ok_flag = False
+                res_obj: Any = {"ok": False, "blocked_by_hook": True, "error": reject_reason or "被 before_tool 钩子拦截"}
+            else:
+                ok_flag, res_obj, unlocked_list = self.cap_runtime.execute_tool(
+                    tname, targs, allowed=allowed, blocked=blocked
+                )
+
+            raw_out = _format_tool_output_for_model(tname, res_obj)
+            if unlocked_list:
+                raw_out += f"\n[已自动解锁下游能力: {', '.join(unlocked_list)}]"
+
+            if self.cap_runtime.has_matching_tool_hooks([tname], event="after_tool"):
+                _, _, patch_after = self.cap_runtime.run_hooks(
+                    "after_tool",
+                    {
+                        "hook_event": "after_tool",
+                        "hook_turn": turn_idx,
+                        "hook_tool": tname,
+                        "hook_ok": ok_flag,
+                        "hook_output": raw_out,
+                    },
+                )
+                if isinstance(patch_after.get("modified_output"), str):
+                    raw_out = patch_after["modified_output"]
+
+            spilled = (
+                raw_out
+                if tname in _NO_SPILL_TOOLS
+                else spill_tool_output_if_needed(
+                    self.hctx,
+                    tool_name=tname,
+                    raw_output=raw_out,
+                    max_inline_chars=max_tool_chars,
+                    artifact_dir=self.artifact_dir,
+                )
+            )
+            self._emit_stream({
+                "event": "action_end",
+                "id": tc_id,
+                "tool": tname,
+                "ok": ok_flag,
+                "output": spilled[:300],
+                "turn": turn_idx,
+            })
+            return {
+                "tc_id": tc_id,
+                "name": tname,
+                "args": targs,
+                "ok": ok_flag,
+                "content": spilled,
+            }
+
+        indexed = list(enumerate(tool_calls))
+        if use_parallel:
+            with ThreadPoolExecutor(max_workers=min(8, len(indexed))) as pool:
+                results = list(pool.map(_run_one_tool, indexed))
+        else:
+            results = [_run_one_tool(item) for item in indexed]
+        return results
+
     def _auto_compact(
         self,
         turn_idx: int,
@@ -516,102 +625,16 @@ class AgentRuntime:
                 converged = True
                 break
 
-            # 5. 执行本轮工具调用（多工具支持并发，带钩子时串行保证审批顺序）
-            turn_tool_names = [str(tc.get("name") or "").strip() for tc in turn.tool_calls if isinstance(tc, dict)]
-            has_tool_hooks = self.cap_runtime.has_matching_tool_hooks(turn_tool_names)
-            use_parallel = parallel_tools and len(turn.tool_calls) > 1 and not has_tool_hooks
-
-            def _run_one_tool(idx_tc: tuple[int, dict[str, Any]]) -> dict[str, Any]:
-                idx, tc = idx_tc
-                tc_id = str(tc.get("id") or f"call_{turn_idx}_{idx}")
-                tname = str(tc.get("name") or "").strip()
-                targs = tc.get("arguments") if isinstance(tc.get("arguments"), dict) else {}
-
-                self._emit_stream({"event": "action_start", "id": tc_id, "tool": tname, "input": targs, "turn": turn_idx})
-
-                allowed_go = True
-                reject_reason = ""
-                if self.cap_runtime.has_matching_tool_hooks([tname], event="before_tool"):
-                    allowed_go, reject_reason, patch = self.cap_runtime.run_hooks(
-                        "before_tool",
-                        {
-                            "hook_event": "before_tool",
-                            "hook_turn": turn_idx,
-                            "hook_tool": tname,
-                            "hook_args": targs,
-                            "hook_context": self.hctx,
-                        },
-                    )
-                    if isinstance(patch.get("modified_args"), dict):
-                        targs = patch["modified_args"]
-                    hooks_log.append({
-                        "event": "before_tool",
-                        "turn": turn_idx,
-                        "tool": tname,
-                        "allowed": allowed_go,
-                        "reason": reject_reason,
-                    })
-
-                unlocked_list: list[str] = []
-                if not allowed_go:
-                    ok_flag = False
-                    res_obj: Any = {"ok": False, "blocked_by_hook": True, "error": reject_reason or "被 before_tool 钩子拦截"}
-                else:
-                    ok_flag, res_obj, unlocked_list = self.cap_runtime.execute_tool(
-                        tname, targs, allowed=allowed, blocked=blocked
-                    )
-
-                raw_out = _format_tool_output_for_model(tname, res_obj)
-                if unlocked_list:
-                    raw_out += f"\n[已自动解锁下游能力: {', '.join(unlocked_list)}]"
-
-                if self.cap_runtime.has_matching_tool_hooks([tname], event="after_tool"):
-                    _, _, patch_after = self.cap_runtime.run_hooks(
-                        "after_tool",
-                        {
-                            "hook_event": "after_tool",
-                            "hook_turn": turn_idx,
-                            "hook_tool": tname,
-                            "hook_ok": ok_flag,
-                            "hook_output": raw_out,
-                        },
-                    )
-                    if isinstance(patch_after.get("modified_output"), str):
-                        raw_out = patch_after["modified_output"]
-
-                spilled = (
-                    raw_out
-                    if tname in _NO_SPILL_TOOLS
-                    else spill_tool_output_if_needed(
-                        self.hctx,
-                        tool_name=tname,
-                        raw_output=raw_out,
-                        max_inline_chars=max_tool_chars,
-                        artifact_dir=self.artifact_dir,
-                    )
-                )
-                self._emit_stream({
-                    "event": "action_end",
-                    "id": tc_id,
-                    "tool": tname,
-                    "ok": ok_flag,
-                    "output": spilled[:300],
-                    "turn": turn_idx,
-                })
-                return {
-                    "tc_id": tc_id,
-                    "name": tname,
-                    "args": targs,
-                    "ok": ok_flag,
-                    "content": spilled,
-                }
-
-            indexed = list(enumerate(turn.tool_calls))
-            if use_parallel:
-                with ThreadPoolExecutor(max_workers=min(8, len(indexed))) as pool:
-                    results = list(pool.map(_run_one_tool, indexed))
-            else:
-                results = [_run_one_tool(item) for item in indexed]
+            # 5. 执行本轮工具调用（实现见 _execute_turn_tools）
+            results = self._execute_turn_tools(
+                turn_idx,
+                turn.tool_calls,
+                hooks_log,
+                parallel_tools=parallel_tools,
+                allowed=allowed,
+                blocked=blocked,
+                max_tool_chars=max_tool_chars,
+            )
 
             # 写回工具消息 + 死循环检测（同时覆盖连续失败与重复相同参数的空转调用）
             stuck_detected = False
