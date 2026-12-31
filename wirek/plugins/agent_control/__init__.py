@@ -1063,6 +1063,9 @@ class AgentControlRunStep(StepPlugin):
 
         base_cwd = _resolve_cwd(str(params.get("cwd") or ""), ctx)
         use_worktree, worktree_mode = resolve_worktree_mode(params, ctx, base_cwd)
+        if isinstance(getattr(ctx, "vars", None), dict) and ctx.vars.get("_workspace_isolation_active"):
+            # 内核已为该节点开启隔离域，插件不再重复创建，避免嵌套两层工作区
+            use_worktree, worktree_mode = False, "kernel"
         if not base_cwd.is_dir():
             return StepResult(ok=False, error=f"工作目录不存在: {base_cwd}", next_port="fail")
 

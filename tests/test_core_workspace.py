@@ -11,6 +11,9 @@ from pathlib import Path
 from typing import Any
 
 from wirek.core.context import RunContext
+from wirek.core.contracts import StepPlugin, StepResult
+from wirek.core.engine import GenericEngine
+from wirek.core.registry import PluginRegistry
 from wirek.core.workspace import (
     WorkspaceHandle,
     WorkspaceProvider,
@@ -101,6 +104,82 @@ class TestWorkspaceIsolationDomain(unittest.TestCase):
                 resolve_isolation({"workspace_provider": "stub_broken"}, self._ctx(branch="p1"), base),
                 (False, "auto:unusable"),
             )
+
+
+class _ProbeStep(StepPlugin):
+    """记录执行期间看到的 _workspace_root，用于验证内核在正确时机注入隔离目录。"""
+
+    action = "probe.ws_seen"
+    label = "观察工作区"
+
+    def __init__(self) -> None:
+        self.seen: list[str] = []
+
+    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        self.seen.append(str(ctx.vars.get("_workspace_root") or ""))
+        return StepResult(ok=True, actual={"seen": self.seen[-1]})
+
+
+class TestKernelNodeIsolation(unittest.TestCase):
+    """隔离域的执行时机由内核节点入口决定，而不是某个插件内部。"""
+
+    def test_node_level_isolation_injects_and_restores_root(self) -> None:
+        provider = _StubProvider()
+        register_workspace_provider(provider)
+        probe = _ProbeStep()
+        reg = PluginRegistry()
+        reg.register_step(probe)
+        engine = GenericEngine(reg)
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            plan = {
+                "id": "iso_node",
+                "vars": {"_workspace_root": str(base), "workspace_provider": "stub_fs"},
+                "nodes": [
+                    {
+                        "id": "n1",
+                        "action": "probe.ws_seen",
+                        "workspace_isolation": "always",
+                        "params": {"workspace_provider": "stub_fs"},
+                    }
+                ],
+                "edges": [],
+            }
+            res = engine.run(plan)
+            self.assertTrue(res["summary"]["ok"], res["summary"])
+
+            step = res["steps"][0]
+            # 节点执行期间看到的是隔离目录
+            self.assertEqual(Path(step["actual"]["seen"]), base / "copy")
+            self.assertEqual(provider.created, 1)
+            self.assertEqual(provider.released, 1)
+
+            iso = step["meta"]["workspace_isolation"]
+            self.assertTrue(iso["opened"])
+            self.assertEqual(iso["provider"], "stub_fs")
+            self.assertEqual(iso["base_tree"], "t1")
+            self.assertIn("changed_files", iso)
+
+    def test_serial_node_without_declaration_is_untouched(self) -> None:
+        provider = _StubProvider()
+        register_workspace_provider(provider)
+        probe = _ProbeStep()
+        reg = PluginRegistry()
+        reg.register_step(probe)
+        engine = GenericEngine(reg)
+
+        with tempfile.TemporaryDirectory() as td:
+            plan = {
+                "id": "iso_none",
+                "vars": {"_workspace_root": td},
+                "nodes": [{"id": "n1", "action": "probe.ws_seen", "params": {}}],
+                "edges": [],
+            }
+            res = engine.run(plan)
+            self.assertTrue(res["summary"]["ok"], res["summary"])
+            self.assertEqual(provider.created, 0)
+            self.assertEqual(res["steps"][0]["actual"]["seen"], td)
 
 
 if __name__ == "__main__":

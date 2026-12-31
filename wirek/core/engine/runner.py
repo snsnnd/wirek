@@ -66,6 +66,50 @@ class GenericEngine:
     ) -> dict[str, Any]:
         return validate_plan_graph(self.registry, plan, resources_config=resources_config)
 
+    def _enter_isolation(
+        self,
+        ctx: RunContext,
+        node: dict[str, Any],
+        plan: dict[str, Any],
+    ) -> tuple[Any, dict[str, Any] | None, Any]:
+        """按节点声明开启隔离工作区，并把 `_workspace_root` 指向它（执行期生效）。"""
+        from ..workspace import node_isolation_spec, open_isolation
+
+        spec = node_isolation_spec(node, plan)
+        if not spec:
+            return None, None, None
+        vars_map = ctx.vars if isinstance(ctx.vars, dict) else {}
+        base_raw = str(vars_map.get("_workspace_root") or vars_map.get("cwd") or "").strip()
+        base_dir = Path(base_raw) if base_raw else Path.cwd()
+        prev_root = vars_map.get("_workspace_root")
+        handle, info = open_isolation(spec, ctx, base_dir)
+        if handle is None:
+            return None, info, None
+        vars_map["_workspace_root"] = str(handle.path)
+        vars_map["_workspace_isolation_active"] = True
+        info["base_dir"] = str(base_dir)
+        return handle, info, prev_root
+
+    def _exit_isolation(
+        self,
+        ctx: RunContext,
+        handle: Any,
+        prev_root: Any,
+        node: dict[str, Any],
+        iso_info: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        """采集隔离域改动、恢复 `_workspace_root` 并释放工作区。"""
+        from ..workspace import close_isolation
+
+        vars_map = ctx.vars if isinstance(ctx.vars, dict) else {}
+        vars_map.pop("_workspace_isolation_active", None)
+        if prev_root is None:
+            vars_map.pop("_workspace_root", None)
+        else:
+            vars_map["_workspace_root"] = prev_root
+        keep = bool(node.get("keep_workspace")) if isinstance(node, dict) else False
+        return close_isolation(handle, iso_info or {}, keep=keep)
+
     def run(
         self,
         plan: dict[str, Any],
@@ -1413,6 +1457,9 @@ class GenericEngine:
             attempts = 0
             retry_delays_ms: list[int] = []
             explicit_ports = False
+            iso_handle = None
+            iso_info: dict[str, Any] | None = None
+            iso_prev_root: Any = None
             try:
                 timeout_raw = node.get("timeout_s")
                 timeout_s = float(timeout_raw) if timeout_raw not in (None, "") else None
@@ -1452,6 +1499,9 @@ class GenericEngine:
                         if (res_obj is not None and getattr(res_obj, "exclusive", False))
                         else None
                     )
+
+                    # 节点级隔离域：并行分支里需要改文件的节点可声明 workspace_isolation
+                    iso_handle, iso_info, iso_prev_root = self._enter_isolation(v_ctx, node, plan)
 
                     for attempt in range(retry + 1):
                         if attempt > 0 and _is_cancelled():
@@ -1530,6 +1580,14 @@ class GenericEngine:
                                     time.sleep(delay_ms_int / 1000.0)
             except Exception as exc:
                 res = StepResult(ok=False, error=str(exc))
+            finally:
+                if iso_handle is not None:
+                    iso_info = self._exit_isolation(v_ctx, iso_handle, iso_prev_root, node, iso_info)
+                elif iso_info:
+                    iso_info.pop("_prev_root", None)
+
+            if iso_info:
+                res.meta["workspace_isolation"] = iso_info
 
             if res.duration_ms <= 0:
                 res.duration_ms = (time.perf_counter() - t0) * 1000.0

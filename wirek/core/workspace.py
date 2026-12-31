@@ -95,6 +95,84 @@ def list_workspace_providers() -> list[dict[str, str]]:
     return out
 
 
+def node_isolation_spec(node: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any] | None:
+    """解析节点级隔离声明；节点未声明时继承流程级默认，都没有则不隔离。
+
+    支持三种写法：`workspace_isolation: auto|always|never`、`true/false`、
+    或 `{workspace_isolation: auto, workspace_provider: git_worktree}`。
+    """
+    raw = node.get("workspace_isolation") if isinstance(node, dict) else None
+    if raw is None and isinstance(node, dict) and isinstance(node.get("params"), dict):
+        raw = node["params"].get("workspace_isolation")
+    if raw is None and isinstance(plan, dict):
+        raw = plan.get("workspace_isolation")
+    if raw is None or raw is False or raw == "":
+        return None
+    spec: dict[str, Any] = dict(raw) if isinstance(raw, dict) else {"workspace_isolation": raw}
+    sources = [node, node.get("params") if isinstance(node, dict) else None, plan]
+    for key in ("workspace_provider", "keep_workspace"):
+        if key in spec:
+            continue
+        for src in sources:
+            if isinstance(src, dict) and src.get(key) not in (None, ""):
+                spec[key] = src[key]
+                break
+    return spec
+
+
+def open_isolation(
+    spec: dict[str, Any],
+    ctx: Any,
+    base_dir: Path,
+) -> tuple[WorkspaceHandle | None, dict[str, Any]]:
+    """按声明开启隔离域；失败时安全降级为"不隔离"，不阻断节点执行。"""
+    enabled, mode = resolve_isolation(spec, ctx, base_dir)
+    info: dict[str, Any] = {"mode": mode, "opened": False}
+    if not enabled:
+        return None, info
+    provider = get_workspace_provider(str(spec.get("workspace_provider") or _DEFAULT_PROVIDER))
+    if provider is None:
+        info["error"] = "provider 未注册"
+        return None, info
+    handle, err = provider.create(base_dir, spec)
+    if handle is None:
+        info["error"] = err or "创建隔离工作区失败"
+        return None, info
+    info.update({
+        "opened": True,
+        "provider": handle.provider,
+        "path": str(handle.path),
+        "base_commit": handle.base_commit,
+        "base_tree": handle.base_tree,
+        "baseline": handle.baseline,
+    })
+    return handle, info
+
+
+def close_isolation(
+    handle: WorkspaceHandle,
+    info: dict[str, Any],
+    *,
+    keep: bool = False,
+) -> dict[str, Any]:
+    """采集隔离域改动并释放；采集失败不抛出，避免影响步骤本身的结论。"""
+    provider = get_workspace_provider(handle.provider)
+    if provider is not None:
+        try:
+            diff = provider.collect_diff(handle)
+            if isinstance(diff, dict):
+                info["changed_files"] = diff.get("changed_files") or []
+                info["diff"] = str(diff.get("diff") or "")
+        except Exception as exc:
+            info["collect_error"] = str(exc)
+        try:
+            provider.release(handle, keep=keep)
+        except Exception as exc:
+            info["release_error"] = str(exc)
+    info["kept"] = bool(keep)
+    return info
+
+
 def resolve_isolation(params: dict[str, Any], ctx: Any, base_dir: Path) -> tuple[bool, str]:
     """决定本次是否启用隔离域：auto 时按「是否处于并行上下文」判定。
 
