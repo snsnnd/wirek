@@ -428,6 +428,7 @@ class TriggerScheduler:
             env=str(trig.get("env") or ""),
             root_dir=self.root_dir,
             command_line=f"trigger:{trig['id']}({pid}/{fid})",
+            origin="trigger",
         )
 
     def schedule(

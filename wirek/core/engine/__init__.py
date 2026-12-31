@@ -16,14 +16,17 @@ from .graph import (
     _GuardedVars,
     normalize_graph,
 )
-from .runner import GenericEngine
+from .runner import EXTERNAL_ORIGINS, RUN_ORIGINS, GenericEngine, normalize_run_origin
 from .validator import validate_plan_graph
 
 __all__ = [
     "DEFAULT_MAX_LOOPS",
     "DEFAULT_MAX_PARALLEL_WORKERS",
     "DEFAULT_MAX_STEPS",
+    "EXTERNAL_ORIGINS",
     "GenericEngine",
+    "RUN_ORIGINS",
     "normalize_graph",
+    "normalize_run_origin",
     "validate_plan_graph",
 ]

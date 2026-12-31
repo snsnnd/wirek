@@ -48,6 +48,19 @@ from .graph import (
 )
 from .validator import validate_plan_graph
 
+# 运行身份：描述「这次运行为什么存在」。身份决定对外可见性等派生行为，
+# 而不是让每个接入面各自打布尔标记。
+RUN_ORIGINS: tuple[str, ...] = ("cli", "api", "job", "trigger", "agent", "flow")
+# 只有外部入口才算一次正式运行，会对外发射 flow_done / flow_ok / flow_fail。
+EXTERNAL_ORIGINS = frozenset({"cli", "api", "job", "trigger"})
+
+
+def normalize_run_origin(origin: Any) -> str:
+    """归一化运行身份；未知值按外部入口 api 处理，保持既有行为。"""
+    value = str(origin or "").strip().lower()
+    return value if value in RUN_ORIGINS else "api"
+
+
 
 class GenericEngine:
     def __init__(
@@ -128,7 +141,7 @@ class GenericEngine:
         allow_external_dataset: bool | None = None,
         resume_from: dict[str, Any] | None = None,
         on_checkpoint: Callable[[dict[str, Any]], None] | None = None,
-        internal: bool = False,
+        origin: str = "api",
     ) -> dict[str, Any]:
         plan_id = str(plan.get("id") or "custom")
         safe_id = re.sub(r"[^0-9A-Za-z_\-\u4e00-\u9fa5]+", "_", plan_id).strip("_") or "run"
@@ -136,6 +149,7 @@ class GenericEngine:
         mode = str(plan.get("mode") or "once")
         short_uid = uuid.uuid4().hex[:6]
         run_id = f"{ts}_{mode}_{safe_id}_{short_uid}"
+        eff_origin = normalize_run_origin(origin)
         max_steps = DEFAULT_MAX_STEPS
         try:
             if plan.get("max_steps") is not None:
@@ -157,6 +171,7 @@ class GenericEngine:
             "project_id": str(plan.get("project_id") or "default"),
             "env": str(env or "").strip(),
             "version": str(plan.get("version") or "1"),
+            "origin": eff_origin,
             "content_hash": compute_content_hash(plan),
             "created_by": str(plan.get("created_by") or "local"),
             "tags": list(plan.get("tags") or []),
@@ -196,11 +211,11 @@ class GenericEngine:
             "preflight": preflight,
             "parallel_conflicts": [],
         }
-        # internal=True 表示「被别人当作积木/用例调用」，不算一次正式运行：
-        # 不发射 flow_done / flow_ok / flow_fail，避免 Agent 调子流程或 eval_suite
-        # 批量跑用例时把内部执行广播成外部事件（进而误触发触发器）。
-        if internal:
-            extra["internal"] = True
+        # origin 描述「这次运行为什么存在」：只有外部入口（cli/api/job/trigger）才算一次
+        # 正式运行并对外发射 flow_done / flow_ok / flow_fail；agent 调子流程、flow 内用例
+        # 属于内部执行，不广播。身份进内核后，事件、变量隔离、深度计数都可从这里推导。
+        if eff_origin != "api":
+            extra["origin"] = eff_origin
         diff: list[dict[str, Any]] = []
         active_resources: dict[str, ResourcePlugin] = {}
         before_snaps: dict[str, dict[str, Any]] = {}
@@ -430,7 +445,7 @@ class GenericEngine:
 
         listener_out = ctx.emit_end(summary, diff, extra) if started else {}
         # 顶层 Flow 结束后自动发射 flow_done / flow_ok / flow_fail 事件，供跨 Flow 事件触发器消费
-        if root_dir and plan.get("id") and not extra.get("internal"):
+        if root_dir and plan.get("id") and eff_origin in EXTERNAL_ORIGINS:
             try:
                 from ..triggers import emit_trigger_event
 

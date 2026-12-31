@@ -617,7 +617,7 @@ class EvalSuiteStep(StepPlugin):
             run_plan = {**sub_plan, "vars": merged_vars}
 
             t0 = time.monotonic()
-            res = engine.run(run_plan, env=env_name, root_dir=root_dir, internal=True)
+            res = engine.run(run_plan, env=env_name, root_dir=root_dir, origin="flow")
             dur_ms = round((time.monotonic() - t0) * 1000.0, 1)
             durations.append(dur_ms)
 

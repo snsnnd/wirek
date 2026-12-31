@@ -99,14 +99,44 @@ class TestTriggerHosting(unittest.TestCase):
                 sched.schedule(project_id="default", flow_id="listener", kind="event", event_topic="flow_done:*")
 
                 # 内部运行（子流程 / eval 用例）不得广播
-                _engine().run(_plan("producer"), root_dir=root, internal=True)
+                _engine().run(_plan("producer"), root_dir=root, origin="flow")
                 time.sleep(0.3)
                 self.assertEqual(fired, [])
 
                 # 正式运行正常广播
-                _engine().run(_plan("producer"), root_dir=root)
+                res = _engine().run(_plan("producer"), root_dir=root, origin="cli")
+                self.assertEqual(res["manifest"]["origin"], "cli")
                 self.assertTrue(_wait_until(lambda: len(fired) >= 1))
                 self.assertEqual(fired[0]["vars"]["_event_topic"], "flow_done:producer")
+            finally:
+                sched.stop()
+
+    def test_origin_enum_derives_visibility(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fired: list[str] = []
+
+            def runner(trig: dict) -> dict:
+                fired.append(str(trig["vars"].get("_event_topic") or ""))
+                return {"summary": {"ok": True}}
+
+            sched = TriggerScheduler(root, runner=runner, poll_interval_s=0.05)
+            sched.start()
+            try:
+                sched.schedule(project_id="default", flow_id="any", kind="event", event_topic="flow_done:*")
+                # agent 身份属于内部执行，不广播
+                res = _engine().run(_plan("p1"), root_dir=root, origin="agent")
+                self.assertEqual(res["manifest"]["origin"], "agent")
+                self.assertEqual(res["extra"].get("origin"), "agent")
+                time.sleep(0.25)
+                self.assertEqual(fired, [])
+
+                # 未知身份按外部入口 api 处理，保持既有行为
+                res2 = _engine().run(_plan("p2"), root_dir=root, origin="不存在的身份")
+                self.assertEqual(res2["manifest"]["origin"], "api")
+                self.assertNotIn("origin", res2["extra"])
+                self.assertTrue(_wait_until(lambda: len(fired) >= 1))
+                self.assertEqual(fired[0], "flow_done:p2")
             finally:
                 sched.stop()
 

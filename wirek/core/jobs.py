@@ -138,6 +138,7 @@ class JobManager:
 
         user_cb = run_kwargs.pop("on_progress", None)
         run_kwargs.setdefault("cancel_token", st.cancel_token)
+        run_kwargs.setdefault("origin", "job")
         tok = run_kwargs["cancel_token"]
         st.cancel_token = tok
         setattr(

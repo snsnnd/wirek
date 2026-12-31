@@ -248,6 +248,7 @@ def main() -> None:
                 root_dir=ROOT_DIR,
                 strict_vars=bool(args.strict_vars),
                 command_line=_cmdline(),
+                origin="cli",
             )
             code = _exit_code(res)
             _emit({
@@ -320,6 +321,7 @@ def main() -> None:
                 env=args.env,
                 root_dir=ROOT_DIR,
                 command_line=_cmdline(),
+                origin="cli",
             )
             code = _exit_code(res_fl)
             _emit({

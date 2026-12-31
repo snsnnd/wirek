@@ -632,6 +632,7 @@ class WirekMCPServer:
                 env=env,
                 root_dir=self.root_dir,
                 command_line=command_line or f"mcp:run({eff_plan.get('id', 'custom')})",
+                origin="api",
             )
         finally:
             _MCP_FLOW_DEPTH_VAR.reset(tok_depth)
