@@ -199,6 +199,52 @@ class AgentRuntime:
             return ledger
         return {"tokens": 0, "calls": 0}
 
+    def _auto_compact(
+        self,
+        turn_idx: int,
+        hooks_log: list[dict[str, Any]],
+        auto_compact_tokens: int,
+        keep_recent: int,
+    ) -> None:
+        """自动安全压缩（唯一实现）。
+
+        若顶部 hook 端口已挂载 harness.compact 节点，则完全交由该节点接管，
+        避免「自动压缩」和「节点压缩」重复执行。
+        """
+        if auto_compact_tokens <= 0:
+            return
+        hooks = (getattr(self.cap_runtime, "hooks", None) or {}).get("before_model") or []
+        if any(str(h.get("action") or "") == "harness.compact" for h in hooks):
+            return
+        strategy = str(self._cfg("compact_strategy", "context_compact_strategy", "rule") or "rule").strip().lower()
+        sum_cfg: dict[str, Any] = {"provider": "openai", "model": "", "api_key": "", "base_url": ""}
+        if strategy in ("llm", "hybrid"):
+            cmp_params = dict(self.params)
+            provider = str(self._cfg("compact_provider", "context_compact_provider", "") or "").strip()
+            model = str(self._cfg("compact_model", "context_compact_model", "") or "").strip()
+            if provider:
+                cmp_params["provider"] = provider
+            if model:
+                cmp_params["model"] = model
+            sum_cfg = resolve_llm_config(self.ctx, cmp_params, role="summary")
+        res = compact_context_in_place(
+            self.hctx,
+            max_tokens_threshold=auto_compact_tokens,
+            max_messages=9999,
+            keep_recent=keep_recent,
+            strategy=strategy,
+            summary_provider=sum_cfg["provider"],
+            summary_model=sum_cfg["model"],
+            api_key=sum_cfg["api_key"],
+            base_url=sum_cfg["base_url"],
+        )
+        if not res["compacted"]:
+            return
+        hooks_log.append({"event": "auto_compact", "turn": turn_idx, **res})
+        vars_map = getattr(self.ctx, "vars", None) if self.ctx is not None else None
+        if isinstance(vars_map, dict) and isinstance(vars_map.get("_fs_read_cache"), dict):
+            vars_map["_fs_read_cache"].clear()
+
     def _checkpoint_session(self, turn_idx: int) -> None:
         """每轮结束后将持久化会话增量落盘（readonly 只读分叉不落盘），支持中断后从断点续跑。"""
         meta = self.hctx.get("meta")
@@ -208,12 +254,22 @@ class AgentRuntime:
             return
         if not self.hctx.get("session_id"):
             return
-        meta["checkpoint_turn"] = int(turn_idx)
         try:
             storage_dir = resolve_harness_storage_dir(self.root_dir, self.project_id)
             save_session_context(self.hctx, storage_dir)
-        except Exception:
-            pass
+        except Exception as exc:
+            # 断点保存失败必须留痕：否则「可续跑」只是一个无法验证的承诺
+            msg = f"{type(exc).__name__}: {exc}"
+            meta["checkpoint_error"] = msg
+            meta["checkpoint_ok"] = False
+            try:
+                self.ctx.log("harness.checkpoint", f"第 {turn_idx} 轮断点保存失败: {msg}")
+            except Exception:
+                pass
+            return
+        meta["checkpoint_turn"] = int(turn_idx)
+        meta["checkpoint_ok"] = True
+        meta.pop("checkpoint_error", None)
 
     def run(self) -> StepResult:
         t0 = time.monotonic()
@@ -274,39 +330,8 @@ class AgentRuntime:
                     extra={"budget_exceeded": True},
                 )
 
-            # 1. 自动安全压缩（若顶部 hook 端口已挂载 harness.compact 节点，则完全交由该节点接管）
-            has_compact_hook = any(
-                str(h.get("action") or "") == "harness.compact"
-                for h in ((getattr(self.cap_runtime, "hooks", None) or {}).get("before_model") or [])
-            )
-            if not has_compact_hook and auto_compact_tokens > 0:
-                eff_cmp_strategy = str(self._cfg("compact_strategy", "context_compact_strategy", "rule") or "rule").strip().lower()
-                sum_cfg: dict[str, Any] = {"provider": "openai", "model": "", "api_key": "", "base_url": ""}
-                if eff_cmp_strategy in ("llm", "hybrid"):
-                    cmp_params = dict(self.params)
-                    ep = str(self._cfg("compact_provider", "context_compact_provider", "") or "").strip()
-                    em = str(self._cfg("compact_model", "context_compact_model", "") or "").strip()
-                    if ep:
-                        cmp_params["provider"] = ep
-                    if em:
-                        cmp_params["model"] = em
-                    sum_cfg = resolve_llm_config(self.ctx, cmp_params, role="summary")
-                cmp_res = compact_context_in_place(
-                    self.hctx,
-                    max_tokens_threshold=auto_compact_tokens,
-                    max_messages=9999,
-                    keep_recent=keep_recent,
-                    strategy=eff_cmp_strategy,
-                    summary_provider=sum_cfg["provider"],
-                    summary_model=sum_cfg["model"],
-                    api_key=sum_cfg["api_key"],
-                    base_url=sum_cfg["base_url"],
-                )
-                if cmp_res["compacted"]:
-                    hooks_log.append({"event": "auto_compact", "turn": turn_idx, **cmp_res})
-                    vars_map = getattr(self.ctx, "vars", None) if self.ctx is not None else None
-                    if isinstance(vars_map, dict) and isinstance(vars_map.get("_fs_read_cache"), dict):
-                        vars_map["_fs_read_cache"].clear()
+            # 1. 自动安全压缩（与单轮执行共用同一实现）
+            self._auto_compact(turn_idx, hooks_log, auto_compact_tokens, keep_recent)
 
             # 2. before_model 钩子链
             ok_bm, reason_bm, _ = self.cap_runtime.run_hooks(
@@ -721,38 +746,7 @@ class AgentRuntime:
                 extra={"budget_exceeded": True, "has_tool_calls": False, "tool_calls": []},
             )
 
-        has_compact_hook = any(
-            str(h.get("action") or "") == "harness.compact"
-            for h in ((getattr(self.cap_runtime, "hooks", None) or {}).get("before_model") or [])
-        )
-        if not has_compact_hook and auto_compact_tokens > 0:
-            eff_cmp_strategy = str(self._cfg("compact_strategy", "context_compact_strategy", "rule") or "rule").strip().lower()
-            sum_cfg = {"provider": "openai", "model": "", "api_key": "", "base_url": ""}
-            if eff_cmp_strategy in ("llm", "hybrid"):
-                cmp_params = dict(self.params)
-                ep = str(self._cfg("compact_provider", "context_compact_provider", "") or "").strip()
-                em = str(self._cfg("compact_model", "context_compact_model", "") or "").strip()
-                if ep:
-                    cmp_params["provider"] = ep
-                if em:
-                    cmp_params["model"] = em
-                sum_cfg = resolve_llm_config(self.ctx, cmp_params, role="summary")
-            cmp_res = compact_context_in_place(
-                self.hctx,
-                max_tokens_threshold=auto_compact_tokens,
-                max_messages=9999,
-                keep_recent=keep_recent,
-                strategy=eff_cmp_strategy,
-                summary_provider=sum_cfg["provider"],
-                summary_model=sum_cfg["model"],
-                api_key=sum_cfg["api_key"],
-                base_url=sum_cfg["base_url"],
-            )
-            if cmp_res["compacted"]:
-                hooks_log.append({"event": "auto_compact", "turn": turn_idx, **cmp_res})
-                vars_map = getattr(self.ctx, "vars", None) if self.ctx is not None else None
-                if isinstance(vars_map, dict) and isinstance(vars_map.get("_fs_read_cache"), dict):
-                    vars_map["_fs_read_cache"].clear()
+        self._auto_compact(turn_idx, hooks_log, auto_compact_tokens, keep_recent)
 
         ok_bm, reason_bm, _ = self.cap_runtime.run_hooks(
             "before_model",
@@ -1092,6 +1086,11 @@ class AgentRuntime:
         }
         if extra:
             payload.update(extra)
+        # 断点保存异常需浮到结果里，避免「可续跑」变成无法验证的承诺
+        checkpoint_error = self.hctx["meta"].get("checkpoint_error")
+        if checkpoint_error:
+            payload["checkpoint_error"] = str(checkpoint_error)
+            payload["resume_available"] = False
 
         measurements = [
             Metric(name="agent.turns", value=int(self.hctx["meta"]["turns"]), unit="turns"),
