@@ -55,7 +55,9 @@ def resolve_hook_spec(node: dict[str, Any], edge_meta: dict[str, Any] | None = N
         event_source = "explicit"
     else:
         action = str(node.get("action") or "").strip().lower()
-        if action in ("manual.decide", "manual.check"):
+        if action == "harness.compact":
+            ev = "before_model"
+        elif action in ("manual.decide", "manual.check"):
             ev = "before_tool"
         elif action.startswith("testing.") or action in ("shell.exec",):
             ev = "finish"

@@ -20,6 +20,7 @@ from .arbitrate import HarnessArbitrateStep
 from .coordination import HarnessGoalStep, HarnessSubagentStep, HarnessTodoStep
 from .steps import (
     HarnessAgentStep,
+    HarnessCompactStep,
     HarnessContextStep,
     HarnessKitStep,
     HarnessMcpStep,
@@ -44,6 +45,7 @@ def register(registry: PluginRegistry) -> None:
     registry.register_step(HarnessAgentStep())
     registry.register_step(HarnessModelStep())
     registry.register_step(HarnessContextStep())
+    registry.register_step(HarnessCompactStep())
     registry.register_step(HarnessGoalStep())
     registry.register_step(HarnessTodoStep())
     registry.register_step(HarnessSubagentStep())
@@ -76,6 +78,7 @@ __all__ = [
     "HarnessAgentStep",
     "HarnessModelStep",
     "HarnessContextStep",
+    "HarnessCompactStep",
     "HarnessGoalStep",
     "HarnessTodoStep",
     "HarnessSubagentStep",

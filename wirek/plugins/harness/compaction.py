@@ -63,6 +63,20 @@ def _find_safe_cut_index(messages: list[dict[str, Any]], keep_recent: int) -> in
     return max(0, cut)
 
 
+def _fold_older_tool_outputs(messages: list[dict[str, Any]], cut: int, max_chars: int = 240) -> bool:
+    """将切分点之前的超长 tool 输出原地折叠为紧凑预览，用于 hybrid 策略先降本。"""
+    changed = False
+    for m in messages[:cut]:
+        if m.get("role") != "tool":
+            continue
+        raw = str(m.get("content") or "")
+        if len(raw) > max_chars:
+            lines = raw.count("\n") + 1
+            m["content"] = f"{raw[:max_chars]}... [已折叠，原 {len(raw)} 字符 / {lines} 行]"
+            changed = True
+    return changed
+
+
 def compact_context_in_place(
     hctx: dict[str, Any],
     *,
@@ -70,6 +84,7 @@ def compact_context_in_place(
     max_messages: int = 40,
     keep_recent: int = 6,
     strategy: str = "rule",
+    summary_prompt: str = "",
     summary_provider: str = "openai",
     summary_model: str = "",
     api_key: str = "",
@@ -77,10 +92,13 @@ def compact_context_in_place(
     force: bool = False,
 ) -> dict[str, Any]:
     """三段式安全压缩：
-    1. 折叠早期超长 tool 消息内容为紧凑预览；
+    1. 折叠早期超长 tool 消息内容为紧凑预览（hybrid 策略下若已降到阈值以下则直接跳过 LLM）；
     2. 严格按 Turn 原子边界切分 older / recent，绝不拆散 tool_calls 与 tool_result；
-    3. 规则摘要或轻量 LLM 结构化摘要。
+    3. rule（零成本规则）/ hybrid（先折叠再按需 LLM）/ llm（直接 LLM 结构化摘要）。
     """
+    eff_strategy = str(strategy or "rule").strip().lower()
+    if eff_strategy not in ("rule", "hybrid", "llm"):
+        eff_strategy = "rule"
     before_tokens = estimate_context_tokens(hctx)
     messages = list(hctx.get("messages") or [])
     need_compact = force or (before_tokens > max_tokens_threshold or len(messages) > max_messages)
@@ -93,7 +111,7 @@ def compact_context_in_place(
             "dropped_messages": 0,
         }
 
-    # Stage 1: 先尝试折叠非近期 tool 消息中的大文本
+    # Stage 1: 先确定原子边界切分点；hybrid 模式下先折叠早期超长工具输出
     cut = _find_safe_cut_index(messages, keep_recent)
     if cut == 0:
         return {
@@ -103,6 +121,23 @@ def compact_context_in_place(
             "after_tokens": before_tokens,
             "dropped_messages": 0,
         }
+
+    if eff_strategy == "hybrid" and not force:
+        folded = _fold_older_tool_outputs(messages, cut, max_chars=240)
+        if folded:
+            hctx["messages"] = messages
+            mid_tokens = estimate_context_tokens(hctx)
+            if mid_tokens <= max_tokens_threshold and len(messages) <= max_messages:
+                hctx["meta"]["compactions"] = int(hctx["meta"].get("compactions") or 0) + 1
+                hctx["meta"]["estimated_tokens"] = mid_tokens
+                return {
+                    "compacted": True,
+                    "strategy_used": "hybrid_fold",
+                    "before_tokens": before_tokens,
+                    "after_tokens": mid_tokens,
+                    "dropped_messages": 0,
+                    "summary": "[已折叠早期超长工具输出，未调用 LLM]",
+                }
 
     older = messages[:cut]
     recent = messages[cut:]
@@ -123,12 +158,13 @@ def compact_context_in_place(
             lines.append(f"- {role}: {text}")
     summary_text = "\n".join(lines)
 
-    if strategy == "llm":
+    if eff_strategy in ("llm", "hybrid"):
         try:
+            sys_prompt = str(summary_prompt or "").strip() or (
+                "你是上下文压缩助手。请将以下早期对话和工具输出压缩为简明、保留关键事实、已修改文件和未决问题的结构化要点摘要。"
+            )
             sum_ctx = normalize_context({
-                "system": [
-                    "你是上下文压缩助手。请将以下早期对话和工具输出压缩为简明、保留关键事实、已修改文件和未决问题的结构化要点摘要。"
-                ],
+                "system": [sys_prompt],
                 "messages": [{"role": "user", "content": summary_text}],
             })
             res = call_provider(
@@ -143,8 +179,9 @@ def compact_context_in_place(
                 stream=False,
             )
             if res.text.strip():
-                summary_text = "[历史对话 LLM 压缩摘要]\n" + res.text.strip()
-                strategy_used = "llm"
+                tag = "hybrid" if eff_strategy == "hybrid" else "llm"
+                summary_text = f"[历史对话 {tag.upper()} 压缩摘要]\n" + res.text.strip()
+                strategy_used = tag
         except Exception:
             strategy_used = "rule_fallback"
 

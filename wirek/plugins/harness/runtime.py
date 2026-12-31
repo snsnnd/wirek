@@ -274,14 +274,33 @@ class AgentRuntime:
                     extra={"budget_exceeded": True},
                 )
 
-            # 1. 自动安全压缩（不拆散 tool_calls / tool_result 原子组）
-            if auto_compact_tokens > 0:
+            # 1. 自动安全压缩（若顶部 hook 端口已挂载 harness.compact 节点，则完全交由该节点接管）
+            has_compact_hook = any(
+                str(h.get("action") or "") == "harness.compact"
+                for h in ((getattr(self.cap_runtime, "hooks", None) or {}).get("before_model") or [])
+            )
+            if not has_compact_hook and auto_compact_tokens > 0:
+                eff_cmp_strategy = str(self._cfg("compact_strategy", "context_compact_strategy", "rule") or "rule").strip().lower()
+                sum_cfg: dict[str, Any] = {"provider": "openai", "model": "", "api_key": "", "base_url": ""}
+                if eff_cmp_strategy in ("llm", "hybrid"):
+                    cmp_params = dict(self.params)
+                    ep = str(self._cfg("compact_provider", "context_compact_provider", "") or "").strip()
+                    em = str(self._cfg("compact_model", "context_compact_model", "") or "").strip()
+                    if ep:
+                        cmp_params["provider"] = ep
+                    if em:
+                        cmp_params["model"] = em
+                    sum_cfg = resolve_llm_config(self.ctx, cmp_params, role="summary")
                 cmp_res = compact_context_in_place(
                     self.hctx,
                     max_tokens_threshold=auto_compact_tokens,
                     max_messages=9999,
                     keep_recent=keep_recent,
-                    strategy="rule",
+                    strategy=eff_cmp_strategy,
+                    summary_provider=sum_cfg["provider"],
+                    summary_model=sum_cfg["model"],
+                    api_key=sum_cfg["api_key"],
+                    base_url=sum_cfg["base_url"],
                 )
                 if cmp_res["compacted"]:
                     hooks_log.append({"event": "auto_compact", "turn": turn_idx, **cmp_res})
@@ -702,13 +721,32 @@ class AgentRuntime:
                 extra={"budget_exceeded": True, "has_tool_calls": False, "tool_calls": []},
             )
 
-        if auto_compact_tokens > 0:
+        has_compact_hook = any(
+            str(h.get("action") or "") == "harness.compact"
+            for h in ((getattr(self.cap_runtime, "hooks", None) or {}).get("before_model") or [])
+        )
+        if not has_compact_hook and auto_compact_tokens > 0:
+            eff_cmp_strategy = str(self._cfg("compact_strategy", "context_compact_strategy", "rule") or "rule").strip().lower()
+            sum_cfg = {"provider": "openai", "model": "", "api_key": "", "base_url": ""}
+            if eff_cmp_strategy in ("llm", "hybrid"):
+                cmp_params = dict(self.params)
+                ep = str(self._cfg("compact_provider", "context_compact_provider", "") or "").strip()
+                em = str(self._cfg("compact_model", "context_compact_model", "") or "").strip()
+                if ep:
+                    cmp_params["provider"] = ep
+                if em:
+                    cmp_params["model"] = em
+                sum_cfg = resolve_llm_config(self.ctx, cmp_params, role="summary")
             cmp_res = compact_context_in_place(
                 self.hctx,
                 max_tokens_threshold=auto_compact_tokens,
                 max_messages=9999,
                 keep_recent=keep_recent,
-                strategy="rule",
+                strategy=eff_cmp_strategy,
+                summary_provider=sum_cfg["provider"],
+                summary_model=sum_cfg["model"],
+                api_key=sum_cfg["api_key"],
+                base_url=sum_cfg["base_url"],
             )
             if cmp_res["compacted"]:
                 hooks_log.append({"event": "auto_compact", "turn": turn_idx, **cmp_res})

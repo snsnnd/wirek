@@ -567,6 +567,157 @@ class HarnessKitStep(StepPlugin):
         )
 
 
+class HarnessCompactStep(StepPlugin):
+    action = "harness.compact"
+    label = "上下文压缩"
+    group = "Agent Harness"
+    lane = "agent"
+    color = "#0891b2"
+    ports = ["out"]
+    description = (
+        "可插拔的上下文压缩策略节点（支持 rule / hybrid / llm 三种策略，可自由替换模型与摘要提示词）："
+        "既可挂在 Agent / Model 顶部 `hook` 端口（自动推断为 before_model 钩子，接管内置自动压缩），"
+        "也可直接串在主干（ctx -> compact -> agent）做显式单次压缩。"
+    )
+
+    params_schema = {
+        "type": "object",
+        "properties": {
+            "strategy": {
+                "type": "string",
+                "title": "压缩策略",
+                "enum": ["rule", "hybrid", "llm"],
+                "default": "rule",
+            },
+            "max_tokens_threshold": {
+                "type": "integer",
+                "title": "触发压缩 Token 阈值（force=true 时忽略）",
+                "default": 16000,
+                "minimum": 0,
+            },
+            "max_messages": {
+                "type": "integer",
+                "title": "触发压缩消息条数阈值",
+                "default": 40,
+                "minimum": 0,
+            },
+            "keep_recent": {
+                "type": "integer",
+                "title": "保留最近消息条数（原子 Turn 保护）",
+                "default": 6,
+                "minimum": 1,
+            },
+            "force": {
+                "type": "boolean",
+                "title": "强制立即压缩（忽略阈值检查）",
+                "default": False,
+            },
+            "summary_prompt": {
+                "type": "string",
+                "title": "自定义摘要提示词（hybrid / llm 生效，留空用默认）",
+                "x_widget": "textarea",
+                "default": "",
+            },
+            "provider": {
+                "type": "string",
+                "title": "摘要模型厂商（留空继承环境 compact_provider / 主模型）",
+                "enum": ["", "openai", "openai_compatible", "openai_siwc", "anthropic", "gemini"],
+                "x_advanced": True,
+                "default": "",
+            },
+            "model": {
+                "type": "string",
+                "title": "摘要模型名称（留空继承环境 compact_model / 主模型）",
+                "x_advanced": True,
+                "default": "",
+            },
+            "context": {
+                "type": ["string", "object"],
+                "title": "上游上下文（挂 hook 口时自动接管 hook_context）",
+                "x_advanced": True,
+                "default": "",
+            },
+        },
+    }
+
+    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        vars_map = getattr(ctx, "vars", None) if ctx is not None else None
+        vmap = vars_map if isinstance(vars_map, dict) else {}
+        is_hook_mode = isinstance(vmap.get("hook_context"), dict) and not params.get("context")
+
+        if is_hook_mode:
+            hctx = vmap["hook_context"]
+        else:
+            hctx = _resolve_context_input(params.get("context"), ctx)
+
+        strategy = str(params.get("strategy") or _env_var(ctx, "context_compact_strategy", "rule") or "rule").strip().lower()
+        max_tokens_threshold = max(0, int(params.get("max_tokens_threshold") if params.get("max_tokens_threshold") is not None else (_env_var(ctx, "context_auto_compact_tokens", 16000) or 16000)))
+        max_messages = max(0, int(params.get("max_messages") if params.get("max_messages") is not None else 40))
+        keep_recent = max(1, int(params.get("keep_recent") if params.get("keep_recent") is not None else (_env_var(ctx, "context_keep_recent", 6) or 6)))
+        force = bool(params.get("force", False))
+        summary_prompt = str(params.get("summary_prompt") or "").strip()
+
+        sum_cfg: dict[str, Any] = {"provider": "openai", "model": "", "api_key": "", "base_url": ""}
+        if strategy in ("llm", "hybrid"):
+            cmp_params = dict(params)
+            eff_provider = str(params.get("provider") or _env_var(ctx, "context_compact_provider", "") or "").strip()
+            eff_model = str(params.get("model") or _env_var(ctx, "context_compact_model", "") or "").strip()
+            if eff_provider:
+                cmp_params["provider"] = eff_provider
+            if eff_model:
+                cmp_params["model"] = eff_model
+            sum_cfg = resolve_llm_config(ctx, cmp_params, role="summary")
+
+        cmp_res = compact_context_in_place(
+            hctx,
+            max_tokens_threshold=max_tokens_threshold,
+            max_messages=max_messages,
+            keep_recent=keep_recent,
+            strategy=strategy,
+            summary_prompt=summary_prompt,
+            summary_provider=sum_cfg["provider"],
+            summary_model=sum_cfg["model"],
+            api_key=sum_cfg["api_key"],
+            base_url=sum_cfg["base_url"],
+            force=force,
+        )
+        if cmp_res["compacted"] and isinstance(vars_map, dict) and isinstance(vars_map.get("_fs_read_cache"), dict):
+            vars_map["_fs_read_cache"].clear()
+
+        saved_tokens = max(0, int(cmp_res.get("before_tokens", 0)) - int(cmp_res.get("after_tokens", 0)))
+        out: dict[str, Any] = {
+            **cmp_res,
+            "saved_tokens": saved_tokens,
+            "allow": True,
+            "session_id": str(hctx.get("session_id") or ""),
+            "messages_count": len(hctx.get("messages") or []),
+            "estimated_tokens": int((hctx.get("meta") or {}).get("estimated_tokens") or cmp_res.get("after_tokens", 0)),
+        }
+        if not is_hook_mode:
+            out["context"] = hctx
+        kv_items = [
+            {"label": "是否触发压缩", "value": "是" if cmp_res["compacted"] else "否", "tone": "emerald" if cmp_res["compacted"] else "default"},
+            {"label": "实际策略", "value": str(cmp_res.get("strategy_used") or "none")},
+            {"label": "压缩前 Token", "value": cmp_res.get("before_tokens", 0)},
+            {"label": "压缩后 Token", "value": cmp_res.get("after_tokens", 0)},
+            {"label": "节省 Token", "value": saved_tokens, "tone": "emerald" if saved_tokens > 0 else "default"},
+            {"label": "折叠消息数", "value": cmp_res.get("dropped_messages", 0)},
+        ]
+        return StepResult(
+            ok=True,
+            actual=out,
+            output_var=out,
+            metrics={
+                "before_tokens": cmp_res.get("before_tokens", 0),
+                "after_tokens": cmp_res.get("after_tokens", 0),
+                "saved_tokens": saved_tokens,
+                "dropped_messages": cmp_res.get("dropped_messages", 0),
+            },
+            views=[{"schema_version": 1, "kind": "kv", "title": "上下文压缩结果", "data": {"items": kv_items}}],
+            next_port="out",
+        )
+
+
 # ───────────────────────── 内部资产卡（通过「MCP / Skills」菜单点选生成） ─────────────────────────
 
 class HarnessSkillStep(StepPlugin):
