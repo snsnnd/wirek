@@ -276,8 +276,73 @@ def _atomic_write_json(fp: Path, data: dict[str, Any]) -> None:
         raise
 
 
+def _session_store_pair(storage_dir: Path) -> tuple[Any, str] | None:
+    """从 storage_dir 反推 (内核会话存储, project_id)。
+
+    约定布局：`<root>/projects/<project_id>/.harness`；无法识别时返回 None，
+    调用方退回旧的直接落盘逻辑（保持向后兼容）。
+    """
+    try:
+        base = Path(storage_dir).resolve()
+    except Exception:
+        return None
+    if base.name != ".harness" or base.parent.parent.name != "projects":
+        return None
+    project_id = base.parent.name
+    root = base.parent.parent.parent
+    if not project_id:
+        return None
+    from ...core.session_store import FileSessionStore
+
+    return FileSessionStore(root, subdir=".harness/sessions"), project_id
+
+
+def _unwrap_session_raw(raw: Any) -> dict[str, Any] | None:
+    """兼容两种落盘格式：内核信封（含 payload）与旧版直接存 hctx。"""
+    if not isinstance(raw, dict):
+        return None
+    payload = raw.get("payload")
+    if isinstance(payload, dict) and "schema_version" in raw:
+        return payload
+    return raw
+
+
+def _read_session_file(fp: Path) -> dict[str, Any] | None:
+    """读取会话文件并还原成 hctx（自动兼容内核信封格式）。"""
+    try:
+        return _unwrap_session_raw(json.loads(Path(fp).read_text(encoding="utf-8")))
+    except Exception:
+        return None
+
+
+def _write_session_payload(storage_dir: Path, session_id: str, payload: dict[str, Any]) -> Path:
+    """统一写入口：优先内核会话存储（带版本与原子写），不可用时退回直接落盘。"""
+    pair = _session_store_pair(storage_dir)
+    if pair is not None:
+        store, project_id = pair
+        try:
+            from ...core.session_store import SessionRecord
+
+            meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+            store.save(
+                SessionRecord(
+                    session_id=session_id,
+                    project_id=project_id,
+                    payload=payload,
+                    flow_id=str(meta.get("flow_id") or ""),
+                    run_id=str(meta.get("run_id") or ""),
+                )
+            )
+            return Path(storage_dir) / "sessions" / f"{session_id}.json"
+        except Exception:
+            pass
+    fp = Path(storage_dir) / "sessions" / f"{session_id}.json"
+    _atomic_write_json(fp, payload)
+    return fp
+
+
 def save_session_context(hctx: dict[str, Any], storage_dir: Path) -> Path:
-    """将运行时上下文原子序列化到独立 JSON 文件（不写入画布 YAML）。"""
+    """将运行时上下文原子序列化到会话文件（优先走内核会话存储）。"""
     sid = _safe_session_name(str(hctx.get("session_id") or ""))
     sessions_dir = Path(storage_dir) / "sessions"
     snap = copy.deepcopy(hctx)
@@ -285,22 +350,40 @@ def save_session_context(hctx: dict[str, Any], storage_dir: Path) -> Path:
     if isinstance(snap.get("capabilities"), dict):
         snap["capabilities"]["graph_bindings"] = []
     fp = sessions_dir / f"{sid}.json"
+
+    pair = _session_store_pair(storage_dir)
+    if pair is not None:
+        store, project_id = pair
+        meta = snap.get("meta") if isinstance(snap.get("meta"), dict) else {}
+        try:
+            from ...core.session_store import SessionRecord
+
+            store.save(
+                SessionRecord(
+                    session_id=sid,
+                    project_id=project_id,
+                    payload=snap,
+                    flow_id=str(meta.get("flow_id") or ""),
+                    run_id=str(meta.get("run_id") or ""),
+                )
+            )
+            return fp
+        except Exception:
+            # 内核存储不可用（权限/版本）时退回旧路径，保证会话不丢
+            pass
     _atomic_write_json(fp, snap)
     return fp
 
 
 def load_session_context(session_id: str, storage_dir: Path) -> dict[str, Any] | None:
-    """从独立会话 JSON 恢复历史上下文。"""
+    """从会话文件恢复历史上下文（兼容内核信封与旧版格式）。"""
     sid = _safe_session_name(session_id)
     fp = Path(storage_dir) / "sessions" / f"{sid}.json"
     if not fp.is_file():
         return None
-    try:
-        raw = json.loads(fp.read_text(encoding="utf-8"))
-        if isinstance(raw, dict):
-            return normalize_context(raw)
-    except Exception:
-        return None
+    raw = _read_session_file(fp)
+    if isinstance(raw, dict):
+        return normalize_context(raw)
     return None
 
 def _session_search_dirs(root_dir: Path, project_id: str = "") -> list[Path]:
@@ -309,11 +392,8 @@ def _session_search_dirs(root_dir: Path, project_id: str = "") -> list[Path]:
 
 
 def _session_summary_from_file(fp: Path) -> dict[str, Any] | None:
-    try:
-        raw = json.loads(fp.read_text(encoding="utf-8"))
-    except Exception:
-        return None
-    if not isinstance(raw, dict):
+    raw = _read_session_file(fp)
+    if raw is None:
         return None
     sid = str(raw.get("session_id") or fp.stem)
     messages = raw.get("messages") if isinstance(raw.get("messages"), list) else []
@@ -390,11 +470,8 @@ def load_session_detail(root_dir: Path, project_id: str, session_id: str) -> dic
             break
     if target is None:
         return None
-    try:
-        raw = json.loads(target.read_text(encoding="utf-8"))
-    except Exception:
-        return None
-    if not isinstance(raw, dict):
+    raw = _read_session_file(target)
+    if raw is None:
         return None
     ctx = normalize_context(raw)
     summary = _session_summary_from_file(target) or {}
@@ -461,11 +538,10 @@ def delete_session(
             for child_fp in list(base.glob("*.json")):
                 if not child_fp.is_file():
                     continue
-                try:
-                    raw = json.loads(child_fp.read_text(encoding="utf-8"))
-                except Exception:
+                raw = _read_session_file(child_fp)
+                if raw is None:
                     continue
-                meta = raw.get("meta") if isinstance(raw, dict) and isinstance(raw.get("meta"), dict) else {}
+                meta = raw.get("meta") if isinstance(raw.get("meta"), dict) else {}
                 if str(meta.get("parent_session_id") or "") == parent_id:
                     cid = str(raw.get("session_id") or child_fp.stem)
                     child_fp.unlink(missing_ok=True)
@@ -485,23 +561,29 @@ def rename_session(root_dir: Path, project_id: str, old_id: str, new_id: str) ->
         return None
     if old_sid != new_sid and (base / f"{new_sid}.json").exists():
         raise ValueError(f"会话 ID 已存在: {new_sid}")
-    try:
-        raw = json.loads(old_fp.read_text(encoding="utf-8"))
-    except Exception as e:
-        raise ValueError(f"会话文件解析失败: {e}") from e
-    if not isinstance(raw, dict):
-        raise ValueError("会话文件内容非法")
+    raw = _read_session_file(old_fp)
+    if raw is None:
+        raise ValueError("会话文件解析失败")
     raw["session_id"] = new_sid
     if isinstance(raw.get("context"), dict):
         raw["context"]["session_id"] = new_sid
-    new_fp = base / f"{new_sid}.json"
-    _atomic_write_json(new_fp, raw)
+    storage_dir = resolve_harness_storage_dir(Path(root_dir).resolve(), project_id)
+    new_fp = _write_session_payload(storage_dir, new_sid, raw)
     if new_fp != old_fp:
         old_fp.unlink(missing_ok=True)
     return {"old_id": old_sid, "new_id": new_sid, "session_id": new_sid}
 
 
-_UNSET = object()
+class _UnsetType:
+    _wirek_unset = True
+
+
+_UNSET = _UnsetType()
+
+
+def _is_unset(value: Any) -> bool:
+    """按标记判断哨兵，避免模块热重载后 `is` 判定失效。"""
+    return bool(getattr(value, "_wirek_unset", False))
 
 
 def update_session_overrides(
@@ -523,12 +605,9 @@ def update_session_overrides(
             break
     if target is None:
         return None
-    try:
-        raw = json.loads(target.read_text(encoding="utf-8"))
-    except Exception as e:
-        raise ValueError(f"会话文件解析失败: {e}") from e
-    if not isinstance(raw, dict):
-        raise ValueError("会话文件内容非法")
+    raw = _read_session_file(target)
+    if raw is None:
+        raise ValueError("会话文件解析失败")
     meta = raw.setdefault("meta", {})
     if not isinstance(meta, dict):
         meta = {}
@@ -546,7 +625,7 @@ def update_session_overrides(
             meta["vars_override"] = dict(vars_override)
         else:
             meta.pop("vars_override", None)
-    if flow_override is not _UNSET:
+    if not _is_unset(flow_override):
         if flow_override is None or flow_override == {}:
             meta.pop("flow_override", None)
         elif isinstance(flow_override, dict):
@@ -567,12 +646,12 @@ def update_session_overrides(
                     cmeta["vars_override"] = dict(vars_override)
                 else:
                     cmeta.pop("vars_override", None)
-            if flow_override is not _UNSET:
+            if not _is_unset(flow_override):
                 if flow_override is None or flow_override == {}:
                     cmeta.pop("flow_override", None)
                 elif isinstance(flow_override, dict):
                     cmeta["flow_override"] = dict(flow_override)
-    _atomic_write_json(target, raw)
+    _write_session_payload(resolve_harness_storage_dir(Path(root_dir).resolve(), project_id), sid, raw)
     return {
         "session_id": str(raw.get("session_id") or sid),
         "env_override": str(meta.get("env_override") or ""),

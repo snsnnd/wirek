@@ -135,8 +135,12 @@ class FileSessionStore(SessionStore):
 
     name = "file"
 
-    def __init__(self, root_dir: Path | None = None) -> None:
+    def __init__(self, root_dir: Path | None = None, subdir: str = "sessions") -> None:
         self.root_dir = Path(root_dir or default_root_dir())
+        sub = str(subdir or "sessions").strip().strip("/")
+        if not sub or ".." in Path(sub).parts:
+            raise SessionStoreError(f"非法会话子目录: {subdir!r}")
+        self.subdir = sub
         self._locks: dict[str, threading.RLock] = {}
         self._lock = threading.RLock()
 
@@ -147,7 +151,7 @@ class FileSessionStore(SessionStore):
     def _path(self, session_id: str, project_id: str) -> Path:
         sid = _check_id(session_id, "会话 ID")
         pid = _check_id(project_id, "项目 ID")
-        base = (self.root_dir / "projects" / pid / "sessions").resolve()
+        base = (self.root_dir / "projects" / pid / self.subdir).resolve()
         target = (base / f"{sid}.json").resolve()
         if not target.is_relative_to(base):
             raise SessionStoreError(f"会话路径越界: {session_id!r}")
@@ -195,7 +199,7 @@ class FileSessionStore(SessionStore):
 
     def list_sessions(self, project_id: str) -> list[dict[str, Any]]:
         pid = _check_id(project_id, "项目 ID")
-        base = self.root_dir / "projects" / pid / "sessions"
+        base = self.root_dir / "projects" / pid / self.subdir
         if not base.is_dir():
             return []
         out: list[dict[str, Any]] = []
@@ -228,7 +232,7 @@ class FileSessionStore(SessionStore):
     def prune(self, project_id: str, *, max_count: int = 0, older_than_days: int = 0) -> int:
         """按数量与年龄清理会话，返回删除条数。"""
         pid = _check_id(project_id, "项目 ID")
-        base = self.root_dir / "projects" / pid / "sessions"
+        base = self.root_dir / "projects" / pid / self.subdir
         if not base.is_dir():
             return 0
         files = [p for p in base.glob("*.json") if p.is_file()]
