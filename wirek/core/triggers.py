@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
 """Wirek 轻量后台 Trigger 调度器（零外部依赖，SQLite WAL 持久化）。
 
-支持三种自主驱动模式：
+支持四种自主驱动模式：
 1. 延迟单次唤醒（kind="once", delay_s>0）：例如 Agent 预约 30 分钟后复查；
 2. 周期心跳调度（kind="interval", interval_s>0）：定时巡检、回归或持续推进；
 3. 目标达成自动停机（stop_on_success=True）：配合周期调度与验收钩子，未达标时自动按间隔重试，
-   一旦 Flow 返回 summary.ok=True 即自动标记 completed 并停止继续触发。
+   一旦 Flow 返回 summary.ok=True 即自动标记 completed 并停止继续触发；
+4. 事件驱动触发（kind="event", event_topic="..."）：支持 `flow_done:*` / `flow_ok:*` / `flow_fail:*`
+   与 `mailbox:*`（含末尾 `*` 前缀通配），并内置 `max_depth` 递归深度护栏防死循环。
 """
 from __future__ import annotations
 
@@ -56,6 +58,8 @@ class TriggerStore:
                         env TEXT NOT NULL DEFAULT '',
                         vars_json TEXT NOT NULL DEFAULT '{}',
                         kind TEXT NOT NULL DEFAULT 'once',
+                        event_topic TEXT NOT NULL DEFAULT '',
+                        max_depth INTEGER NOT NULL DEFAULT 4,
                         delay_s REAL NOT NULL DEFAULT 0.0,
                         interval_s REAL NOT NULL DEFAULT 0.0,
                         max_runs INTEGER NOT NULL DEFAULT 1,
@@ -73,8 +77,19 @@ class TriggerStore:
                     )
                     """
                 )
+                # 兼容旧版数据库文件：幂等补齐 event_topic / max_depth 列
+                existing_cols = {
+                    str(r["name"]) for r in conn.execute("PRAGMA table_info(triggers)").fetchall()
+                }
+                if "event_topic" not in existing_cols:
+                    conn.execute("ALTER TABLE triggers ADD COLUMN event_topic TEXT NOT NULL DEFAULT ''")
+                if "max_depth" not in existing_cols:
+                    conn.execute("ALTER TABLE triggers ADD COLUMN max_depth INTEGER NOT NULL DEFAULT 4")
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_triggers_due ON triggers(status, next_run_at)"
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_triggers_event ON triggers(status, kind, event_topic)"
                 )
 
     @staticmethod
@@ -92,6 +107,8 @@ class TriggerStore:
             "env": row["env"],
             "vars": vars_obj,
             "kind": row["kind"],
+            "event_topic": str(row["event_topic"] or "") if "event_topic" in row.keys() else "",
+            "max_depth": int(row["max_depth"]) if "max_depth" in row.keys() and row["max_depth"] is not None else 4,
             "delay_s": float(row["delay_s"]),
             "interval_s": float(row["interval_s"]),
             "max_runs": int(row["max_runs"]),
@@ -115,6 +132,9 @@ class TriggerStore:
         flow_id: str,
         env: str = "",
         vars_override: dict[str, Any] | None = None,
+        kind: str = "",
+        event_topic: str = "",
+        max_depth: int = 4,
         delay_s: float = 0.0,
         interval_s: float = 0.0,
         max_runs: int | None = None,
@@ -125,17 +145,28 @@ class TriggerStore:
         fid = str(flow_id or "").strip()
         if not fid:
             raise ValueError("flow_id 不能为空")
+        topic = str(event_topic or "").strip()
+        req_kind = str(kind or "").strip().lower()
         d_s = max(0.0, float(delay_s or 0.0))
         i_s = max(0.0, float(interval_s or 0.0))
-        kind = "interval" if i_s > 0 else "once"
-        if max_runs is None:
-            m_runs = 0 if kind == "interval" else 1
+        eff_max_depth = max(1, int(max_depth or 4))
+        if req_kind == "event" or topic:
+            if not topic:
+                raise ValueError("kind='event' 时必须提供非空 event_topic")
+            eff_kind = "event"
+            m_runs = 0 if max_runs is None else max(0, int(max_runs))
+            next_at = 0.0
         else:
-            m_runs = max(0, int(max_runs))
-            if kind == "once" and m_runs == 0:
-                m_runs = 1
+            eff_kind = "interval" if i_s > 0 else "once"
+            if max_runs is None:
+                m_runs = 0 if eff_kind == "interval" else 1
+            else:
+                m_runs = max(0, int(max_runs))
+                if eff_kind == "once" and m_runs == 0:
+                    m_runs = 1
+            now_tmp = time.time()
+            next_at = now_tmp + (d_s if d_s > 0 else (i_s if eff_kind == "interval" and d_s == 0 else 0.0))
         now = time.time()
-        next_at = now + (d_s if d_s > 0 else (i_s if kind == "interval" and d_s == 0 else 0.0))
         tid = f"trg_{uuid.uuid4().hex[:12]}"
         vars_json = json.dumps(vars_override if isinstance(vars_override, dict) else {}, ensure_ascii=False)
         with self._lock:
@@ -143,14 +174,14 @@ class TriggerStore:
                 conn.execute(
                     """
                     INSERT INTO triggers (
-                        id, project_id, flow_id, env, vars_json, kind,
+                        id, project_id, flow_id, env, vars_json, kind, event_topic, max_depth,
                         delay_s, interval_s, max_runs, stop_on_success,
                         status, run_count, next_run_at, last_run_at,
                         last_run_id, last_ok, last_error, note, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 0, ?, NULL, '', NULL, '', ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 0, ?, NULL, '', NULL, '', ?, ?, ?)
                     """,
                     (
-                        tid, pid, fid, str(env or "").strip(), vars_json, kind,
+                        tid, pid, fid, str(env or "").strip(), vars_json, eff_kind, topic, eff_max_depth,
                         d_s, i_s, m_runs, 1 if stop_on_success else 0,
                         next_at, str(note or "").strip(), now, now,
                     ),
@@ -210,16 +241,48 @@ class TriggerStore:
         with self._lock:
             with self._connect() as conn:
                 rows = conn.execute(
-                    "SELECT * FROM triggers WHERE status = 'active' AND next_run_at <= ? ORDER BY next_run_at ASC",
+                    "SELECT * FROM triggers WHERE status = 'active' AND kind != 'event' AND next_run_at <= ? ORDER BY next_run_at ASC",
                     (ts,),
                 ).fetchall()
                 return [self._row_to_dict(r) for r in rows]
+
+    def list_event_matches(self, event_topic: str, *, project_id: str = "") -> list[dict[str, Any]]:
+        """匹配订阅了 event_topic（支持精确匹配与末尾 `*` 前缀通配，如 `flow_done:*` / `mailbox:*`）的活动事件触发器。"""
+        topic = str(event_topic or "").strip()
+        if not topic:
+            return []
+        pid = str(project_id or "").strip()
+        with self._lock:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM triggers WHERE status = 'active' AND kind = 'event' ORDER BY created_at ASC"
+                ).fetchall()
+                matched: list[dict[str, Any]] = []
+                for r in rows:
+                    trig = self._row_to_dict(r)
+                    if pid and trig["project_id"] not in (pid, "*"):
+                        continue
+                    pat = str(trig.get("event_topic") or "").strip()
+                    if not pat:
+                        continue
+                    if pat == topic or pat == "*" or (pat.endswith("*") and topic.startswith(pat[:-1])):
+                        matched.append(trig)
+                return matched
+
+    def record_blocked_event(self, trigger_id: str, reason: str) -> None:
+        now = time.time()
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute(
+                    "UPDATE triggers SET last_error = ?, updated_at = ? WHERE id = ?",
+                    (str(reason or "")[:1000], now, trigger_id),
+                )
 
     def next_due_at(self) -> float | None:
         with self._lock:
             with self._connect() as conn:
                 row = conn.execute(
-                    "SELECT MIN(next_run_at) AS m FROM triggers WHERE status = 'active'"
+                    "SELECT MIN(next_run_at) AS m FROM triggers WHERE status = 'active' AND kind != 'event'"
                 ).fetchone()
                 return float(row["m"]) if row is not None and row["m"] is not None else None
 
@@ -253,6 +316,9 @@ class TriggerStore:
                 elif kind == "once" or (max_runs > 0 and new_count >= max_runs):
                     new_status = "completed"
                     next_at = now
+                elif kind == "event":
+                    new_status = "active"
+                    next_at = 0.0
                 else:
                     new_status = "active"
                     next_at = now + max(0.05, interval_s)
@@ -339,6 +405,9 @@ class TriggerScheduler:
         flow_id: str,
         env: str = "",
         vars_override: dict[str, Any] | None = None,
+        kind: str = "",
+        event_topic: str = "",
+        max_depth: int = 4,
         delay_s: float = 0.0,
         interval_s: float = 0.0,
         max_runs: int | None = None,
@@ -350,6 +419,9 @@ class TriggerScheduler:
             flow_id=flow_id,
             env=env,
             vars_override=vars_override,
+            kind=kind,
+            event_topic=event_topic,
+            max_depth=max_depth,
             delay_s=delay_s,
             interval_s=interval_s,
             max_runs=max_runs,
@@ -358,6 +430,42 @@ class TriggerScheduler:
         )
         self._wake_ev.set()
         return trig
+
+    def emit_event(
+        self,
+        event_topic: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        project_id: str = "",
+        depth: int = 0,
+    ) -> dict[str, Any]:
+        """派发事件给所有匹配的 active kind='event' Trigger；受 max_depth 递归护栏保护。"""
+        matches = self.store.list_event_matches(event_topic, project_id=project_id)
+        dispatched: list[str] = []
+        blocked: list[str] = []
+        cur_depth = max(0, int(depth or 0))
+        for trig in matches:
+            tid = trig["id"]
+            limit = max(1, int(trig.get("max_depth") or 4))
+            if cur_depth >= limit:
+                self.store.record_blocked_event(tid, f"事件递归深度已达上限 ({cur_depth}/{limit}): {event_topic}")
+                blocked.append(tid)
+                continue
+            with self._in_flight_lock:
+                if tid in self._in_flight:
+                    continue
+                self._in_flight.add(tid)
+            eff_vars = dict(trig.get("vars") or {})
+            eff_vars["_event_topic"] = str(event_topic)
+            eff_vars["_event_payload"] = dict(payload) if isinstance(payload, dict) else {}
+            eff_vars["_event_depth"] = cur_depth + 1
+            eff_trig = {**trig, "vars": eff_vars}
+            if self._pool is not None:
+                self._pool.submit(self._execute_one, eff_trig)
+            else:
+                self._execute_one(eff_trig)
+            dispatched.append(tid)
+        return {"topic": str(event_topic), "dispatched": dispatched, "blocked": blocked, "depth": cur_depth}
 
     def list_triggers(self, *, project_id: str = "", status: str = "", limit: int = 100) -> list[dict[str, Any]]:
         return self.store.list_triggers(project_id=project_id, status=status, limit=limit)
@@ -423,8 +531,10 @@ class TriggerScheduler:
         self._pool = ThreadPoolExecutor(max_workers=self._max_workers, thread_name_prefix="wirek-trigger")
         self._thread = threading.Thread(target=self._loop, name="wirek-trigger-scheduler", daemon=True)
         self._thread.start()
+        _register_scheduler(self.root_dir, self)
 
     def stop(self, timeout_s: float = 5.0) -> None:
+        _unregister_scheduler(self.root_dir, self)
         self._stop_ev.set()
         self._wake_ev.set()
         if self._thread is not None:
@@ -435,4 +545,47 @@ class TriggerScheduler:
             self._pool = None
 
 
-__all__ = ["TriggerScheduler", "TriggerStore"]
+_SCHED_LOCK = threading.Lock()
+_ACTIVE_SCHEDULERS: dict[str, TriggerScheduler] = {}
+
+
+def _root_key(root_dir: Path | str) -> str:
+    try:
+        return str(Path(root_dir).resolve())
+    except Exception:
+        return str(root_dir)
+
+
+def _register_scheduler(root_dir: Path, scheduler: TriggerScheduler) -> None:
+    with _SCHED_LOCK:
+        _ACTIVE_SCHEDULERS[_root_key(root_dir)] = scheduler
+
+
+def _unregister_scheduler(root_dir: Path, scheduler: TriggerScheduler) -> None:
+    key = _root_key(root_dir)
+    with _SCHED_LOCK:
+        if _ACTIVE_SCHEDULERS.get(key) is scheduler:
+            _ACTIVE_SCHEDULERS.pop(key, None)
+
+
+def get_active_scheduler(root_dir: Path | str) -> TriggerScheduler | None:
+    with _SCHED_LOCK:
+        return _ACTIVE_SCHEDULERS.get(_root_key(root_dir))
+
+
+def emit_trigger_event(
+    root_dir: Path | str,
+    event_topic: str,
+    payload: dict[str, Any] | None = None,
+    *,
+    project_id: str = "",
+    depth: int = 0,
+) -> dict[str, Any] | None:
+    """向当前 root_dir 已启动的 TriggerScheduler 派发事件（无活跃调度器时静默跳过）。"""
+    sched = get_active_scheduler(root_dir)
+    if sched is None:
+        return None
+    return sched.emit_event(event_topic, payload=payload, project_id=project_id, depth=depth)
+
+
+__all__ = ["TriggerScheduler", "TriggerStore", "emit_trigger_event", "get_active_scheduler"]

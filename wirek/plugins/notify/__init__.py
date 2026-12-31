@@ -398,11 +398,25 @@ class NotifySendStep(StepPlugin):
         }
         tcfg = dict(params.get("transport_config")) if isinstance(params.get("transport_config"), dict) else None
         ch_or_proto = str(params.get("protocol") or params.get("channel") or "").strip().lower()
-        if ch_or_proto == "mailbox" and (tcfg is None or not tcfg.get("store_dir")):
+        if ch_or_proto == "mailbox":
             vars_map = getattr(ctx, "vars", {}) if ctx is not None else {}
-            proj_dir = str(vars_map.get("project_dir") or vars_map.get("_workspace_root") or "").strip()
-            if proj_dir:
-                tcfg = {**(tcfg or {}), "store_dir": str(Path(proj_dir) / ".wirek" / "mailbox")}
+            merged_cfg = dict(tcfg or {})
+            if not merged_cfg.get("store_dir"):
+                proj_dir = str(vars_map.get("project_dir") or vars_map.get("_workspace_root") or "").strip()
+                if proj_dir:
+                    merged_cfg["store_dir"] = str(Path(proj_dir) / ".wirek" / "mailbox")
+            root_val = str(vars_map.get("root_dir") or "").strip()
+            if root_val and not merged_cfg.get("root_dir"):
+                merged_cfg["root_dir"] = root_val
+            pid_val = str(vars_map.get("project_id") or "").strip()
+            if pid_val and not merged_cfg.get("project_id"):
+                merged_cfg["project_id"] = pid_val
+            if vars_map.get("_event_depth") is not None and "event_depth" not in merged_cfg:
+                try:
+                    merged_cfg["event_depth"] = int(vars_map.get("_event_depth") or 0)
+                except (TypeError, ValueError):
+                    pass
+            tcfg = merged_cfg
         receipt = send_notification(
             ctx,
             msg_dict,
@@ -478,7 +492,8 @@ class NotifyReadStep(StepPlugin):
     params_schema = {
         "type": "object",
         "properties": {
-            "recipient": {"type": "string", "title": "收件人标识（留空或 * 表示全部）", "default": ""},
+            "recipient": {"type": "string", "title": "收件人/频道标识（留空或 * 表示全部）", "default": ""},
+            "consumer": {"type": "string", "title": "订阅者标识（多 Agent 同听同一频道时用于独立已读游标，留空同 recipient）", "default": ""},
             "unread_only": {"type": "boolean", "title": "仅读取未读消息", "default": True},
             "mark_read": {"type": "boolean", "title": "读取后标记为已读", "default": True},
             "limit": {"type": "integer", "title": "最多返回条数", "default": 20, "minimum": 1},
@@ -490,6 +505,7 @@ class NotifyReadStep(StepPlugin):
         _ensure_builtin_transports()
         t0 = time.perf_counter()
         recipient = str(params.get("recipient") or "").strip()
+        consumer = str(params.get("consumer") or "").strip()
         unread_only = bool(params.get("unread_only", True))
         mark_read = bool(params.get("mark_read", True))
         limit = max(1, int(params.get("limit") or 20))
@@ -505,6 +521,7 @@ class NotifyReadStep(StepPlugin):
             return StepResult(ok=False, error="mailbox 传输层不可用", next_port="out")
         msgs = transport.read_messages(
             recipient=recipient,
+            consumer=consumer,
             unread_only=unread_only,
             mark_read=mark_read,
             limit=limit,
@@ -513,6 +530,7 @@ class NotifyReadStep(StepPlugin):
         payload = {
             "schema_version": NOTIFY_SCHEMA_VERSION,
             "recipient": recipient or "*",
+            "consumer": consumer or recipient or "*",
             "unread_only": unread_only,
             "count": len(msgs),
             "messages": msgs,

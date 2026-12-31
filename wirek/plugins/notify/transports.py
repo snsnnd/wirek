@@ -493,6 +493,30 @@ class MailboxTransport(NotifyTransport):
             if len(records) > max_items:
                 records = records[-max_items:]
             self._save_records(path, records)
+        # 写入成功后异步通知事件触发器（mailbox:<target>），失败不影响消息投递
+        root_dir = config.get("root_dir")
+        if root_dir:
+            try:
+                from ...core.triggers import emit_trigger_event
+
+                pid = str(config.get("project_id") or "")
+                ev_depth = int(config.get("event_depth") or 0)
+                for tgt in dict.fromkeys(targets):
+                    emit_trigger_event(
+                        Path(str(root_dir)),
+                        f"mailbox:{tgt}",
+                        payload={
+                            "message_id": message.message_id,
+                            "to": targets,
+                            "subject": message.subject,
+                            "source": message.source,
+                            "channel": message.channel or self.protocol,
+                        },
+                        project_id=pid,
+                        depth=ev_depth,
+                    )
+            except Exception:
+                pass
         return NotificationReceipt(
             ok=True,
             channel=message.channel or self.protocol,
@@ -508,13 +532,14 @@ class MailboxTransport(NotifyTransport):
         self,
         *,
         recipient: str = "",
+        consumer: str = "",
         unread_only: bool = True,
         mark_read: bool = True,
         limit: int = 20,
         config: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         target = str(recipient or "").strip()
-        reader_key = target or "*"
+        reader_key = str(consumer or "").strip() or target or "*"
         cap = max(1, int(limit or 20))
         path = self._resolve_file(config)
         matched: list[dict[str, Any]] = []

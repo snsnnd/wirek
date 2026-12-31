@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from ..core.triggers import TriggerStore
+from ..core.triggers import TriggerStore, emit_trigger_event
 from . import deps
 
 router = APIRouter()
@@ -18,11 +18,21 @@ class CreateTriggerReq(BaseModel):
     flow_id: str
     env: str = ""
     vars: dict[str, Any] = Field(default_factory=dict)
+    kind: str = ""
+    event_topic: str = ""
+    max_depth: int = 4
     delay_s: float = 0.0
     interval_s: float = 0.0
     max_runs: int | None = None
     stop_on_success: bool = False
     note: str = ""
+
+
+class EmitEventReq(BaseModel):
+    project_id: str = ""
+    event_topic: str
+    payload: dict[str, Any] = Field(default_factory=dict)
+    depth: int = 0
 
 
 def _store() -> TriggerStore:
@@ -42,6 +52,9 @@ def api_create_trigger(req: CreateTriggerReq) -> dict[str, Any]:
             flow_id=req.flow_id,
             env=req.env,
             vars_override=req.vars,
+            kind=req.kind,
+            event_topic=req.event_topic,
+            max_depth=req.max_depth,
             delay_s=req.delay_s,
             interval_s=req.interval_s,
             max_runs=req.max_runs,
@@ -51,6 +64,20 @@ def api_create_trigger(req: CreateTriggerReq) -> dict[str, Any]:
         return {"ok": True, "trigger": trig}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/api/triggers/emit")
+def api_emit_trigger_event(req: EmitEventReq) -> dict[str, Any]:
+    res = emit_trigger_event(
+        deps.get_root(),
+        req.event_topic,
+        payload=req.payload,
+        project_id=req.project_id,
+        depth=req.depth,
+    )
+    if res is None:
+        return {"ok": True, "active_scheduler": False, "dispatched": [], "blocked": []}
+    return {"ok": True, "active_scheduler": True, **res}
 
 
 @router.post("/api/triggers/{trigger_id}/cancel")

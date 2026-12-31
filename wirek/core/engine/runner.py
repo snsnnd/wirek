@@ -378,6 +378,31 @@ class GenericEngine:
             extra["listener_errors"] = list(ctx.listener_errors)
 
         listener_out = ctx.emit_end(summary, diff, extra) if started else {}
+        # 顶层 Flow 结束后自动发射 flow_done / flow_ok / flow_fail 事件，供跨 Flow 事件触发器消费
+        if root_dir and plan.get("id") and not extra.get("is_subflow"):
+            try:
+                from ..triggers import emit_trigger_event
+
+                fid = str(plan.get("id") or "").strip()
+                pid = str(plan.get("project_id") or (ctx.vars or {}).get("project_id") or "").strip()
+                ev_depth = int((ctx.vars or {}).get("_event_depth") or 0)
+                ok_flag = bool(summary.get("ok"))
+                ev_payload = {
+                    "run_id": run_id,
+                    "flow_id": fid,
+                    "ok": ok_flag,
+                    "summary": summary,
+                }
+                emit_trigger_event(root_dir, f"flow_done:{fid}", payload=ev_payload, project_id=pid, depth=ev_depth)
+                emit_trigger_event(
+                    root_dir,
+                    f"flow_ok:{fid}" if ok_flag else f"flow_fail:{fid}",
+                    payload=ev_payload,
+                    project_id=pid,
+                    depth=ev_depth,
+                )
+            except Exception:
+                pass
         return {
             "run_id": run_id,
             "manifest": manifest,
