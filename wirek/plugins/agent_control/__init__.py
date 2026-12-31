@@ -431,15 +431,34 @@ def _collect_worktree_diff(wt_dir: Path) -> dict[str, Any]:
         text=True,
         check=False,
     )
+    # 让未跟踪的新文件也进入 diff（-N 只登记路径不写内容；被 .gitignore 忽略的仍不受影响）
+    # 否则 Agent 新建文件的内容不会出现在仲裁与报告里，只剩 "?? path" 一行状态。
+    subprocess.run(
+        ["git", "add", "-N", "."],
+        cwd=str(wt_dir),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
     df = subprocess.run(
-        ["git", "diff"],
+        ["git", "diff", "HEAD"],
         cwd=str(wt_dir),
         capture_output=True,
         text=True,
         check=False,
     )
-    changed = [ln.strip() for ln in (st.stdout or "").splitlines() if ln.strip()]
     diff_text = df.stdout or ""
+    if not diff_text:
+        # HEAD 不可用或 add -N 失败时回退到工作区 diff
+        df = subprocess.run(
+            ["git", "diff"],
+            cwd=str(wt_dir),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        diff_text = df.stdout or ""
+    changed = [ln.strip() for ln in (st.stdout or "").splitlines() if ln.strip()]
     if len(diff_text) > 16000:
         diff_text = diff_text[:16000] + "\n... (diff 已截断)"
     return {
