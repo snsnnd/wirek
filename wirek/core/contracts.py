@@ -192,6 +192,22 @@ class ResourcePlugin(ABC):
         pass
 
 
+def normalize_write_spec(value: Any) -> dict[str, Any]:
+    """把 writes 的声明值统一成 {"type": ..., "schema": ...} 形式。
+
+    允许两种写法：
+      - "object"                                 仅类型
+      - {"type": "object", "schema": {...}}      类型 + 结构（UI 可据此直接渲染表格/卡片）
+    """
+    if isinstance(value, dict):
+        out: dict[str, Any] = {"type": str(value.get("type") or "any")}
+        schema = value.get("schema")
+        if isinstance(schema, dict) and schema:
+            out["schema"] = schema
+        return out
+    return {"type": str(value or "any")}
+
+
 class StepPlugin(ABC):
     """
     原子步骤/关键字插件：
@@ -208,9 +224,9 @@ class StepPlugin(ABC):
     top_ports: list[str] = []
     hidden_in_palette: bool = False
     required_resource: str | None = None
-    # 输出契约：该积木会写入哪些变量（键 → 类型说明），供变量目录、影响面分析与 Agent 读流程使用。
+    # 输出契约：该积木会写入哪些变量（键 → 类型或 {"type","schema"}），供变量目录、影响面分析与 Agent 读流程使用。
     # 键名可含 `*` 通配（如 "row.*"），表示由参数/数据动态决定；留空表示未声明。
-    writes: dict[str, str] = {}
+    writes: dict[str, Any] = {}
     params_schema: dict[str, Any] = {
         "type": "object",
         "properties": {},

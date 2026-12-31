@@ -26,6 +26,7 @@ from ..expr import check_expr_syntax, safe_eval_expr
 from ..registry import PluginRegistry, get_default_registry
 from ..resource_locks import derive_resource_lock_key, get_resource_lock_manager
 from ..storage import compute_content_hash
+from ..views import derive_views
 from ..utils import redact_sensitive, validate_params
 from .graph import (
     DEFAULT_MAX_CALL_DEPTH,
@@ -766,6 +767,11 @@ class GenericEngine:
             per_att_saved: list[str] = []
             if getattr(res, "views", None):
                 rec["views"] = [dict(v) for v in res.views if isinstance(v, dict)]
+            else:
+                # 插件未提供显式视图时按实际输出推导默认视图，避免前端退回原始 JSON
+                derived = derive_views(res.actual, title=label or action)
+                if derived:
+                    rec["views"] = derived
             for att in res.attachments:
                 att_saved = target_ctx.emit_attachment(att, step_no)
                 saved_files.extend(att_saved)
