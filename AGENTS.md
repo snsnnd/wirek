@@ -8,7 +8,6 @@
    - `uv run wirek flow run <flow_id> --project <project_id> [--env <env>] --json`
    - `uv run wirek report list --project <project_id> --json`
    - `uv run wirek report summary --project <project_id> --json`
-   - `uv run wirek codegen-c <flow.yaml> [-o out.c] --json`
 2. **退出码契约**：
    - `0` = PASS / COMPLETED
    - `1` = FAIL / 预检未通过

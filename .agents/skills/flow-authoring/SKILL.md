@@ -5,7 +5,7 @@ description: Full capability map and white-box authoring guide for wirek. Expose
 
 # wirek — System Capabilities & Flow Authoring Guide
 
-wirek is a **white-box, visual DAG workflow & test studio**. Its value comes from step-level observability (structured JSON trees, live image previews, interactive oscilloscope waveforms, pinned multi-node comparison, branch routing, and C11 codegen). Always compose workflows with explicit nodes and edges rather than hiding end-to-end logic inside a single script.
+wirek is a **white-box, visual DAG workflow & test studio**. Its value comes from step-level observability (structured JSON trees, live image previews, interactive oscilloscope waveforms, pinned multi-node comparison, and branch routing). Always compose workflows with explicit nodes and edges rather than hiding end-to-end logic inside a single script.
 
 ## 1. Workspace & Project Layout
 
@@ -38,7 +38,6 @@ Always call `list_plugins(project_id)` first to get the exact `params_schema` an
 | **`notify`** | Protocol-first notification transport & bridge layer (SMTP / Webhook / Memory + extensible) | `notify.send`, `notify.channels` |
 | **`web`** | Zero-dependency web search & SSRF-guarded page fetch | `web.search`, `web.fetch`, `web.providers` |
 | **`manual`** | Human-in-the-loop checkpoints & dynamic approval modal | `manual.check`, `manual.decide` |
-| **`codegen_c`** | Compile a Flow DAG directly to standalone C11 code & run | `codegen_c.export`, `codegen_c.compile_run` |
 | **`reporters`** | Event-listener persistence (`steps.jsonl`, `files/`, `report.html`) | Enabled per project in `project.yaml` (no standalone step atoms) |
 | **`agent_control`** | External CLI Agent orchestration (Claude / Gemini / Codex / custom) | `agent_control.context`, `agent_control.run` |
 | **`workspace`** | Named workspaces, Git worktree isolation, symbols, atomic patch & Git history | `workspace.open`, `workspace.diff`, `fs.list`, `fs.read` (optional `line_numbers`), `fs.write`, `fs.edit`, `fs.patch`, `fs.grep`, `fs.symbols`, `git.history` |
@@ -60,7 +59,6 @@ Returning structured outputs from nodes unlocks native Studio visualizations aut
   - `uv run wirek plugin list --project <id> --json`
   - `uv run wirek flow list --project <id> --json`
   - `uv run wirek flow run <flow_id> --project <id> [--env <env>] --json`
-  - `uv run wirek codegen-c <flow.yaml> [-o out.c] --json`
 
 ## 5. White-Box Flow Composition Rules
 

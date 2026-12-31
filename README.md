@@ -8,13 +8,12 @@
 
 - **项目化工作台**：按 `projects/<project_id>/` 隔离流程、环境、接口库、脚本与运行记录
 - **DAG 流程引擎**：支持 `nodes + edges` 图流程、线性 `steps` 流程、分支 / 循环 / 并行 / 子流程、重试与超时
-- **插件体系**：内置 `control` / `reporters` / `logic` / `data` / `http` / `workspace` / `agent_control` / `testing` / `harness` / `shell` / `net` / `probe` / `perf` / `human` / `manual` / `codegen_c` / `desktop` / `browser`
+- **插件体系**：内置 `control` / `reporters` / `logic` / `data` / `http` / `workspace` / `agent_control` / `testing` / `harness` / `shell` / `net` / `probe` / `perf` / `human` / `manual` / `desktop` / `browser`
 - **Agent Harness 分支（`harness` 插件）**：基于基座的图原生能力绑定，`harness.agent` / `harness.model` / `harness.context` / `harness.kit` / `harness.memory` 通过顶部 `cap` / `hook` 端口直连工具、Skills、MCP 与审批/验收钩子；模型 API 配置统一归属环境配置
 - **多语言脚本**：项目 `scripts/` 支持 `.py` / `.sh` / `.ps1` / `.js` / `.bat` / `.cmd` 自动注册为流程积木
 - **外部插件**：支持 Python `entry_points`（`wirek.plugins`）包与任意本地插件目录，可在插件中心配置并热重载
 - **接口库**：导入 OpenAPI / JSON / YAML 接口定义，支持接口条目管理、环境绑定与画布「添加接口」
 - **执行与报告**：异步任务、SSE 实时进度、离线 HTML 报告、综合汇总与离线 ZIP、复现包归档
-- **C 代码生成**：`codegen_c` 可将 Flow 导出为标准 C11（standalone / embedded）
 - **MCP 接口**：内置轻量 MCP Server，供 Agent 读写项目/流程/脚本/环境与执行验证
 
 ## 目录结构
@@ -58,9 +57,6 @@ uv run wirek flow run <flow_id> --project <project_id> --env <env> --json
 # 报告
 uv run wirek report list --project <project_id> --json
 uv run wirek report summary --project <project_id> --json
-
-# Flow -> C11
-uv run wirek codegen-c projects/<project_id>/flows/<flow>.yaml -o out.c --json
 
 # MCP Server (stdio)
 uv run wirek mcp

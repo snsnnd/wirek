@@ -28,7 +28,7 @@ Thumbs.db
 # Project-specific local data (source-only repo)
 /projects/
 docs/*
-!docs/flow-authoring-guide.md
+!docs/*.md
 profiles/
 baselines/
 checklists/
