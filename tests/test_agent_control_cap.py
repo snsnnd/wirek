@@ -13,7 +13,10 @@ from wirek.core.registry import get_default_registry
 from wirek.plugins.agent_control import (
     AgentControlRunStep,
     _collect_cap_attachments,
+    _collect_worktree_diff,
+    _create_git_worktree,
     _extract_harness_context_blocks,
+    _remove_git_worktree,
 )
 from wirek.plugins.agent_control.adapters import StreamEventAccumulator
 
@@ -188,6 +191,55 @@ class TestAgentControlCapAndHarnessCompat(unittest.TestCase):
         self.assertIn("custom_srv", mcp_json["mcpServers"])
         self.assertEqual(res.meta["mcp_injection_mode"], "native_config")
         self.assertEqual(res.meta["cap_summary"]["mcp_servers"], ["custom_srv"])
+
+    def test_worktree_baseline_snapshots_uncommitted_changes(self) -> None:
+        """并行基线必须是"当前工作区"快照：未提交改动与未跟踪文件都要可见，且不污染用户仓库。"""
+        import subprocess
+        import tempfile
+
+        def git(*args: str, cwd: Path) -> str:
+            out = subprocess.run(
+                ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=False
+            )
+            return out.stdout
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            git("init", "-q", ".", cwd=repo)
+            git("config", "user.email", "t@example.com", cwd=repo)
+            git("config", "user.name", "t", cwd=repo)
+            (repo / "a.txt").write_text("base\n", encoding="utf-8")
+            git("add", ".", cwd=repo)
+            git("commit", "-qm", "init", cwd=repo)
+            # 制造"脏工作区"：一处已跟踪文件改动 + 一个未跟踪新文件
+            (repo / "a.txt").write_text("uncommitted\n", encoding="utf-8")
+            (repo / "new.txt").write_text("brand new\n", encoding="utf-8")
+            status_before = git("status", "--short", cwd=repo)
+            log_before = git("log", "--oneline", cwd=repo)
+
+            wt_dir, err, base_commit, baseline = _create_git_worktree(repo)
+            try:
+                self.assertEqual(err, "", err)
+                self.assertIsNotNone(wt_dir)
+                self.assertEqual(baseline, "snapshot")
+                self.assertTrue(base_commit)
+                # 并行工作区看到的是"当前真实状态"，而非最后一次提交
+                self.assertEqual((wt_dir / "a.txt").read_text(encoding="utf-8").strip(), "uncommitted")
+                self.assertTrue((wt_dir / "new.txt").exists())
+
+                # 相对快照采集改动：Agent 新写的文件内容必须进入 diff
+                (wt_dir / "agent_new.py").write_text("print('hi')\n", encoding="utf-8")
+                info = _collect_worktree_diff(wt_dir, base_commit=base_commit, baseline=baseline)
+                self.assertIn("print('hi')", info["diff"])
+                self.assertEqual(info["base_commit"], base_commit)
+                self.assertEqual(info["baseline"], "snapshot")
+            finally:
+                if wt_dir is not None:
+                    _remove_git_worktree(repo, wt_dir)
+
+            # 用户仓库：工作区与历史都不应被改动
+            self.assertEqual(git("status", "--short", cwd=repo), status_before)
+            self.assertEqual(git("log", "--oneline", cwd=repo), log_before)
 
 
 if __name__ == "__main__":

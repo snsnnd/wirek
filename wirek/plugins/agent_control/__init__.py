@@ -396,8 +396,66 @@ def _kill_process_tree(proc: subprocess.Popen[bytes]) -> None:
             pass
 
 
-def _create_git_worktree(repo_dir: Path) -> tuple[Path | None, str]:
-    """为当前节点创建独立临时 git worktree（detached HEAD），避免并行 Agent 互相覆盖文件。"""
+def _create_git_snapshot(repo_root: Path) -> tuple[str, str]:
+    """把当前工作区（含未提交与未跟踪改动）写成游离快照提交，作为并行基线。
+
+    只读取仓库状态：用临时 index 文件写入 tree 再 commit-tree，
+    不移动分支指针、不修改真实 index、不产生可见历史，因此不会污染用户仓库。
+    """
+    head = subprocess.run(
+        ["git", "rev-parse", "--verify", "HEAD"],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    parent = head.stdout.strip() if head.returncode == 0 else ""
+
+    with tempfile.TemporaryDirectory(prefix="wirek_idx_") as idx_dir:
+        env = {**os.environ, "GIT_INDEX_FILE": str(Path(idx_dir) / "index")}
+        if parent:
+            rt = subprocess.run(
+                ["git", "read-tree", parent],
+                cwd=str(repo_root), env=env, capture_output=True, text=True, check=False,
+            )
+            if rt.returncode != 0:
+                return "", f"读取基线 tree 失败: {(rt.stderr or rt.stdout).strip()}"
+        add = subprocess.run(
+            ["git", "add", "-A", "."],
+            cwd=str(repo_root), env=env, capture_output=True, text=True, check=False,
+        )
+        if add.returncode != 0:
+            return "", f"快照暂存失败: {(add.stderr or add.stdout).strip()}"
+        tree = subprocess.run(
+            ["git", "write-tree"],
+            cwd=str(repo_root), env=env, capture_output=True, text=True, check=False,
+        )
+        if tree.returncode != 0:
+            return "", f"写入快照 tree 失败: {(tree.stderr or tree.stdout).strip()}"
+        tree_sha = tree.stdout.strip()
+
+    cmd = ["git", "commit-tree", tree_sha]
+    if parent:
+        cmd += ["-p", parent]
+    cmd += ["-m", f"wirek snapshot {time.strftime('%Y-%m-%d %H:%M:%S')}"]
+    ct = subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, check=False)
+    if ct.returncode != 0:
+        return "", f"生成快照提交失败: {(ct.stderr or ct.stdout).strip()}"
+    sha = ct.stdout.strip()
+    # 保留引用，避免快照提交被 gc，并便于事后追溯并行基线
+    subprocess.run(
+        ["git", "update-ref", f"refs/wirek/snapshots/{sha[:12]}", sha],
+        cwd=str(repo_root), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+    )
+    return sha, ""
+
+
+def _create_git_worktree(repo_dir: Path) -> tuple[Path | None, str, str, str]:
+    """为当前节点创建独立临时 git worktree。
+
+    基线优先取「当前工作区快照」而非 HEAD：否则主工作区未提交的改动对并行 Agent
+    不可见，会基于旧代码产出成果。快照不可用时回退 HEAD 并在返回的 baseline 中标注。
+    """
     chk = subprocess.run(
         ["git", "rev-parse", "--show-toplevel"],
         cwd=str(repo_dir),
@@ -406,24 +464,45 @@ def _create_git_worktree(repo_dir: Path) -> tuple[Path | None, str]:
         check=False,
     )
     if chk.returncode != 0 or not chk.stdout.strip():
-        return None, f"git_worktree=true 但 {repo_dir} 不是有效的 Git 仓库"
+        return None, f"git_worktree=true 但 {repo_dir} 不是有效的 Git 仓库", "", ""
     repo_root = Path(chk.stdout.strip())
+
+    base_commit, snap_err = _create_git_snapshot(repo_root)
+    baseline = "snapshot"
+    if not base_commit:
+        head = subprocess.run(
+            ["git", "rev-parse", "--verify", "HEAD"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if head.returncode != 0:
+            return None, f"无法确定并行基线（快照失败且仓库无提交）: {snap_err}", "", ""
+        base_commit = head.stdout.strip()
+        baseline = "head_fallback"
+
     wt_dir = Path(tempfile.mkdtemp(prefix="wirek_wt_"))
     # git worktree add 需要目标目录不存在或为空；先移除空目录让 git 创建
     shutil.rmtree(wt_dir, ignore_errors=True)
     add = subprocess.run(
-        ["git", "worktree", "add", "--detach", str(wt_dir), "HEAD"],
+        ["git", "worktree", "add", "--detach", str(wt_dir), base_commit],
         cwd=str(repo_root),
         capture_output=True,
         text=True,
         check=False,
     )
     if add.returncode != 0:
-        return None, f"创建 git worktree 失败: {(add.stderr or add.stdout).strip()}"
-    return wt_dir, ""
+        return None, f"创建 git worktree 失败: {(add.stderr or add.stdout).strip()}", "", ""
+    return wt_dir, "", base_commit, baseline
 
 
-def _collect_worktree_diff(wt_dir: Path) -> dict[str, Any]:
+def _collect_worktree_diff(
+    wt_dir: Path,
+    *,
+    base_commit: str = "",
+    baseline: str = "",
+) -> dict[str, Any]:
     st = subprocess.run(
         ["git", "status", "--short"],
         cwd=str(wt_dir),
@@ -461,11 +540,15 @@ def _collect_worktree_diff(wt_dir: Path) -> dict[str, Any]:
     changed = [ln.strip() for ln in (st.stdout or "").splitlines() if ln.strip()]
     if len(diff_text) > 16000:
         diff_text = diff_text[:16000] + "\n... (diff 已截断)"
-    return {
+    out: dict[str, Any] = {
         "path": str(wt_dir),
         "changed_files": changed,
         "diff": diff_text,
     }
+    if base_commit:
+        out["base_commit"] = base_commit
+        out["baseline"] = baseline or "snapshot"
+    return out
 
 
 def _remove_git_worktree(repo_dir: Path, wt_dir: Path) -> None:
@@ -894,9 +977,11 @@ class AgentControlRunStep(StepPlugin):
             return StepResult(ok=False, error=f"工作目录不存在: {base_cwd}", next_port="fail")
 
         wt_dir: Path | None = None
+        wt_base_commit = ""
+        wt_baseline = ""
         run_cwd = base_cwd
         if use_worktree:
-            wt_dir, wt_err = _create_git_worktree(base_cwd)
+            wt_dir, wt_err, wt_base_commit, wt_baseline = _create_git_worktree(base_cwd)
             if wt_err or wt_dir is None:
                 return StepResult(ok=False, error=wt_err, next_port="fail")
             run_cwd = wt_dir
@@ -923,7 +1008,7 @@ class AgentControlRunStep(StepPlugin):
                     },
                 )
                 duration_ms = int((time.monotonic() - t0) * 1000)
-                wt_info = _collect_worktree_diff(wt_dir) if use_worktree and wt_dir is not None else None
+                wt_info = _collect_worktree_diff(wt_dir, base_commit=wt_base_commit, baseline=wt_baseline) if use_worktree and wt_dir is not None else None
                 agent_act = fres.get("last_agent_actual") or fres.get("last_actual") or {}
                 usage_obj = agent_act.get("usage") if isinstance(agent_act.get("usage"), dict) else {}
                 if isinstance(usage_ledger, dict):
@@ -1001,7 +1086,7 @@ class AgentControlRunStep(StepPlugin):
                     cancel_token=getattr(ctx, "cancel_token", None),
                     on_progress=getattr(ctx, "on_progress", None),
                 )
-                wt_info = _collect_worktree_diff(wt_dir) if use_worktree and wt_dir is not None else None
+                wt_info = _collect_worktree_diff(wt_dir, base_commit=wt_base_commit, baseline=wt_baseline) if use_worktree and wt_dir is not None else None
                 if isinstance(usage_ledger, dict):
                     usage_ledger["runs"] = usage_ledger.get("runs", 0) + 1
                     usage_ledger["tokens"] = usage_ledger.get("tokens", 0) + extract_total_tokens(acp_res.usage)
@@ -1176,7 +1261,7 @@ class AgentControlRunStep(StepPlugin):
 
             worktree_info: dict[str, Any] | None = None
             if wt_dir is not None:
-                worktree_info = _collect_worktree_diff(wt_dir)
+                worktree_info = _collect_worktree_diff(wt_dir, base_commit=wt_base_commit, baseline=wt_baseline)
 
             payload: dict[str, Any] = {
                 "harness": harness,
