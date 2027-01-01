@@ -12,7 +12,7 @@ from pathlib import Path
 from wirek.core.context import RunContext
 from wirek.core.engine import GenericEngine
 from wirek.core.registry import get_default_registry
-from wirek.core.triggers import TriggerScheduler, TriggerStore
+from wirek.runtime.triggers import TriggerScheduler, TriggerStore
 from wirek.plugins.notify import NotifyReadStep, NotifySendStep
 
 

@@ -11,10 +11,16 @@ from pathlib import Path
 from typing import Any
 
 from wirek.core.contracts import Metric, StepResult
+from wirek.sdk.helpers import badge as sdk_badge
 from wirek.sdk.views import table_view, view as output_view
+
+
+def _fmt_tok(n: int) -> str:
+    n = max(0, int(n or 0))
+    return f"{n / 1000:.1f}k" if n >= 1000 else str(n)
 from wirek.core.utils import validate_params
 
-from .compaction import compact_context_in_place, spill_tool_output_if_needed
+from .compaction import compact_context_in_place, is_context_overflow_error, spill_tool_output_if_needed
 from .coordination import format_goal_markdown, format_todo_markdown
 from .graph_binder import CapabilityGraphRuntime
 from .providers import StreamChunk, call_provider, resolve_llm_config, resolve_llm_fallbacks
@@ -135,6 +141,16 @@ class AgentRuntime:
         )
         graph = getattr(ctx, "graph", {}) if ctx is not None else {}
         self.cap_runtime.bind_from_context_and_graph(owner_node_id, graph)
+        # 继承上游 harness.goal 顶部 hook 口挂载的验收门禁钩子到 finish 事件
+        vars_map_init = getattr(ctx, "vars", None) if ctx is not None else None
+        goal_hooks = vars_map_init.get("_harness_goal_hooks") if isinstance(vars_map_init, dict) else None
+        if isinstance(goal_hooks, list) and goal_hooks:
+            fin_list = self.cap_runtime.hooks.setdefault("finish", [])
+            seen_fin = {str(h.get("node_id") or "") for h in fin_list if isinstance(h, dict)}
+            for gh in goal_hooks:
+                if isinstance(gh, dict) and str(gh.get("node_id") or "") not in seen_fin:
+                    fin_list.append(dict(gh))
+                    seen_fin.add(str(gh.get("node_id") or ""))
         if ctx is not None and isinstance(getattr(ctx, "vars", None), dict):
             tc_hooks = list((self.cap_runtime.hooks or {}).get("task_completed") or [])
             if tc_hooks:
@@ -354,6 +370,84 @@ class AgentRuntime:
         if isinstance(vars_map, dict) and isinstance(vars_map.get("_fs_read_cache"), dict):
             vars_map["_fs_read_cache"].clear()
 
+    def _call_provider_with_overflow_recovery(
+        self,
+        *,
+        extra_sys_list: list[dict[str, Any]] | None,
+        eff_tools: list[dict[str, Any]],
+        temperature: float | None,
+        max_tokens: int | None,
+        timeout_s: float,
+        stream_enabled: bool,
+        on_chunk: Any,
+        cancel_token: Any,
+        max_retries: int,
+        fallbacks: list[dict[str, Any]],
+        turn_mock: dict[str, Any] | None,
+        turn_idx: int,
+        hooks_log: list[dict[str, Any]],
+    ) -> Any:
+        """调用模型 Provider；若触发上下文/Token 溢出错误，自动原地紧急压缩上下文并重试（最多 2 次）。"""
+        max_recoveries = 2
+        keep_schedule = (4, 2)
+        for recovery_idx in range(max_recoveries + 1):
+            call_ctx, ordered_tools = prepare_cache_friendly_context(
+                self.hctx, extra_system=extra_sys_list or None, tools=eff_tools
+            )
+            try:
+                return call_provider(
+                    provider=self.provider,
+                    model=self.model,
+                    hctx=call_ctx,
+                    tools=ordered_tools,
+                    api_key=self.llm_cfg["api_key"],
+                    base_url=self.llm_cfg["base_url"],
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    timeout_s=timeout_s,
+                    stream=stream_enabled,
+                    on_chunk=on_chunk,
+                    cancel_token=cancel_token,
+                    max_retries=max_retries,
+                    fallbacks=fallbacks,
+                    mock_response=turn_mock,
+                )
+            except Exception as exc:
+                if recovery_idx >= max_recoveries or not is_context_overflow_error(exc):
+                    raise
+                keep_recent = keep_schedule[min(recovery_idx, len(keep_schedule) - 1)]
+                cmp_res = compact_context_in_place(
+                    self.hctx,
+                    max_tokens_threshold=1,
+                    max_messages=max(2, keep_recent),
+                    keep_recent=keep_recent,
+                    strategy="rule",
+                    force=True,
+                )
+                vars_map = getattr(self.ctx, "vars", None) if self.ctx is not None else None
+                if isinstance(vars_map, dict) and isinstance(vars_map.get("_fs_read_cache"), dict):
+                    vars_map["_fs_read_cache"].clear()
+                hooks_log.append(
+                    {
+                        "event": "overflow_emergency_compact",
+                        "turn": turn_idx,
+                        "attempt": recovery_idx + 1,
+                        "error": str(exc)[:240],
+                        **cmp_res,
+                    }
+                )
+                self._emit_stream(
+                    {
+                        "event": "overflow_compact",
+                        "turn": turn_idx,
+                        "attempt": recovery_idx + 1,
+                        "compacted": bool(cmp_res.get("compacted")),
+                        "tokens_after": int(cmp_res.get("tokens_after") or 0),
+                    }
+                )
+                if not cmp_res.get("compacted") and len(self.hctx.get("messages") or []) <= 2:
+                    raise
+
     def _checkpoint_session(self, turn_idx: int) -> None:
         """每轮结束后将持久化会话增量落盘（readonly 只读分叉不落盘），支持中断后从断点续跑。"""
         meta = self.hctx.get("meta")
@@ -479,10 +573,6 @@ class AgentRuntime:
                     extra_sys_list.append({"text": todo_md, "source": "harness:todo", "cache": False})
             if dir_prompt:
                 extra_sys_list.append({"text": dir_prompt, "source": "harness:directory", "cache": False})
-            call_ctx, eff_tools = prepare_cache_friendly_context(
-                self.hctx, extra_system=extra_sys_list or None, tools=eff_tools
-            )
-
             temp_raw = self._cfg("temperature", "llm_temperature", None)
             temperature = float(temp_raw) if temp_raw not in (None, "") else None
             max_tok_raw = self._cfg("max_tokens", "llm_max_tokens", None)
@@ -501,22 +591,20 @@ class AgentRuntime:
                     self._emit_stream({"event": "text", "text": chunk.text, "turn": turn_idx})
 
             try:
-                turn = call_provider(
-                    provider=self.provider,
-                    model=self.model,
-                    hctx=call_ctx,
-                    tools=eff_tools,
-                    api_key=self.llm_cfg["api_key"],
-                    base_url=self.llm_cfg["base_url"],
+                turn = self._call_provider_with_overflow_recovery(
+                    extra_sys_list=extra_sys_list,
+                    eff_tools=eff_tools,
                     temperature=temperature,
                     max_tokens=max_tokens,
                     timeout_s=timeout_s,
-                    stream=stream_enabled,
+                    stream_enabled=stream_enabled,
                     on_chunk=_on_chunk if stream_enabled else None,
                     cancel_token=cancel_token,
                     max_retries=max_retries,
                     fallbacks=fallbacks,
-                    mock_response=turn_mock,
+                    turn_mock=turn_mock,
+                    turn_idx=turn_idx,
+                    hooks_log=hooks_log,
                 )
             except Exception as exc:
                 return self._finish(
@@ -818,9 +906,6 @@ class AgentRuntime:
                     eff_extra_sys.append({"text": todo_md_s, "source": "harness:todo", "cache": False})
             if extra_sys:
                 eff_extra_sys.extend(extra_sys)
-            call_ctx, ordered_tools = prepare_cache_friendly_context(
-                self.hctx, extra_system=eff_extra_sys or None, tools=eff_tools
-            )
             script_idx = (turn_idx - 1) + attempt_idx
             turn_mock = (
                 mock_script[script_idx]
@@ -828,22 +913,20 @@ class AgentRuntime:
                 else None
             )
             try:
-                turn = call_provider(
-                    provider=self.provider,
-                    model=self.model,
-                    hctx=call_ctx,
-                    tools=ordered_tools,
-                    api_key=self.llm_cfg["api_key"],
-                    base_url=self.llm_cfg["base_url"],
+                turn = self._call_provider_with_overflow_recovery(
+                    extra_sys_list=eff_extra_sys,
+                    eff_tools=eff_tools,
                     temperature=temperature,
                     max_tokens=max_tokens,
                     timeout_s=timeout_s,
-                    stream=stream_enabled,
+                    stream_enabled=stream_enabled,
                     on_chunk=_on_chunk if stream_enabled else None,
                     cancel_token=cancel_token,
                     max_retries=max_retries,
                     fallbacks=fallbacks,
-                    mock_response=turn_mock,
+                    turn_mock=turn_mock,
+                    turn_idx=turn_idx + attempt_idx,
+                    hooks_log=hooks_log,
                 )
             except Exception as exc:
                 return self._finish(
@@ -1121,6 +1204,36 @@ class AgentRuntime:
             Metric(name="agent.cached_tokens", value=int(total_usage["cached_tokens"]), unit="tokens"),
             Metric(name="agent.duration_ms", value=dur_ms, unit="ms"),
         ]
+        turns_int = int(self.hctx["meta"]["turns"])
+        tot_tok = int(total_usage["total_tokens"])
+        overflow_cnt = sum(1 for h in hooks_log if isinstance(h, dict) and h.get("event") == "overflow_emergency_compact")
+        rt_badges = []
+        if tot_tok > 0:
+            rt_badges.append(sdk_badge("Tokens", _fmt_tok(tot_tok)))
+        if turns_int > 0:
+            rt_badges.append(sdk_badge("轮数", f"{turns_int}轮"))
+        if actions_list:
+            rt_badges.append(sdk_badge("工具", f"{len(actions_list)}次"))
+        if overflow_cnt > 0:
+            rt_badges.append(sdk_badge("溢出抢救", f"{overflow_cnt}次", tone="warn"))
+
+        # 输出弹窗视图仅保留关键内容（回答、工具摘要、用量、停止原因），不把整坨 context/graph_bindings 重复塞进弹窗
+        concise_chat_view: dict[str, Any] = {
+            "harness": self.harness_tag,
+            "session_id": self.hctx.get("session_id", ""),
+            "provider": self.provider,
+            "model": self.model or "default",
+            "text": final_text,
+            "data": parsed_data,
+            "actions": actions_list,
+            "turns": turns_int,
+            "stop_reason": stop_reason,
+            "usage": total_usage,
+            "hooks_log": hooks_log,
+        }
+        if checkpoint_error:
+            concise_chat_view["checkpoint_error"] = str(checkpoint_error)
+
         return StepResult(
             ok=ok,
             duration_ms=dur_ms,
@@ -1128,9 +1241,10 @@ class AgentRuntime:
             error=error,
             actual=payload,
             output_var=payload,
+            meta={"badges": rt_badges},
             metrics={
-                "turns": int(self.hctx["meta"]["turns"]),
-                "total_tokens": int(total_usage["total_tokens"]),
+                "turns": turns_int,
+                "total_tokens": tot_tok,
                 "cached_tokens": int(total_usage["cached_tokens"]),
                 "actions": len(actions_list),
             },
@@ -1138,7 +1252,7 @@ class AgentRuntime:
             views=[
                 output_view(
                     "harness_chat",
-                    data=payload,
+                    data=concise_chat_view,
                     title=f"{self.provider}/{self.model or 'default'}",
                     fallback=final_text or stop_reason,
                 ),

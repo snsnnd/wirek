@@ -11,8 +11,8 @@ from unittest.mock import patch
 from wirek.core.context import RunContext
 from wirek.core.engine import GenericEngine
 from wirek.core.registry import PluginRegistry, get_default_registry
-from wirek.core import save_project
-from wirek.flow_store import save_flow
+from wirek.workspace import save_project
+from wirek.workspace.flow_store import save_flow
 from wirek.plugins.testing import (
     AggregateStep,
     AllEqualStep,

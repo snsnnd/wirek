@@ -6,7 +6,7 @@ import unittest
 from typing import Any
 
 from wirek.core.contracts import StepPlugin, StepResult
-from wirek.core.projects.meta import find_plan_template_vars
+from wirek.workspace.projects.meta import find_plan_template_vars
 from wirek.core.registry import PluginRegistry
 from wirek.plugins.http import HttpRequestStep
 

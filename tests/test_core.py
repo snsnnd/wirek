@@ -17,7 +17,7 @@ from wirek.core import (
     get_default_registry,
 )
 from wirek.core.env_data import load_dataset_file, load_env_profile, merge_env_into_plan
-from wirek.core.mcp_server import WirekMCPServer
+from wirek.adapters.mcp_server import WirekMCPServer
 
 
 class _FlakyStep(StepPlugin):
@@ -547,7 +547,7 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertEqual(decide_mouse_event(WM_LBUTTONDOWN, 0, block_mouse_buttons=False), "allow")
 
         # JobManager 事件流包含 phase=start/end，且前端可据 node_id 高亮当前执行节点
-        from wirek.core import JobManager
+        from wirek.runtime import JobManager
 
         jm = JobManager()
         job = jm.start(self.engine, {
@@ -750,8 +750,8 @@ class KernelRegressionTests(unittest.TestCase):
 
         reg = PluginRegistry()
         http_api.register(reg)
-        self.assertIsNone(reg.detect_importer("test.xml", b"<root>openapi paths</root>"))
-        self.assertEqual(reg.detect_importer("api.yaml", b"openapi: 3.0.0\npaths:\n  /a: {}").importer_id, "openapi")
+        self.assertIsNone(reg.catalog.detect_importer("test.xml", b"<root>openapi paths</root>"))
+        self.assertEqual(reg.catalog.detect_importer("api.yaml", b"openapi: 3.0.0\npaths:\n  /a: {}").importer_id, "openapi")
         desc = reg.describe_all()
         self.assertTrue(all("has_mock" not in r for r in desc["resources"]))
 
@@ -1128,7 +1128,7 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertTrue(reg.has_step("browser.goto"))
 
     def test_job_manager_async_events_and_cancel(self) -> None:
-        from wirek.core import JobManager
+        from wirek.runtime import JobManager
 
         jm = JobManager()
         job = jm.start(self.engine, {
@@ -1158,7 +1158,7 @@ class KernelRegressionTests(unittest.TestCase):
 
     def test_job_events_reconnect_cursor_and_done_once(self) -> None:
         import threading as _threading
-        from wirek.core import JobManager
+        from wirek.runtime import JobManager
 
         gate = _threading.Event()
         started = _threading.Event()
@@ -1219,7 +1219,7 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertIn("project_id=proj_alpha", done_events[0]["report_html_url"])
 
     def test_job_completed_replay_and_cursor_validation(self) -> None:
-        from wirek.core import JobManager
+        from wirek.runtime import JobManager
 
         jm = JobManager()
         job = jm.start(self.engine, {
@@ -1275,7 +1275,7 @@ class KernelRegressionTests(unittest.TestCase):
         except Exception as exc:  # pragma: no cover
             self.skipTest(f"fastapi TestClient 不可用: {exc}")
         from wirek import ui_server
-        from wirek.core import JobManager
+        from wirek.runtime import JobManager
 
         def _parse_sse(text):
             events = []
@@ -1797,17 +1797,7 @@ class KernelRegressionTests(unittest.TestCase):
     def test_projects_envs_plugin_packs_and_interfaces(self) -> None:
         import tempfile
         from pathlib import Path
-        from wirek.core import (
-            annotate_plugins_meta,
-            find_plan_template_vars,
-            list_envs,
-            list_projects,
-            load_env,
-            load_project,
-            plan_used_packs,
-            save_env,
-            save_project,
-        )
+        from wirek.workspace import annotate_plugins_meta, find_plan_template_vars, list_envs, list_projects, load_env, load_project, plan_used_packs, save_env, save_project
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -2357,7 +2347,7 @@ class KernelRegressionTests(unittest.TestCase):
     def test_flow_store_normalizes_steps_on_load_and_strips_on_save(self) -> None:
         from unittest.mock import patch
         import yaml
-        from wirek import flow_store
+        from wirek.workspace import flow_store
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -2406,8 +2396,8 @@ class KernelRegressionTests(unittest.TestCase):
     def test_flow_store_list_ordering_by_category_order_and_flow_order(self) -> None:
         from unittest.mock import patch
         import yaml
-        from wirek import flow_store
-        from wirek.core import load_project, save_project
+        from wirek.workspace import flow_store
+        from wirek.workspace import load_project, save_project
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -2438,8 +2428,9 @@ class KernelRegressionTests(unittest.TestCase):
                 self.assertEqual(listed[2]["order"], 1)
 
     def test_consistency_plugin_packs_category_word_boundary_and_status_cls(self) -> None:
-        from wirek.core import PluginRegistry, classify_run_status, get_plugin_packs
-        from wirek.flow_store import infer_category
+        from wirek.core import PluginRegistry, classify_run_status
+        from wirek.workspace import get_plugin_packs
+        from wirek.workspace.flow_store import infer_category
 
         pack_map = {p["id"]: p for p in get_plugin_packs()}
         for pid in ("control", "reporters", "http", "shell", "net", "probe", "perf", "human", "manual", "desktop", "browser"):
@@ -2451,7 +2442,8 @@ class KernelRegressionTests(unittest.TestCase):
         self.assertFalse(pack_map["reporters"]["locked"])
 
         # 纯 listener/router/cli 插件包（reporters）也应出现在项目插件中心并接受项目开关
-        from wirek.core import annotate_plugins_meta, get_default_registry
+        from wirek.core import get_default_registry
+        from wirek.workspace import annotate_plugins_meta
         meta_proj = annotate_plugins_meta(
             get_default_registry().describe_all(),
             enabled_plugins=["control", "reporters"],
@@ -2471,7 +2463,7 @@ class KernelRegressionTests(unittest.TestCase):
 
         dyn_reg = PluginRegistry()
         dyn_reg._invoke_register("custom_xyz", lambda r: r.register_step(_DummyStep()), None)
-        dyn_packs = {p["id"]: p for p in dyn_reg.list_packs()}
+        dyn_packs = {p["id"]: p for p in dyn_reg.catalog.list_packs()}
         self.assertIn("custom_xyz", dyn_packs)
         self.assertEqual(dyn_packs["custom_xyz"]["name"], "自定义拓展")
         self.assertEqual(dyn_packs["custom_xyz"]["step_prefixes"], ["custom_xyz."])
@@ -2513,7 +2505,7 @@ class KernelRegressionTests(unittest.TestCase):
 
     def test_flow_store_auto_order_increment_and_decrement(self) -> None:
         from unittest.mock import patch
-        from wirek import flow_store
+        from wirek.workspace import flow_store
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -2537,12 +2529,7 @@ class KernelRegressionTests(unittest.TestCase):
                 self.assertEqual(f4["order"], 3)
 
     def test_project_interface_crud_and_kind_detection(self) -> None:
-        from wirek.core import (
-            delete_project_interface,
-            list_project_interfaces,
-            load_project_interface,
-            save_project_interface,
-        )
+        from wirek.workspace import delete_project_interface, list_project_interfaces, load_project_interface, save_project_interface
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -2611,18 +2598,18 @@ class KernelRegressionTests(unittest.TestCase):
         reg._invoke_register(
             "pack_a",
             lambda r: (
-                r.register_listener_factory("lis_b", _NoArgListener, auto_attach=True, order=20),
-                r.register_listener_factory("lis_a", _ArgListener, auto_attach=True, order=10),
-                r.register_listener_factory("lis_manual", _NoArgListener, auto_attach=False, order=5),
+                r.catalog.register_listener_factory("lis_b", _NoArgListener, auto_attach=True, order=20),
+                r.catalog.register_listener_factory("lis_a", _ArgListener, auto_attach=True, order=10),
+                r.catalog.register_listener_factory("lis_manual", _NoArgListener, auto_attach=False, order=5),
             ),
             {"id": "pack_a", "name": "Pack A"},
         )
         reg._invoke_register(
             "pack_b",
-            lambda r: r.register_listener_factory("lis_c", _ArgListener, auto_attach=True, order=1),
+            lambda r: r.catalog.register_listener_factory("lis_c", _ArgListener, auto_attach=True, order=1),
             {"id": "pack_b", "name": "Pack B"},
         )
-        created = reg.create_listeners_for_packs(["pack_a"], project_id="p_demo", unused_kw=123)
+        created = reg.catalog.create_listeners_for_packs(["pack_a"], project_id="p_demo", unused_kw=123)
         self.assertEqual(len(created), 2)
         self.assertIsInstance(created[0], _ArgListener)
         self.assertEqual(created[0].project_id, "p_demo")
@@ -2636,14 +2623,14 @@ class KernelRegressionTests(unittest.TestCase):
         def _cli_bad(subparsers, cli_ctx):
             raise RuntimeError("broken cli hook")
 
-        reg.register_cli_hook("ok_cli", _cli_ok)
-        reg.register_cli_hook("bad_cli", _cli_bad)
+        reg.catalog.register_cli_hook("ok_cli", _cli_ok)
+        reg.catalog.register_cli_hook("bad_cli", _cli_bad)
         parser = argparse.ArgumentParser()
         sub = parser.add_subparsers(dest="cmd", required=True)
-        reg.mount_cli(sub, {"registry": reg})
+        reg.catalog.mount_cli(sub, {"registry": reg})
         parsed = parser.parse_args(["hello"])
         self.assertEqual(parsed._handler(parsed), 0)
-        self.assertTrue(any(e["source"] == "cli_hook:bad_cli" for e in reg.list_load_errors()))
+        self.assertTrue(any(e["source"] == "cli_hook:bad_cli" for e in reg.catalog.list_load_errors()))
 
         # 4. Router 扩展钩子挂载与异常隔离
         def _router_ok(api_ctx):
@@ -2656,26 +2643,26 @@ class KernelRegressionTests(unittest.TestCase):
         def _router_bad(api_ctx):
             raise RuntimeError("broken router hook")
 
-        reg.register_router_hook("ok_router", _router_ok)
-        reg.register_router_hook("bad_router", _router_bad)
+        reg.catalog.register_router_hook("ok_router", _router_ok)
+        reg.catalog.register_router_hook("bad_router", _router_bad)
         app = FastAPI()
-        reg.mount_routers(app, {"tag": "ext_v1"})
+        reg.catalog.mount_routers(app, {"tag": "ext_v1"})
         client = TestClient(app)
         resp = client.get("/api/ext/ping")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.json(), {"ok": True, "tag": "ext_v1"})
-        self.assertTrue(any(e["source"] == "router_hook:bad_router" for e in reg.list_load_errors()))
+        self.assertTrue(any(e["source"] == "router_hook:bad_router" for e in reg.catalog.list_load_errors()))
 
 
 
     def test_reporters_plugin_extensions_and_scp_residue_removed(self) -> None:
         from wirek import cli, ui_server
         from wirek.core import get_default_registry
-        from wirek.core.projects import _detect_items_kind
+        from wirek.workspace.projects import _detect_items_kind
 
         reg = get_default_registry()
-        self.assertIn("reporters_cli", reg.list_cli_hooks())
-        self.assertIn("reporters_api", reg.list_router_hooks())
+        self.assertIn("reporters_cli", reg.catalog.list_cli_hooks())
+        self.assertIn("reporters_api", reg.catalog.list_router_hooks())
 
         # cli.py 已无 SCP 硬编码命令，且 report/replay 通过 reporters_cli 钩子挂载
         parser = cli.build_parser(reg)

@@ -17,7 +17,7 @@ from pathlib import Path
 
 from wirek.core.engine import GenericEngine
 from wirek.core.registry import get_default_registry
-from wirek.core.triggers import TriggerScheduler, ensure_scheduler, get_active_scheduler
+from wirek.runtime.triggers import TriggerScheduler, ensure_scheduler, get_active_scheduler
 
 
 def _plan(flow_id: str = "producer") -> dict:

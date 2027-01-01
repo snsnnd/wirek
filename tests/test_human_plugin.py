@@ -22,7 +22,7 @@ class TestHumanPlugin(unittest.TestCase):
     def test_registry_discovers_human_without_errors(self) -> None:
         reg = PluginRegistry()
         reg.discover_package("wirek.plugins")
-        self.assertEqual(reg.list_load_errors(), [])
+        self.assertEqual(reg.catalog.list_load_errors(), [])
         self.assertTrue(reg.has_resource("human"))
         expected = {
             "human.move",

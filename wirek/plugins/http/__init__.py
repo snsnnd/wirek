@@ -547,5 +547,5 @@ def register(registry: PluginRegistry) -> None:
 
     registry.register_resource(HttpResource)
     registry.register_step(HttpRequestStep())
-    registry.register_importer(OpenApiImporter())
-    registry.register_router_hook("http_openapi_api", build_http_openapi_router)
+    registry.catalog.register_importer(OpenApiImporter())
+    registry.catalog.register_router_hook("http_openapi_api", build_http_openapi_router)

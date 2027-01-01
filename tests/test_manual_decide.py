@@ -6,7 +6,7 @@ import time
 import unittest
 
 from wirek.core.engine import GenericEngine
-from wirek.core.jobs import JobManager
+from wirek.runtime.jobs import JobManager
 from wirek.core.registry import get_default_registry
 
 

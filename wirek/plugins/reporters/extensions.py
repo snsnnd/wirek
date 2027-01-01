@@ -10,8 +10,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from ... import flow_store
-from ...core import LocalFileStorage, classify_run_status, load_project
+from ...workspace import flow_store
+from ...core import LocalFileStorage, classify_run_status
+from ...workspace import load_project
 
 
 def register_reporters_cli(subparsers: Any, cli_ctx: dict[str, Any]) -> None:

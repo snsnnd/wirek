@@ -20,7 +20,7 @@
         "persist": true,
         "readonly": false,
         "compact": true,
-        "compact_strategy": "sliding",
+        "compact_strategy": "rule",
         "keep_recent": 8
       }
     },

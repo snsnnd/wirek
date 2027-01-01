@@ -38,7 +38,6 @@ from ..context import _MISSING, _VAR_RE, CancelToken, RunContext, resolve_var_pa
 from ..contracts import ResourcePlugin, ResultListener, StepResult, record_ok
 from ..env_data import load_dataset_file, load_env_profile, merge_env_into_plan
 from ..expr import check_expr_syntax, safe_eval_expr
-from ..registry import PluginRegistry, get_default_registry
 from ..storage import compute_content_hash
 
 DEFAULT_MAX_STEPS = 500
@@ -303,32 +302,50 @@ class _GuardedVars(dict):
 
 
 class _GuardedCtx:
-    """步骤超时隔离包装器：超时后屏蔽孤儿线程副作用写入，并透传步骤级派生 CancelToken。"""
+    """超时后阻止孤儿线程继续写入 ctx.vars / 日志 / 副作用的代理。"""
 
-    def __init__(
-        self,
-        real: RunContext,
-        expired: threading.Event,
-        cancel_token: CancelToken | None = None,
-    ) -> None:
-        self._real = real
-        self._expired = expired
-        self.vars = _GuardedVars(real.vars, expired)
-        self.cancel_token = cancel_token if cancel_token is not None else real.cancel_token
-
-    def __setattr__(self, name: str, value: Any) -> None:
-        # 节点身份类属性必须写回真实上下文，否则写入观测/并发域判断会读到空值
-        if name in ("current_node_id", "current_branch") and "_real" in self.__dict__:
-            setattr(self._real, name, value)
-            return
-        super().__setattr__(name, value)
+    def __init__(self, real: RunContext, expired: threading.Event, cancel_token: CancelToken | None = None) -> None:
+        object.__setattr__(self, "_real", real)
+        object.__setattr__(self, "_expired", expired)
+        object.__setattr__(self, "vars", _GuardedVars(real.vars, expired))
+        object.__setattr__(self, "cancel_token", cancel_token if cancel_token is not None else real.cancel_token)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._real, name)
 
-    def log(self, channel: str, message: str) -> None:
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name in ("current_node_id", "current_branch"):
+            if not self._expired.is_set():
+                setattr(self._real, name, value)
+            return
+        object.__setattr__(self, name, value)
+
+    def log(self, channel: str, message: str | None = None) -> None:
         if not self._expired.is_set():
             self._real.log(channel, message)
+
+    def call(self, action: str, params: dict[str, Any] | None = None, **kwargs: Any) -> StepResult:
+        if self._expired.is_set():
+            return StepResult(ok=False, error="步骤已超时，已拦截孤儿线程的 ctx.call 调用")
+        return self._real.call(action, params, **kwargs)
+
+    def emit_event(self, name: str, payload: Any = None) -> int:
+        if self._expired.is_set():
+            return 0
+        return self._real.emit_event(name, payload)
+
+    def record_node_output(self, node_id: str, value: Any) -> None:
+        if not self._expired.is_set():
+            self._real.record_node_output(node_id, value)
+
+    def emit_stream(self, channel: str, payload: Any = None, *, kind: str = "stream", **extra: Any) -> None:
+        if not self._expired.is_set():
+            self._real.emit_stream(channel, payload, kind=kind, **extra)
+
+    def request_input(self, payload: dict[str, Any], *, timeout_s: float = 0.0) -> dict[str, Any]:
+        if self._expired.is_set():
+            return {"timed_out": True}
+        return self._real.request_input(payload, timeout_s=timeout_s)
 
 
 def _exec_with_timeout(

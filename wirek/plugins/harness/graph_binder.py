@@ -109,7 +109,7 @@ def load_skill_doc(name: str, reg: Any, root_dir: Path, project_id: str = "") ->
                 return {"name": name, "source": f"project:{project_id}", "description": "", "content": raw}
             except Exception:
                 pass
-    found = reg.get_skill(name)
+    found = reg.catalog.get_skill(name)
     if found and found.get("content"):
         return {
             "name": name,
@@ -487,7 +487,7 @@ class CapabilityGraphRuntime:
         if kind == "mcp":
             tool_name = str(params.get("tool") or "").strip()
             include_all = bool(params.get("include_all"))
-            all_mcp = self.reg.list_mcp_tools()
+            all_mcp = self.reg.catalog.list_mcp_tools()
             targets = all_mcp if include_all else [t for t in all_mcp if t.get("name") == tool_name]
             for meta in targets:
                 tname = str(meta.get("name") or "").strip()
@@ -618,7 +618,7 @@ class CapabilityGraphRuntime:
         description: str = "",
     ) -> tuple[bool, dict[str, Any]]:
         """运行时将指定子流程热挂载为当前 Agent 的原生 subflow_tool。"""
-        from wirek.flow_store import load_flow
+        from wirek.workspace.flow_store import load_flow
 
         fid = str(flow_id or "").strip()
         if not fid:
@@ -727,7 +727,7 @@ class CapabilityGraphRuntime:
         entry_key = self.active_tool_map.get(tname)
         if not entry_key or entry_key not in self.entries:
             # 检查是否直接是已注册 MCP 工具
-            mcp_meta = self.reg.get_mcp_tool(tname)
+            mcp_meta = self.reg.catalog.get_mcp_tool(tname)
             if mcp_meta and callable(mcp_meta.get("handler")):
                 try:
                     res_obj = mcp_meta["handler"](
@@ -750,7 +750,7 @@ class CapabilityGraphRuntime:
         result_obj: Any = None
         try:
             if kind == "mcp":
-                mcp_meta = self.reg.get_mcp_tool(tname)
+                mcp_meta = self.reg.catalog.get_mcp_tool(tname)
                 if not mcp_meta or not callable(mcp_meta.get("handler")):
                     result_obj = {"ok": False, "error": f"未找到 MCP 工具 `{tname}`"}
                 else:

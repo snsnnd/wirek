@@ -23,7 +23,13 @@ from wirek.core.contracts import StepPlugin, StepResult
 from wirek.core.registry import get_default_registry
 
 from .compaction import compact_context_in_place
+from wirek.sdk.helpers import badge as sdk_badge
 from wirek.sdk.views import kv_view, table_view
+
+
+def _fmt_tok(n: int) -> str:
+    n = max(0, int(n or 0))
+    return f"{n / 1000:.1f}k" if n >= 1000 else str(n)
 from .graph_binder import CapabilityGraphRuntime
 from .memory import HarnessMemoryStore, format_memories_for_context
 from .providers import resolve_llm_config
@@ -356,20 +362,23 @@ class HarnessContextStep(StepPlugin):
             },
             "compact": {
                 "type": "boolean",
-                "title": "立即执行安全压缩 (Turn 边界对齐)",
+                "title": "立即执行安全压缩（推荐直接连顶部 hook 挂压缩节点）",
                 "default": False,
+                "x_advanced": True,
             },
             "compact_strategy": {
                 "type": "string",
                 "title": "压缩策略 (留空继承环境)",
                 "enum": ["", "rule", "llm"],
                 "x_visible_when": {"compact": True},
+                "x_advanced": True,
                 "default": "",
             },
             "keep_recent": {
                 "type": "integer",
                 "title": "保留最近消息条数 (留空继承环境)",
                 "x_visible_when": {"compact": True},
+                "x_advanced": True,
             },
             # ── 高级 ──
             "context": {
@@ -506,22 +515,31 @@ class HarnessContextStep(StepPlugin):
         }
         if compact_info is not None:
             actual["compaction"] = compact_info
+        compactions_cnt = int(hctx["meta"].get("compactions") or 0)
+        est_tok = int(hctx["meta"]["estimated_tokens"] or 0)
+        ctx_badges = [
+            sdk_badge("消息", f"{len(hctx['messages'])}条"),
+            sdk_badge("Tokens", f"~{_fmt_tok(est_tok)}"),
+        ]
+        if compactions_cnt > 0:
+            ctx_badges.append(sdk_badge("压缩", f"{compactions_cnt}次", tone="warn"))
         return StepResult(
             ok=True,
             duration_ms=dur,
             next_port="out",
             actual=actual,
             output_var=hctx,
+            meta={"badges": ctx_badges},
             views=[
                 kv_view(
                     {
                         "session_id": hctx["session_id"],
                         "messages": len(hctx["messages"]),
-                        "tools": len(hctx["capabilities"].get("active_tools") or []),
-                        "estimated_tokens": hctx["meta"]["estimated_tokens"],
+                        "estimated_tokens": est_tok,
+                        "compactions": compactions_cnt,
                         "persisted": bool(should_persist),
                     },
-                    title="Harness 会话上下文",
+                    title="会话上下文摘要",
                 )
             ],
         )
@@ -807,6 +825,7 @@ class HarnessMemoryStep(StepPlugin):
     lane = "agent"
     color = "#0f766e"
     ports = ["out"]
+    top_ports = ["hook"]
     description = (
         "跨会话长期记忆节点：落盘在项目 .harness/memory.sqlite3，支持按关键词/标签检索（recall）、"
         "写入/覆盖（store）、列举（list）与删除（delete）。既可横向放进流程（自动注入上下文），"
@@ -881,31 +900,120 @@ class HarnessMemoryStep(StepPlugin):
 
         try:
             if mode == "store":
+                write_content = str(params.get("content") or "")
+                write_key = str(params.get("key") or "")
+                write_tags = tags
+                write_imp = float(params.get("importance") or 1.0)
+                dedup_th = float(params.get("dedup_threshold") or 0.0)
+
+                # 若当前 harness.memory 节点自身的 `hook` 端口挂载了写入策略节点，先执行策略过滤/提炼
+                cur_nid = str(getattr(ctx, "current_node_id", "") or "")
+                plan_graph = getattr(ctx, "graph", None) if ctx is not None else None
+                if not (isinstance(plan_graph, dict) and plan_graph.get("nodes")) and isinstance(vars_map, dict):
+                    plan_graph = vars_map.get("_current_plan") or vars_map.get("_harness_plan_graph")
+                if cur_nid and isinstance(plan_graph, dict) and plan_graph.get("nodes"):
+                    from .hooks import execute_hook_chain, resolve_hook_spec
+                    raw_nodes = plan_graph.get("nodes")
+                    if isinstance(raw_nodes, dict):
+                        node_map = {str(k): v for k, v in raw_nodes.items() if isinstance(v, dict)}
+                        p_edges = list(plan_graph.get("edges") or [])
+                    else:
+                        from wirek.core.engine import normalize_graph
+                        p_nodes, p_edges = normalize_graph(plan_graph)
+                        node_map = {str(n.get("id") or ""): n for n in p_nodes if isinstance(n, dict)}
+                    hook_chain = []
+                    for ed in p_edges:
+                        if not isinstance(ed, dict):
+                            continue
+                        if str(ed.get("from") or "") == cur_nid and str(ed.get("port") or "") == "hook":
+                            tid = str(ed.get("to") or "")
+                            tnd = node_map.get(tid)
+                            if tnd:
+                                spec = resolve_hook_spec(tnd, ed)
+                                hook_chain.append({
+                                    "node_id": tid,
+                                    "action": str(tnd.get("action") or ""),
+                                    "params": spec["params"],
+                                    "event": "before_memory_write",
+                                    "match_tools": [],
+                                })
+                    if hook_chain:
+                        reg = getattr(ctx, "registry", None) or get_default_registry(auto_discover=True, root_dir=root_dir)
+                        allowed, reason, patch = execute_hook_chain(
+                            hook_chain,
+                            "before_memory_write",
+                            {
+                                "hook_event": "before_memory_write",
+                                "hook_memory_namespace": namespace,
+                                "hook_memory_content": write_content,
+                                "hook_memory_key": write_key,
+                                "hook_memory_tags": write_tags,
+                                "hook_memory_importance": write_imp,
+                                "memory_namespace": namespace,
+                                "memory_content": write_content,
+                                "memory_key": write_key,
+                                "memory_tags": write_tags,
+                                "memory_importance": write_imp,
+                            },
+                            ctx=ctx,
+                            reg=reg,
+                            root_dir=root_dir,
+                            project_id=project_id,
+                            emit_progress=lambda *_a, **_kw: None,
+                        )
+                        if not allowed:
+                            dur = int((time.monotonic() - t0) * 1000)
+                            skip_out = {
+                                "stored": False,
+                                "skipped_by_policy": True,
+                                "reason": reason or "rejected_by_memory_policy",
+                                "namespace": namespace,
+                            }
+                            return StepResult(
+                                ok=True,
+                                duration_ms=dur,
+                                next_port="out",
+                                actual=skip_out,
+                                output_var=skip_out,
+                                meta={"badges": [sdk_badge("记忆", "策略跳过", tone="warn")]},
+                                views=[kv_view(skip_out, title="记忆写入已被策略跳过")],
+                            )
+                        if isinstance(patch, dict):
+                            if "content" in patch and str(patch["content"]).strip():
+                                write_content = str(patch["content"]).strip()
+                            if "key" in patch:
+                                write_key = str(patch["key"] or "")
+                            if "tags" in patch:
+                                write_tags = patch["tags"]
+                            if "importance" in patch:
+                                write_imp = float(patch["importance"])
+
                 item = store.store(
-                    str(params.get("content") or ""),
+                    write_content,
                     namespace=namespace,
-                    key=str(params.get("key") or ""),
-                    tags=tags,
-                    importance=float(params.get("importance") or 1.0),
+                    key=write_key,
+                    tags=write_tags,
+                    importance=write_imp,
+                    dedup_threshold=dedup_th,
                 )
                 dur = int((time.monotonic() - t0) * 1000)
+                st_label = "已合并" if item.get("deduped") else ("已更新" if item.get("updated") else "已写入")
                 return StepResult(
                     ok=True,
                     duration_ms=dur,
                     next_port="out",
                     actual=item,
                     output_var=item,
+                    meta={"badges": [sdk_badge("记忆", st_label, tone="ok")]},
                     views=[
                         kv_view(
                             {
-                                "id": item["id"],
-                                "namespace": item["namespace"],
-                                "key": item["key"] or "-",
+                                "key": item["key"] or item["id"],
                                 "tags": ", ".join(item["tags"]) or "-",
-                                "action": "updated" if item.get("updated") else "created",
+                                "status": st_label,
                                 "content": item["content"],
                             },
-                            title="已写入长期记忆",
+                            title=f"长期记忆（{st_label}）",
                         )
                     ],
                 )
@@ -924,6 +1032,7 @@ class HarnessMemoryStep(StepPlugin):
                     next_port="out",
                     actual=out,
                     output_var=out,
+                    meta={"badges": [sdk_badge("记忆", "已删除" if deleted else "未找到", tone="ok" if deleted else "neutral")]},
                     views=[kv_view(out, title="删除长期记忆")],
                 )
 
@@ -951,6 +1060,7 @@ class HarnessMemoryStep(StepPlugin):
                     next_port="out",
                     actual=out,
                     output_var=items,
+                    meta={"badges": [sdk_badge("记忆", f"{len(items)}条")]},
                     views=[table_view(rows, title=f"长期记忆列表 ({len(items)})")],
                 )
 
@@ -1009,8 +1119,202 @@ class HarnessMemoryStep(StepPlugin):
                 next_port="out",
                 actual=actual,
                 output_var=hctx if hctx is not None else items,
+                meta={"badges": [sdk_badge("命中", f"{len(items)}条", tone="ok" if items else "neutral")]},
                 views=[table_view(rows, title=f"命中长期记忆 ({len(items)})")],
             )
         except Exception as exc:
             dur = int((time.monotonic() - t0) * 1000)
             return StepResult(ok=False, duration_ms=dur, next_port="out", error=str(exc))
+
+
+class HarnessMemoryPolicyStep(StepPlugin):
+    action = "harness.memory_policy"
+    label = "记忆写入策略"
+    group = "Agent Harness"
+    lane = "agent"
+    color = "#0d9488"
+    ports = ["out"]
+    description = (
+        "挂在「长期记忆 (harness.memory)」顶部 hook 口的写入策略节点："
+        "自动过滤低价值短句/寒暄噪音、规范化文本并补充标签，也可选调轻量模型提炼为可复用结论后再落盘"
+    )
+
+    params_schema = {
+        "type": "object",
+        "properties": {
+            "strategy": {
+                "type": "string",
+                "title": "清洗策略",
+                "enum": ["rule", "llm"],
+                "default": "rule",
+            },
+            "min_chars": {
+                "type": "integer",
+                "title": "最短保留字数（低于此长度跳过写入）",
+                "default": 12,
+                "minimum": 0,
+            },
+            "drop_patterns": {
+                "type": "string",
+                "title": "噪音拦截词（逗号分隔，命中则跳过写入）",
+                "default": "好的,收到,谢谢,明白,ok,thanks,哈哈",
+            },
+            "auto_tags": {
+                "type": "string",
+                "title": "自动补充标签（逗号分隔，可选）",
+                "default": "",
+            },
+            "max_chars": {
+                "type": "integer",
+                "title": "单条记忆最大字符数",
+                "default": 800,
+                "minimum": 50,
+                "x_advanced": True,
+            },
+            "distill_prompt": {
+                "type": "string",
+                "title": "模型提炼提示词（strategy=llm 时生效）",
+                "default": "请将下面内容提炼为 1~2 句简洁、可跨会话复用的事实或规则；若纯属寒暄无复用价值请只回复 SKIP：",
+                "x_advanced": True,
+            },
+            "provider": {
+                "type": "string",
+                "title": "提炼模型 Provider（留空继承环境）",
+                "default": "",
+                "x_advanced": True,
+            },
+            "model": {
+                "type": "string",
+                "title": "提炼模型名称（留空继承环境）",
+                "default": "",
+                "x_advanced": True,
+            },
+        },
+    }
+
+    def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
+        t0 = time.monotonic()
+        vars_map = getattr(ctx, "vars", None) if ctx is not None else None
+        raw_content = str(
+            (vars_map.get("hook_memory_content") if isinstance(vars_map, dict) else "")
+            or (vars_map.get("memory_content") if isinstance(vars_map, dict) else "")
+            or params.get("content")
+            or ""
+        ).strip()
+        raw_tags = (
+            vars_map.get("hook_memory_tags")
+            if isinstance(vars_map, dict) and vars_map.get("hook_memory_tags") is not None
+            else (vars_map.get("memory_tags") if isinstance(vars_map, dict) else None)
+        )
+        if isinstance(raw_tags, str):
+            tag_list = [t.strip() for t in raw_tags.split(",") if t.strip()]
+        elif isinstance(raw_tags, (list, tuple, set)):
+            tag_list = [str(t).strip() for t in raw_tags if str(t).strip()]
+        else:
+            tag_list = []
+
+        # 规范化空白
+        cleaned = " ".join(raw_content.split())
+        min_chars = max(0, int(params.get("min_chars") if params.get("min_chars") is not None else 12))
+        max_chars = max(50, int(params.get("max_chars") or 800))
+        drop_raw = str(params.get("drop_patterns") if params.get("drop_patterns") is not None else "好的,收到,谢谢,明白,ok,thanks,哈哈")
+        drop_terms = [x.strip().lower() for x in drop_raw.replace("，", ",").split(",") if x.strip()]
+
+        if not cleaned or len(cleaned) < min_chars:
+            reason = f"内容过短（{len(cleaned)} < {min_chars} 字），跳过写入"
+            out = {"action": "reject", "reason": reason}
+            return StepResult(
+                ok=True,
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                next_port="out",
+                actual=out,
+                output_var=out,
+                meta={"badges": [sdk_badge("策略", "已过滤", tone="warn")]},
+                views=[kv_view(out, title="记忆写入策略（拦截）")],
+            )
+
+        low = cleaned.lower()
+        for term in drop_terms:
+            if low == term or (len(cleaned) <= 24 and term in low):
+                reason = f"命中噪音拦截词「{term}」，跳过写入"
+                out = {"action": "reject", "reason": reason}
+                return StepResult(
+                    ok=True,
+                    duration_ms=int((time.monotonic() - t0) * 1000),
+                    next_port="out",
+                    actual=out,
+                    output_var=out,
+                    meta={"badges": [sdk_badge("策略", "已过滤", tone="warn")]},
+                    views=[kv_view(out, title="记忆写入策略（拦截）")],
+                )
+
+        strategy = str(params.get("strategy") or "rule").strip().lower()
+        distilled = False
+        if strategy == "llm":
+            try:
+                from .providers import call_provider
+                from .state import empty_context
+
+                cfg = resolve_llm_config(ctx, params, role="summary")
+                if cfg.get("api_key") or cfg.get("provider") in ("ollama", "mock"):
+                    prompt_prefix = str(
+                        params.get("distill_prompt")
+                        or "请将下面内容提炼为 1~2 句简洁、可跨会话复用的事实或规则；若纯属寒暄无复用价值请只回复 SKIP："
+                    ).strip()
+                    tmp_ctx = empty_context("你是长期记忆提炼器，只输出精炼结果或 SKIP。")
+                    tmp_ctx["messages"].append({"role": "user", "content": f"{prompt_prefix}\n\n{cleaned}"})
+                    turn = call_provider(
+                        provider=cfg["provider"],
+                        model=cfg["model"],
+                        hctx=tmp_ctx,
+                        tools=[],
+                        api_key=cfg["api_key"],
+                        base_url=cfg["base_url"],
+                        temperature=0.1,
+                        max_tokens=256,
+                        timeout_s=30.0,
+                        stream=False,
+                    )
+                    cand = str(getattr(turn, "text", "") or "").strip()
+                    if cand.upper() == "SKIP":
+                        out = {"action": "reject", "reason": "模型判定无长期复用价值 (SKIP)"}
+                        return StepResult(
+                            ok=True,
+                            duration_ms=int((time.monotonic() - t0) * 1000),
+                            next_port="out",
+                            actual=out,
+                            output_var=out,
+                            meta={"badges": [sdk_badge("策略", "已过滤", tone="warn")]},
+                            views=[kv_view(out, title="记忆写入策略（拦截）")],
+                        )
+                    if cand:
+                        cleaned = cand
+                        distilled = True
+            except Exception:
+                # 模型不可用时优雅降级为 rule 清洗
+                pass
+
+        if len(cleaned) > max_chars:
+            cleaned = cleaned[:max_chars].rstrip() + "…"
+
+        auto_tags_raw = str(params.get("auto_tags") or "").replace("，", ",")
+        for at in (x.strip() for x in auto_tags_raw.split(",") if x.strip()):
+            if at not in tag_list:
+                tag_list.append(at)
+
+        out_ok = {
+            "action": "allow",
+            "content": cleaned,
+            "tags": tag_list,
+            "distilled": distilled,
+        }
+        badge_val = "已提炼" if distilled else "已放行"
+        return StepResult(
+            ok=True,
+            duration_ms=int((time.monotonic() - t0) * 1000),
+            next_port="out",
+            actual=out_ok,
+            output_var=out_ok,
+            meta={"badges": [sdk_badge("策略", badge_val, tone="ok")]},
+            views=[kv_view({"status": badge_val, "tags": ", ".join(tag_list) or "-", "content": cleaned}, title=f"记忆写入策略（{badge_val}）")],
+        )

@@ -10,16 +10,16 @@ from pathlib import Path
 
 import yaml
 
-from wirek.core.bundle import (
+from wirek.workspace.bundle import (
     export_flow_bundle,
     import_flow_bundle,
     install_plugin,
     uninstall_plugin,
 )
 from wirek.core.engine import GenericEngine
-from wirek.core.projects import save_env, save_project
+from wirek.workspace.projects import save_env, save_project
 from wirek.core.registry import PluginRegistry
-from wirek.flow_store import save_flow
+from wirek.workspace.flow_store import save_flow
 from wirek.plugins import control, harness, logic, testing, workspace
 
 

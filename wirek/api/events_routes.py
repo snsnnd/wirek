@@ -10,8 +10,9 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 
-from .. import flow_store
-from ..core import get_default_registry, load_project, project_subdir
+from ..workspace import flow_store
+from ..core import get_default_registry
+from ..workspace import load_project, project_subdir
 from .deps import get_root
 
 router = APIRouter()
@@ -51,7 +52,7 @@ def _project_fs_snapshot(root_dir: Path, project_id: str) -> dict[str, tuple[int
         enabled_set = set(load_project(root_dir, project_id).get("enabled_plugins") or [])
     except Exception:
         enabled_set = None
-    for wd in get_default_registry().list_watch_dirs(enabled_plugins=enabled_set):
+    for wd in get_default_registry().catalog.list_watch_dirs(enabled_plugins=enabled_set):
         rel = str(wd.get("rel_path") or "").strip()
         pattern = str(wd.get("glob") or "*").strip() or "*"
         if not rel:

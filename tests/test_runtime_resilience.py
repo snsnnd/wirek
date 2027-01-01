@@ -10,17 +10,8 @@ import time
 import unittest
 from pathlib import Path
 
-from wirek.core import (
-    CancelToken,
-    GenericEngine,
-    JobManager,
-    PluginRegistry,
-    ResourcePlugin,
-    RuntimeStore,
-    StepPlugin,
-    StepResult,
-    run_subprocess_managed,
-)
+from wirek.core import CancelToken, GenericEngine, PluginRegistry, ResourcePlugin, StepPlugin, StepResult, run_subprocess_managed
+from wirek.runtime import JobManager, RuntimeStore
 from wirek.sdk import ok
 
 

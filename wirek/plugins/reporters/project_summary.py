@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from ...core import classify_run_status
-from ...flow_store import DEFAULT_CATEGORY_ORDER
+from ...workspace.flow_store import DEFAULT_CATEGORY_ORDER
 
 CAT_ORDER = list(DEFAULT_CATEGORY_ORDER)
 _status_cls = classify_run_status

@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from wirek.core.mcp_server import WirekMCPServer
+from wirek.adapters.mcp_server import WirekMCPServer
 from wirek.core.registry import PluginRegistry
 
 
@@ -35,7 +35,7 @@ class TestPluginSkillsAndMcp(unittest.TestCase):
                 "def _echo_tool(args, mcp_ctx):\n"
                 '    return {"ok": True, "device": args.get("device"), "has_engine": mcp_ctx.get("engine") is not None}\n'
                 "def register(registry):\n"
-                "    registry.register_mcp_tool(\n"
+                "    registry.catalog.register_mcp_tool(\n"
                 '        "fake_hw_ping",\n'
                 '        "Ping a fake_hw device",\n'
                 '        {"type": "object", "properties": {"device": {"type": "string"}}, "required": ["device"]},\n'
@@ -47,7 +47,7 @@ class TestPluginSkillsAndMcp(unittest.TestCase):
             reg = PluginRegistry()
             reg.discover_directory(plug_root)
             try:
-                packs = {p["id"]: p for p in reg.list_packs()}
+                packs = {p["id"]: p for p in reg.catalog.list_packs()}
                 self.assertIn("fake_hw", packs)
                 self.assertIn("fake-hw-usage", packs["fake_hw"]["skill_ids"])
                 self.assertIn("fake_hw_ping", packs["fake_hw"]["mcp_tool_ids"])

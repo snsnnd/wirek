@@ -7,16 +7,9 @@ from typing import Any
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import Response
 
-from .. import flow_store
-from ..core import (
-    GenericEngine,
-    annotate_plugins_meta,
-    find_plan_template_vars,
-    get_default_registry,
-    load_env,
-    normalize_enabled_plugins,
-    plan_used_packs,
-)
+from ..workspace import flow_store
+from ..core import GenericEngine, get_default_registry
+from ..workspace import annotate_plugins_meta, find_plan_template_vars, load_env, normalize_enabled_plugins, plan_used_packs
 from .deps import (
     RunFlowReq,
     RunPlanReq,
@@ -42,7 +35,7 @@ def api_validate_plan(req: RunPlanReq):
     warnings = list(chk.get("warnings") or [])
 
     # 检查项目插件开关
-    proj_packs = proj_reg.list_packs()
+    proj_packs = proj_reg.catalog.list_packs()
     used_packs = plan_used_packs(req.plan, packs=proj_packs)
     raw_enabled = safe_project_enabled(pid)
     enabled = normalize_enabled_plugins(raw_enabled, packs=proj_packs) if raw_enabled is not None else None
@@ -104,15 +97,15 @@ def api_flow_meta(project_id: str = ""):
     enabled = safe_project_enabled(project_id) if project_id else None
     meta = annotate_plugins_meta(desc, enabled_plugins=enabled)
     atoms = [*meta["steps"], *[{**b, "pack_id": "control", "enabled": True} for b in flow_store.BUILTIN_NODE_SPECS]]
-    merged_port_labels = {**flow_store.PORT_LABELS, **reg.get_port_labels()}
+    merged_port_labels = {**flow_store.PORT_LABELS, **reg.catalog.get_port_labels()}
     from ..core.env_data import list_dataset_extensions
     from ..sdk.charts import list_chart_types
     return {
         "atoms": atoms,
         "port_labels": merged_port_labels,
-        "port_specs": reg.get_port_specs(),
-        "view_types": reg.list_view_types(),
-        "prompt_types": reg.list_prompt_types(),
+        "port_specs": reg.catalog.get_port_specs(),
+        "view_types": reg.catalog.list_view_types(),
+        "prompt_types": reg.catalog.list_prompt_types(),
         "chart_types": list_chart_types(),
         "dataset_extensions": list_dataset_extensions(),
         "packs": meta["packs"],
@@ -177,7 +170,7 @@ def api_flow_run(req: RunFlowReq):
 
 @router.get("/api/flow/export/{fid:path}")
 def api_flow_export_bundle(fid: str, project_id: str = "hub"):
-    from ..core.bundle import export_flow_bundle
+    from ..workspace.bundle import export_flow_bundle
 
     try:
         raw_bytes, manifest = export_flow_bundle(fid, project_id=project_id, root_dir=get_root())
@@ -200,7 +193,7 @@ async def api_flow_import_bundle(
     env: str = "",
     overwrite: bool = True,
 ):
-    from ..core.bundle import import_flow_bundle
+    from ..workspace.bundle import import_flow_bundle
 
     try:
         raw_bytes = await file.read()

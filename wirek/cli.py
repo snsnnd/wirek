@@ -18,8 +18,9 @@ from typing import Any
 
 import yaml
 
-from . import flow_store
-from .core import GenericEngine, LocalFileStorage, build_project_registry, classify_run_status, default_root_dir, get_default_registry, load_project
+from .workspace import flow_store
+from .core import GenericEngine, LocalFileStorage, classify_run_status, default_root_dir, get_default_registry
+from .workspace import build_project_registry, load_project
 
 ROOT_DIR = default_root_dir()
 
@@ -127,7 +128,7 @@ def build_parser(registry: Any | None = None) -> argparse.ArgumentParser:
 
     # 插件扩展 CLI 子命令（如 reporters 的 report/replay、外部硬件插件的专用命令等）
     reg = registry if registry is not None else get_default_registry()
-    reg.mount_cli(
+    reg.catalog.mount_cli(
         sub,
         {
             "registry": reg,
@@ -161,7 +162,7 @@ def main() -> None:
                 _emit({"command_name": "plugin list", "exit_code": 0, **eff_reg.describe_all()}, as_json)
                 sys.exit(0)
             if args.plg_action == "packs":
-                _emit({"command_name": "plugin packs", "exit_code": 0, "packs": reg.list_packs()}, as_json)
+                _emit({"command_name": "plugin packs", "exit_code": 0, "packs": reg.catalog.list_packs()}, as_json)
                 sys.exit(0)
             if args.plg_action == "new":
                 from .sdk.scaffold import PLUGIN_NAMING_GUIDELINES, create_plugin_scaffold
@@ -185,7 +186,7 @@ def main() -> None:
                 _emit({"command_name": "plugin check", "exit_code": code, **chk}, as_json)
                 sys.exit(code)
             if args.plg_action == "install":
-                from .core.bundle import install_plugin
+                from .workspace.bundle import install_plugin
                 target_parent = Path(args.dir) if args.dir else None
                 confirm = bool(args.yes)
                 if not confirm and not as_json and sys.stdin.isatty():
@@ -214,7 +215,7 @@ def main() -> None:
                 _emit({"command_name": "plugin install", "exit_code": code, **res}, as_json)
                 sys.exit(code)
             if args.plg_action == "uninstall":
-                from .core.bundle import uninstall_plugin
+                from .workspace.bundle import uninstall_plugin
                 target_parent = Path(args.dir) if args.dir else None
                 res = uninstall_plugin(args.pack_id, root_dir=ROOT_DIR, target_parent=target_parent)
                 code = 0 if res.get("ok") else 1
@@ -240,7 +241,7 @@ def main() -> None:
                 enabled_packs = load_project(ROOT_DIR, plan_pid).get("enabled_plugins")
             except FileNotFoundError:
                 enabled_packs = None
-            listeners = proj_reg.create_listeners_for_packs(enabled_packs, storage=st, project_id=plan_pid)
+            listeners = proj_reg.catalog.create_listeners_for_packs(enabled_packs, storage=st, project_id=plan_pid)
             res = engine.run(
                 plan,
                 listeners=listeners,
@@ -262,7 +263,7 @@ def main() -> None:
             sys.exit(code)
 
         if args.cmd == "mcp":
-            from .core.mcp_server import main as mcp_main
+            from .adapters.mcp_server import main as mcp_main
             mcp_main()
             sys.exit(0)
 
@@ -275,14 +276,14 @@ def main() -> None:
                 _emit({"command_name": "flow list", "exit_code": 0, "project_id": pid, "count": len(flows), "flows": flows}, as_json)
                 sys.exit(0)
             if args.action == "export":
-                from .core.bundle import export_flow_bundle
+                from .workspace.bundle import export_flow_bundle
                 fid = Path(args.file).stem if args.file.endswith(".yaml") else args.file
                 out_file = Path(args.out) if args.out else Path(f"{fid.replace('/', '_')}.wirek.zip")
                 _, manifest = export_flow_bundle(fid, project_id=pid, root_dir=ROOT_DIR, out_path=out_file)
                 _emit({"command_name": "flow export", "exit_code": 0, "ok": True, **manifest}, as_json)
                 sys.exit(0)
             if args.action == "import":
-                from .core.bundle import import_flow_bundle
+                from .workspace.bundle import import_flow_bundle
                 bpath = Path(args.bundle)
                 if not bpath.is_file():
                     raise FileNotFoundError(f"找不到分享包文件: {args.bundle}")
@@ -313,7 +314,7 @@ def main() -> None:
                 enabled_packs = load_project(ROOT_DIR, pid).get("enabled_plugins")
             except FileNotFoundError:
                 enabled_packs = None
-            listeners = proj_reg.create_listeners_for_packs(enabled_packs, storage=st, project_id=pid)
+            listeners = proj_reg.catalog.create_listeners_for_packs(enabled_packs, storage=st, project_id=pid)
             res_fl = engine.run(
                 plan,
                 resources_config=res_override,

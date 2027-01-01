@@ -104,7 +104,7 @@ class {pid.title().replace("_", "")}ExternalStep(SubprocessStepPlugin):
 
 
 def register(registry: PluginRegistry) -> None:
-    registry.register_pack(PLUGIN_PACK)
+    registry.catalog.register_pack(PLUGIN_PACK)
     registry.register_step({pid.title().replace("_", "")}ExternalStep())
 '''
         worker_code = '''#!/usr/bin/env python3
@@ -194,7 +194,7 @@ class {cls_name}(StepPlugin):
 
 
 def register(registry: PluginRegistry) -> None:
-    registry.register_pack(PLUGIN_PACK)
+    registry.catalog.register_pack(PLUGIN_PACK)
     registry.register_step({cls_name}())
 '''
 
@@ -267,8 +267,8 @@ def check_plugin_pack(pack_dir: Path) -> dict[str, Any]:
         errors.append(f"执行 register(registry) 异常: {exc}")
         return {"ok": False, "errors": errors, "warnings": warnings, "actions": []}
 
-    if not tmp_reg.list_packs():
-        warnings.append("register() 未注册 PluginPack（建议调用 registry.register_pack(PLUGIN_PACK)）")
+    if not tmp_reg.catalog.list_packs():
+        warnings.append("register() 未注册 PluginPack（建议调用 registry.catalog.register_pack(PLUGIN_PACK)）")
 
     for act, step in tmp_reg._steps.items():
         discovered_actions.append(act)
@@ -295,7 +295,7 @@ def check_plugin_pack(pack_dir: Path) -> dict[str, Any]:
             )
         normalized_actions.setdefault(safe_name, act)
 
-    for tname, meta in sorted(tmp_reg._mcp_tools.items()):
+    for tname, meta in sorted(tmp_reg.catalog._mcp_tools.items()):
         if not _LLM_TOOL_NAME_RE.match(str(tname)):
             warnings.append(
                 f"MCP 工具名 '{tname}' 不符合模型函数名规范 ^[A-Za-z0-9_-]{{1,64}}$（建议 <pack>_<verb>，不要使用点号/空格/中文）"
@@ -327,7 +327,7 @@ def check_plugin_pack(pack_dir: Path) -> dict[str, Any]:
     return {
         "ok": len(errors) == 0,
         "pack_dir": str(pack_dir),
-        "packs": [p["id"] for p in tmp_reg.list_packs()],
+        "packs": [p["id"] for p in tmp_reg.catalog.list_packs()],
         "actions": discovered_actions,
         "errors": errors,
         "warnings": warnings,

@@ -16,7 +16,7 @@ from .graph import (
     _GuardedVars,
     normalize_graph,
 )
-from .runner import EXTERNAL_ORIGINS, RUN_ORIGINS, GenericEngine, normalize_run_origin
+from .runner import EXTERNAL_ORIGINS, RUN_ORIGINS, GenericEngine, normalize_run_origin, register_run_end_hook, unregister_run_end_hook
 from .validator import validate_plan_graph
 
 __all__ = [
@@ -24,9 +24,11 @@ __all__ = [
     "DEFAULT_MAX_PARALLEL_WORKERS",
     "DEFAULT_MAX_STEPS",
     "EXTERNAL_ORIGINS",
-    "GenericEngine",
     "RUN_ORIGINS",
-    "normalize_graph",
+    "GenericEngine",
     "normalize_run_origin",
+    "register_run_end_hook",
+    "unregister_run_end_hook",
+    "normalize_graph",
     "validate_plan_graph",
 ]

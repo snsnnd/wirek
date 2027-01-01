@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""项目级接口库 CRUD（wirek.core.projects.interfaces）。"""
+"""项目级接口库 CRUD（wirek.workspace.projects.interfaces）。"""
 from __future__ import annotations
 
 import json

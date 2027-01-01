@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from wirek import flow_store
+from wirek.workspace import flow_store
 from wirek.core.engine import GenericEngine
 from wirek.core.registry import PluginRegistry, get_default_registry
 

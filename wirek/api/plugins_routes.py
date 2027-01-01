@@ -7,15 +7,9 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
-from .. import flow_store
-from ..core import (
-    list_projects,
-    annotate_plugins_meta,
-    get_default_registry,
-    load_plugin_dirs,
-    reload_default_registry,
-    save_plugin_dirs,
-)
+from ..workspace import flow_store
+from ..core import get_default_registry, load_plugin_dirs, reload_default_registry, save_plugin_dirs
+from ..workspace import list_projects, annotate_plugins_meta
 from .deps import (
     PluginDirsReq,
     get_project_registry,
@@ -29,7 +23,7 @@ router = APIRouter()
 @router.get("/api/health")
 def api_health():
     reg = get_default_registry()
-    errs = reg.list_load_errors()
+    errs = reg.catalog.list_load_errors()
     conflicts = reg.step_conflicts()
     return {
         "ok": len(errs) == 0,
@@ -112,7 +106,7 @@ def api_plugin_examples(action: str, project_id: str = "hub", limit: int = 3):
 @router.get("/api/plugins/skills")
 def api_list_plugin_skills(project_id: str = "", include_core: bool = False):
     reg = get_project_registry(project_id) if project_id else get_default_registry(root_dir=get_root())
-    skills = list(reg.list_skills())
+    skills = list(reg.catalog.list_skills())
     if include_core:
         seen = {str(s.get("name", "")) for s in skills}
         core_dir = get_root() / ".agents" / "skills"
@@ -143,7 +137,7 @@ def api_list_plugin_skills(project_id: str = "", include_core: bool = False):
                 })
     return {
         "skills": skills,
-        "mcp_tools": reg.list_mcp_tools(),
+        "mcp_tools": reg.catalog.list_mcp_tools(),
     }
 
 
@@ -151,7 +145,7 @@ def api_list_plugin_skills(project_id: str = "", include_core: bool = False):
 @router.get("/api/plugins/skills/{skill_name}")
 def api_get_plugin_skill(skill_name: str, project_id: str = ""):
     reg = get_project_registry(project_id) if project_id else get_default_registry(root_dir=get_root())
-    found = reg.get_skill(skill_name)
+    found = reg.catalog.get_skill(skill_name)
     if found is None:
         raise HTTPException(404, f"未找到插件 Skill: {skill_name}")
     return found
@@ -175,7 +169,7 @@ def api_save_plugin_dirs(req: PluginDirsReq):
     return {
         "ok": True,
         "dirs": saved,
-        "packs_count": len(reg.list_packs()),
+        "packs_count": len(reg.catalog.list_packs()),
         "steps_count": len(reg._steps),
         "load_errors": list(getattr(reg, "_load_errors", [])),
     }
@@ -188,7 +182,7 @@ def api_reload_plugins():
     return {
         "ok": True,
         "dirs": load_plugin_dirs(get_root()),
-        "packs_count": len(reg.list_packs()),
+        "packs_count": len(reg.catalog.list_packs()),
         "steps_count": len(reg._steps),
         "load_errors": list(getattr(reg, "_load_errors", [])),
     }

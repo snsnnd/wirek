@@ -17,8 +17,9 @@ from dataclasses import dataclass, field
 from typing import Any, Iterator
 from urllib.parse import quote
 
-from .context import CancelToken
-from .contracts import ResultListener
+from ..core.context import CancelToken
+from ..core.contracts import InputHandler
+from ..core.contracts import ResultListener
 from pathlib import Path
 from .runtime_db import RuntimeStore
 
@@ -141,11 +142,9 @@ class JobManager:
         run_kwargs.setdefault("origin", "job")
         tok = run_kwargs["cancel_token"]
         st.cancel_token = tok
-        setattr(
-            tok,
-            "_request_input",
-            lambda payload, timeout_s=0.0: self.request_input(job_id, payload, timeout_s=timeout_s),
-        )
+        _ih: InputHandler = lambda payload, timeout_s=0.0: self.request_input(job_id, payload, timeout_s=timeout_s)
+        run_kwargs.setdefault("input_handler", _ih)
+        setattr(tok, "_request_input", _ih)
 
         def _append_event(ev: dict[str, Any]) -> None:
             with st.cond:

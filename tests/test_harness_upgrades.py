@@ -257,7 +257,7 @@ class TestHarnessUpgrades(unittest.TestCase):
             self.assertTrue(r_stop.actual["stopped"])
 
     def test_mcp_run_plan_guardrails_depth_readonly_compact(self) -> None:
-        from wirek.core import mcp_server as ms
+        from wirek.adapters import mcp_server as ms
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

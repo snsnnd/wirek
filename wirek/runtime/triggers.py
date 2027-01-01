@@ -403,10 +403,10 @@ class TriggerScheduler:
             return True
 
     def _default_run_trigger(self, trig: dict[str, Any]) -> dict[str, Any]:
-        from ..flow_store import load_flow
-        from .engine import GenericEngine
-        from .projects import build_project_registry
-        from .registry import get_default_registry
+        from ..workspace.flow_store import load_flow
+        from ..core.engine import GenericEngine
+        from ..workspace.projects import build_project_registry
+        from ..core.registry import get_default_registry
 
         pid = trig["project_id"]
         fid = trig["flow_id"]
@@ -592,16 +592,46 @@ def _root_key(root_dir: Path | str) -> str:
         return str(root_dir)
 
 
+def _on_engine_run_end(event: dict[str, Any]) -> None:
+    from ..core.engine import EXTERNAL_ORIGINS
+    root_dir = event.get("root_dir")
+    plan_id = event.get("plan_id")
+    origin = str(event.get("origin") or "api")
+    if not root_dir or not plan_id or origin not in EXTERNAL_ORIGINS:
+        return
+    summary = event.get("summary") or {}
+    payload = {
+        "run_id": event.get("run_id", ""),
+        "project_id": event.get("project_id", "default"),
+        "flow_id": str(plan_id),
+        "ok": bool(summary.get("ok", False)),
+        "exec_status": summary.get("exec_status", ""),
+        "pass_rate": summary.get("pass_rate", 0.0),
+        "duration_ms": summary.get("duration_ms", 0.0),
+    }
+    pid = str(payload["project_id"])
+    emit_trigger_event(root_dir, f"flow_done:{plan_id}", payload, project_id=pid)
+    if payload["ok"]:
+        emit_trigger_event(root_dir, f"flow_ok:{plan_id}", payload, project_id=pid)
+    else:
+        emit_trigger_event(root_dir, f"flow_fail:{plan_id}", payload, project_id=pid)
+
+
 def _register_scheduler(root_dir: Path, scheduler: TriggerScheduler) -> None:
+    from ..core.engine import register_run_end_hook
     with _SCHED_LOCK:
         _ACTIVE_SCHEDULERS[_root_key(root_dir)] = scheduler
+        register_run_end_hook("trigger_events", _on_engine_run_end)
 
 
 def _unregister_scheduler(root_dir: Path, scheduler: TriggerScheduler) -> None:
+    from ..core.engine import unregister_run_end_hook
     key = _root_key(root_dir)
     with _SCHED_LOCK:
         if _ACTIVE_SCHEDULERS.get(key) is scheduler:
             _ACTIVE_SCHEDULERS.pop(key, None)
+        if not _ACTIVE_SCHEDULERS:
+            unregister_run_end_hook("trigger_events")
 
 
 def get_active_scheduler(root_dir: Path | str) -> TriggerScheduler | None:

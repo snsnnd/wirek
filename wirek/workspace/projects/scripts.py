@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""项目级脚本与脚本文件夹 CRUD + AST 元数据检查（wirek.core.projects.scripts）。"""
+"""项目级脚本与脚本文件夹 CRUD + AST 元数据检查（wirek.workspace.projects.scripts）。"""
 from __future__ import annotations
 
 import ast
@@ -275,7 +275,7 @@ def save_project_script(
     if out["autoload"] and not out["syntax_error"]:
         reg = build_project_registry(root_dir, project_id)
         out["load_errors"] = [
-            e for e in reg.list_load_errors()
+            e for e in reg.catalog.list_load_errors()
             if e.get("source") in (f"project_script:{rel_path}", f"project_script:{p.name}")
         ]
         out["actions_meta"] = [reg.get_step(a).describe() for a in actions if reg.has_step(a)]

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import InitVar, asdict, dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 
 def record_ok(rec: dict[str, Any]) -> bool:
@@ -40,6 +40,26 @@ def classify_run_status(summary: dict[str, Any] | None) -> str:
     """测试域状态归类适配（pass / warn / fail），后续随 testing 插件整体迁出。"""
     cls = classify_execution_status(summary)
     return "pass" if cls == "ok" else ("warn" if cls == "warn" else "fail")
+
+
+@dataclass
+class Actor:
+    """内核最小身份原语（不绑定具体鉴权/RBAC 实现，仅描述“谁发起了这次执行”）。"""
+    id: str = "local"
+    kind: str = "human"  # human | agent | trigger | system
+    scopes: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "kind": self.kind, "scopes": list(self.scopes)}
+
+
+# 内核扩展原语类型别名：
+# - InputHandler(payload, timeout_s) -> response dict
+InputHandler = Callable[[dict[str, Any], float], dict[str, Any]]
+# - VarReducer(base_val, current_val, branch_val) -> merged_val
+VarReducer = Callable[[Any, Any, Any], Any]
+# - StepMiddleware(ctx, node, params, call_next) -> StepResult
+StepMiddleware = Callable[[Any, dict[str, Any], dict[str, Any], Callable[[Any, dict[str, Any]], "StepResult"]], "StepResult"]
 
 
 @dataclass

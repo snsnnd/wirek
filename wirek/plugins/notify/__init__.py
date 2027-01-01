@@ -559,7 +559,7 @@ def register(registry: PluginRegistry) -> None:
     registry.register_step(NotifySendStep())
     registry.register_step(NotifyChannelsStep())
     registry.register_step(NotifyReadStep())
-    registry.register_mcp_tool(
+    registry.catalog.register_mcp_tool(
         "notify_list_channels",
         "列出当前已注册的通知传输协议与统一消息信封 Schema（不返回敏感凭据）",
         {"type": "object", "properties": {}},
@@ -571,7 +571,7 @@ def register(registry: PluginRegistry) -> None:
     )
     skill_path = Path(__file__).parent / "skills" / "notify-bridge" / "SKILL.md"
     if skill_path.is_file():
-        registry.register_skill(
+        registry.catalog.register_skill(
             "notify-bridge",
             path=skill_path,
             content=skill_path.read_text(encoding="utf-8"),

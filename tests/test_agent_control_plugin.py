@@ -41,7 +41,7 @@ class AgentControlPluginTests(unittest.TestCase):
             reg.get_step("agent_control.context")
         self.assertNotIn("skills", (run_step.params_schema or {}).get("properties", {}))
         self.assertEqual(run_step.top_ports, ["cap"])
-        skills = reg.list_skills()
+        skills = reg.catalog.list_skills()
         self.assertTrue(any(s["name"] == "agent-control-usage" and s["pack_id"] == "agent_control" for s in skills))
 
     def test_streaming_progress_and_interleaved_trace(self):

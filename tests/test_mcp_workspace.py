@@ -4,8 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from wirek.core.mcp_server import TOOLS, WirekMCPServer
-from wirek.core.projects import save_project
+from wirek.adapters.mcp_server import TOOLS, WirekMCPServer
+from wirek.workspace.projects import save_project
 
 
 class TestMCPWorkspaceLoop(unittest.TestCase):

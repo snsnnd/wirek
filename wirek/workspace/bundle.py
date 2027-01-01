@@ -26,8 +26,8 @@ from typing import Any
 
 import yaml
 
-from .. import flow_store
-from ..core.projects import (
+from . import flow_store
+from .projects import (
     find_plan_template_vars,
     list_project_scripts,
     load_env,
@@ -202,7 +202,7 @@ def export_flow_bundle(
     needed_vars: set[str] = set()
     used_packs_set: set[str] = set()
     reg = get_default_registry(root_dir=root)
-    packs = reg.list_packs()
+    packs = reg.catalog.list_packs()
 
     queue: list[str] = [fid_root]
     visited: set[str] = set()
@@ -318,7 +318,7 @@ def import_flow_bundle(
 ) -> dict[str, Any]:
     """Safely extract a Flow Bundle into project_id and run dependency/env validation."""
     from ..core.engine import GenericEngine
-    from ..core.projects import build_project_registry
+    from .projects import build_project_registry
 
     root = Path(root_dir).resolve()
     pdir = project_dir(root, project_id)
@@ -383,7 +383,7 @@ def import_flow_bundle(
                 errors = list(chk.get("errors") or [])
                 warnings = list(chk.get("warnings") or [])
 
-                proj_packs = proj_reg.list_packs()
+                proj_packs = proj_reg.catalog.list_packs()
                 used_packs = plan_used_packs(plan, packs=proj_packs)
                 try:
                     raw_enabled = load_project(root, project_id).get("enabled_plugins")
@@ -614,8 +614,8 @@ def install_plugin(
             "version": inspection["version"],
             "inspection": inspection,
             "check": chk,
-            "packs_count": len(reg.list_packs()),
-            "load_errors": reg.list_load_errors(),
+            "packs_count": len(reg.catalog.list_packs()),
+            "load_errors": reg.catalog.list_load_errors(),
         }
 
 
@@ -634,6 +634,6 @@ def uninstall_plugin(pack_id: str, *, root_dir: Path, target_parent: Path | None
     return {
         "ok": True,
         "uninstalled": pid,
-        "packs_count": len(reg.list_packs()),
-        "load_errors": reg.list_load_errors(),
+        "packs_count": len(reg.catalog.list_packs()),
+        "load_errors": reg.catalog.list_load_errors(),
     }

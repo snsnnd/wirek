@@ -341,7 +341,7 @@ def build_harness_router(api_ctx: dict[str, Any]) -> APIRouter:
         # 若前端未传新 Key / base_url，自动回退读取对应环境已保存配置（服务端内部读取，不回传 Key）
         if req.project_id and req.env_name and (not eff_key or not eff_base or not eff_provider):
             try:
-                from wirek.core.projects.envs import load_env
+                from wirek.workspace.projects.envs import load_env
 
                 env_doc = load_env(root_dir_fn(), req.project_id, req.env_name, reveal_secrets=True)
                 evars = env_doc.get("vars") if isinstance(env_doc, dict) else {}

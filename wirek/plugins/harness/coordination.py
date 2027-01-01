@@ -16,6 +16,56 @@ from typing import Any
 from wirek.core.contracts import StepPlugin, StepResult
 from wirek.core.registry import get_default_registry
 from wirek.core.utils import default_root_dir
+from wirek.sdk.helpers import badge as sdk_badge, card as sdk_card
+
+
+def _fmt_tok(n: int) -> str:
+    n = max(0, int(n or 0))
+    return f"{n / 1000:.1f}k" if n >= 1000 else str(n)
+
+
+def _extract_node_hook_edges(ctx: Any, event: str) -> list[dict[str, Any]]:
+    """从当前运行图提取挂在当前节点顶部 hook 口上的钩子定义（兼容 normalized ctx.graph 与 raw _current_plan）。"""
+    from .hooks import resolve_hook_spec
+
+    vars_map = getattr(ctx, "vars", None) if ctx is not None else None
+    cur_nid = str(
+        getattr(ctx, "current_node_id", "") or (vars_map.get("_current_node_id") if isinstance(vars_map, dict) else "") or ""
+    ).strip()
+    if not cur_nid:
+        return []
+    plan_graph = getattr(ctx, "graph", None) if ctx is not None else None
+    if not (isinstance(plan_graph, dict) and plan_graph.get("nodes")) and isinstance(vars_map, dict):
+        plan_graph = vars_map.get("_current_plan") or vars_map.get("_harness_plan_graph")
+    if not (isinstance(plan_graph, dict) and plan_graph.get("nodes")):
+        return []
+
+    raw_nodes = plan_graph.get("nodes")
+    if isinstance(raw_nodes, dict):
+        nodes = {str(k): v for k, v in raw_nodes.items() if isinstance(v, dict)}
+    else:
+        nodes = {str(n.get("id") or ""): n for n in (raw_nodes or []) if isinstance(n, dict)}
+
+    out: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for edge in plan_graph.get("edges") or []:
+        if not isinstance(edge, dict):
+            continue
+        if str(edge.get("from") or "") == cur_nid and str(edge.get("port") or "") == "hook":
+            tid = str(edge.get("to") or "")
+            nd = nodes.get(tid)
+            if nd and tid not in seen_ids:
+                spec = resolve_hook_spec(nd, edge)
+                out.append({
+                    "node_id": tid,
+                    "action": str(nd.get("action") or ""),
+                    "label": str(nd.get("label") or nd.get("action") or tid),
+                    "event": event,
+                    "match_tools": spec["match_tools"],
+                    "params": spec["params"],
+                })
+                seen_ids.add(tid)
+    return out
 
 _TODO_LOCK = threading.Lock()
 _VALID_TODO_STATUS = frozenset({"pending", "in_progress", "done", "blocked"})
@@ -148,6 +198,7 @@ class HarnessGoalStep(StepPlugin):
     lane = "agent"
     color = "#4f46e5"
     ports = ["out"]
+    top_ports = ["hook"]
     description = (
         "声明独立于对话压缩的共享目标锚点（objective / acceptance_criteria / constraints），"
         "自动注入下游所有 Agent 与二次复核节点的系统提示词（适合单/多 Agent 协作验收）。"
@@ -179,6 +230,7 @@ class HarnessGoalStep(StepPlugin):
 
         if mode == "clear":
             vars_map.pop("_harness_goal", None)
+            vars_map.pop("_harness_goal_hooks", None)
             out_clr = {"goal": None}
             return StepResult(
                 ok=True,
@@ -209,11 +261,20 @@ class HarnessGoalStep(StepPlugin):
             "updated_at": int(time.time() * 1000),
         }
         vars_map["_harness_goal"] = goal
+        goal_hooks = _extract_node_hook_edges(ctx, "finish")
+        if goal_hooks:
+            vars_map["_harness_goal_hooks"] = goal_hooks
+        else:
+            vars_map.pop("_harness_goal_hooks", None)
+        meta_goal: dict[str, Any] = {}
+        if goal_hooks:
+            meta_goal["badges"] = [sdk_badge("验收门禁", f"{len(goal_hooks)}个", tone="info")]
         return StepResult(
             ok=True,
             actual=goal,
             output_var=goal,
             next_port="out",
+            meta=meta_goal,
             views=[{"schema_version": 1, "kind": "harness_goal", "title": "共享目标与约束", "data": goal}],
         )
 
@@ -228,29 +289,12 @@ def _collect_task_completed_hooks(ctx: Any) -> list[dict[str, Any]]:
         injected = vars_map.get("_harness_task_completed_hooks")
         if isinstance(injected, list):
             hooks.extend(h for h in injected if isinstance(h, dict))
-        # 同时检查挂在当前 harness.todo 节点自身 hook 端口的门禁节点
-        plan = vars_map.get("_current_plan")
-        cur_nid = str(vars_map.get("_current_node_id") or "").strip()
-        if isinstance(plan, dict) and cur_nid:
-            nodes = {str(n.get("id") or ""): n for n in (plan.get("nodes") or []) if isinstance(n, dict)}
-            seen_ids = {str(h.get("node_id") or "") for h in hooks}
-            for edge in plan.get("edges") or []:
-                if not isinstance(edge, dict):
-                    continue
-                if str(edge.get("from") or "") == cur_nid and str(edge.get("port") or "") == "hook":
-                    tid = str(edge.get("to") or "")
-                    nd = nodes.get(tid)
-                    if nd and tid not in seen_ids:
-                        spec = resolve_hook_spec(nd, edge)
-                        hooks.append({
-                            "node_id": tid,
-                            "action": str(nd.get("action") or ""),
-                            "label": str(nd.get("label") or nd.get("action") or tid),
-                            "event": "task_completed",
-                            "match_tools": spec["match_tools"],
-                            "params": spec["params"],
-                        })
-                        seen_ids.add(tid)
+        # 同时检查挂在当前 harness.todo 节点顶部 hook 端口的门禁节点
+        seen_ids = {str(h.get("node_id") or "") for h in hooks}
+        for hk in _extract_node_hook_edges(ctx, "task_completed"):
+            if hk["node_id"] not in seen_ids:
+                hooks.append(hk)
+                seen_ids.add(hk["node_id"])
     return hooks
 
 
@@ -260,7 +304,8 @@ class HarnessTodoStep(StepPlugin):
     group = "Agent Harness"
     lane = "agent"
     color = "#6366f1"
-    ports = ["out", "hook"]
+    ports = ["out"]
+    top_ports = ["hook"]
     description = (
         "独立于上下文压缩的可认领任务板（pending / in_progress / done / blocked），"
         "支持 depends_on 依赖阻塞自动解锁、claim_next 自动认领，以及 task_completed 门禁钩子校验。"
@@ -450,11 +495,17 @@ class HarnessTodoStep(StepPlugin):
                 out["claimed"] = claimed_item
             if unlocked_ids:
                 out["unlocked_ids"] = unlocked_ids
+            done_cnt = sum(1 for x in enriched if x.get("status") == "done")
+            blocked_cnt = sum(1 for x in enriched if x.get("status") == "blocked")
+            todo_badges = [sdk_badge("进度", f"{done_cnt}/{len(enriched)}", tone="ok" if enriched and done_cnt == len(enriched) else "neutral")]
+            if blocked_cnt > 0:
+                todo_badges.append(sdk_badge("阻塞", f"{blocked_cnt}", tone="warn"))
             return StepResult(
                 ok=True,
                 actual=out,
                 output_var=out,
                 next_port="out",
+                meta={"badges": todo_badges},
                 views=[{"schema_version": 1, "kind": "harness_todo", "title": "可认领任务板", "data": out}],
             )
 
@@ -466,6 +517,7 @@ class HarnessSubagentStep(StepPlugin):
     lane = "agent"
     color = "#7c3aed"
     ports = ["out", "fail"]
+    top_ports = ["cap", "hook"]
     description = (
         "派生独立空白上下文的子 Agent 执行局部调研或子任务（默认只读工具白名单），"
         "完成后仅把精炼结论返回主 Agent，避免海量搜索结果污染主上下文。"
@@ -480,12 +532,13 @@ class HarnessSubagentStep(StepPlugin):
             "read_only": {"type": "boolean", "title": "强制只读白名单（默认开启）", "default": True},
             "allowed_tools": {
                 "type": "array",
-                "title": "自定义允许的工具名列表（可选）",
+                "title": "自定义允许的工具名列表（推荐直接连顶部 cap 口）",
                 "items": {"type": "string"},
+                "x_advanced": True,
             },
             "max_turns": {"type": "integer", "title": "最大轮数", "default": 12},
-            "max_tokens": {"type": "integer", "title": "单轮最大输出 Token", "default": 2048},
-            "max_tool_output_chars": {"type": "integer", "title": "单条工具输出上限", "default": 10000},
+            "max_tokens": {"type": "integer", "title": "单轮最大输出 Token", "default": 2048, "x_advanced": True},
+            "max_tool_output_chars": {"type": "integer", "title": "单条工具输出上限", "default": 10000, "x_advanced": True},
             "provider": {"type": "string", "title": "模型 Provider（可选，默认继承环境）"},
             "model": {"type": "string", "title": "模型名称（可选，默认继承环境）"},
         },
@@ -568,6 +621,24 @@ class HarnessSubagentStep(StepPlugin):
             "stop_reason": act.get("stop_reason"),
             "usage": act.get("usage"),
         }
+        sub_turns = int(summary.get("turns") or 0)
+        sub_tok = int((summary.get("usage") or {}).get("total_tokens") or 0)
+        sub_badges = []
+        if sub_turns > 0:
+            sub_badges.append(sdk_badge("轮数", f"{sub_turns}轮"))
+        if sub_tok > 0:
+            sub_badges.append(sdk_badge("Tokens", _fmt_tok(sub_tok)))
+        sub_meta: dict[str, Any] = {
+            "badges": sub_badges,
+            "cards": [
+                sdk_card(
+                    "子 Agent 结论",
+                    summary["summary"] or (sres.error or "无输出"),
+                    subtitle=f"{sub_turns} 轮 · {_fmt_tok(sub_tok)} tok" if sub_tok else f"{sub_turns} 轮",
+                    tone="ok" if sres.ok else "error",
+                )
+            ],
+        }
         return StepResult(
             ok=sres.ok,
             actual=summary,
@@ -575,4 +646,5 @@ class HarnessSubagentStep(StepPlugin):
             error=sres.error,
             duration_ms=sres.duration_ms,
             next_port="out" if sres.ok else "fail",
+            meta=sub_meta,
         )

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from wirek.core.context import RunContext
 from wirek.core.engine import GenericEngine
-from wirek.core.projects import (
+from wirek.workspace.projects import (
     build_project_registry,
     delete_project_script,
     list_project_scripts,
@@ -208,7 +208,7 @@ class TestPolyglotScripts(unittest.TestCase):
 
             # 普通文本文件不会注册成脚本积木
             reg = build_project_registry(root, "demo")
-            self.assertFalse(reg._load_errors)
+            self.assertFalse(reg.catalog._load_errors)
 
             # 更新并删除自定义文件
             save_project_script(root, "demo", "notes/readme.md", "# 更新\n", validate_syntax=True)

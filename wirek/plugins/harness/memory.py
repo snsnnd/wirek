@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Harness 长期记忆存储（零外部依赖 SQLite WAL，支持中英文关键词+标签检索与跨会话持久化）。"""
+"""Harness 长期记忆存储（零外部依赖 SQLite WAL + FTS5 BM25 全文检索 + 中英文混合召回与去重写入）。"""
 
 from __future__ import annotations
 
@@ -29,6 +29,39 @@ def _tokenize(text: str) -> set[str]:
     return tokens
 
 
+def _fts_index_text(mem_key: str, tags: list[str], content: str) -> str:
+    """构造 FTS5 索引文本：保留原始词项并附加中文双字切分，使 BM25 同时精准覆盖中英文。"""
+    raw = f"{mem_key} {' '.join(tags)} {content}".strip()
+    cjk_bigrams: list[str] = []
+    for seg in _CJK_RE.findall(raw):
+        if len(seg) >= 2:
+            for i in range(len(seg) - 1):
+                cjk_bigrams.append(seg[i : i + 2])
+        else:
+            cjk_bigrams.append(seg)
+    return raw + (" " + " ".join(cjk_bigrams) if cjk_bigrams else "")
+
+
+def _build_fts_query(query: str) -> str:
+    """把用户输入安全转成 FTS5 OR 查询，避免特殊符号触发 FTS 语法错误。"""
+    terms: list[str] = []
+    q = str(query or "").strip().lower()
+    for w in _TOKEN_ASCII_RE.findall(q):
+        if w not in terms:
+            terms.append(w)
+    for seg in _CJK_RE.findall(q):
+        if len(seg) >= 2:
+            for i in range(len(seg) - 1):
+                bg = seg[i : i + 2]
+                if bg not in terms:
+                    terms.append(bg)
+        elif seg not in terms:
+            terms.append(seg)
+    if not terms:
+        return ""
+    return " OR ".join(f'"{t}"' for t in terms[:24])
+
+
 def _normalize_tags(raw: Any) -> list[str]:
     if raw is None:
         return []
@@ -42,7 +75,7 @@ def _normalize_tags(raw: Any) -> list[str]:
 
 
 class HarnessMemoryStore:
-    """项目级长期记忆库（落盘在 `<storage_dir>/memory.sqlite3`）。"""
+    """项目级长期记忆库（落盘在 `<storage_dir>/memory.sqlite3`，支持 FTS5 BM25 混合召回）。"""
 
     _locks_guard = threading.Lock()
     _path_locks: dict[str, threading.RLock] = {}
@@ -57,7 +90,12 @@ class HarnessMemoryStore:
                 lock = threading.RLock()
                 self._path_locks[key] = lock
         self._lock = lock
+        self._fts_enabled = False
         self._init_schema()
+
+    @property
+    def fts_enabled(self) -> bool:
+        return self._fts_enabled
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -98,6 +136,57 @@ class HarnessMemoryStore:
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_memories_ns_key ON memories(namespace, mem_key)"
                 )
+                try:
+                    conn.execute(
+                        """
+                        CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+                            mem_id UNINDEXED,
+                            namespace UNINDEXED,
+                            body,
+                            tokenize='unicode61'
+                        )
+                        """
+                    )
+                    self._fts_enabled = True
+                    # 为既有库自动回填 FTS 索引
+                    total_m = conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
+                    total_f = conn.execute("SELECT COUNT(*) FROM memories_fts").fetchone()[0]
+                    if total_m != total_f:
+                        conn.execute("DELETE FROM memories_fts")
+                        rows = conn.execute("SELECT id, namespace, mem_key, tags, content FROM memories").fetchall()
+                        for r in rows:
+                            try:
+                                tags = json.loads(r["tags"] or "[]")
+                                if not isinstance(tags, list):
+                                    tags = []
+                            except Exception:
+                                tags = []
+                            conn.execute(
+                                "INSERT INTO memories_fts(mem_id, namespace, body) VALUES (?, ?, ?)",
+                                (r["id"], r["namespace"], _fts_index_text(r["mem_key"], tags, r["content"])),
+                            )
+                except sqlite3.OperationalError:
+                    self._fts_enabled = False
+
+    def _sync_fts_upsert(self, conn: sqlite3.Connection, mem_id: str, ns: str, mem_key: str, tags: list[str], content: str) -> None:
+        if not self._fts_enabled:
+            return
+        try:
+            conn.execute("DELETE FROM memories_fts WHERE mem_id = ?", (mem_id,))
+            conn.execute(
+                "INSERT INTO memories_fts(mem_id, namespace, body) VALUES (?, ?, ?)",
+                (mem_id, ns, _fts_index_text(mem_key, tags, content)),
+            )
+        except sqlite3.OperationalError:
+            pass
+
+    def _sync_fts_delete(self, conn: sqlite3.Connection, mem_ids: list[str]) -> None:
+        if not self._fts_enabled or not mem_ids:
+            return
+        try:
+            conn.executemany("DELETE FROM memories_fts WHERE mem_id = ?", [(mid,) for mid in mem_ids])
+        except sqlite3.OperationalError:
+            pass
 
     @staticmethod
     def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
@@ -127,6 +216,7 @@ class HarnessMemoryStore:
         key: str = "",
         tags: Any = None,
         importance: float = 1.0,
+        dedup_threshold: float = 0.0,
     ) -> dict[str, Any]:
         text = str(content or "").strip()
         if not text:
@@ -140,13 +230,39 @@ class HarnessMemoryStore:
         with self._lock:
             with self._connect() as conn:
                 existing = None
+                deduped = False
                 if mem_key:
                     existing = conn.execute(
                         "SELECT * FROM memories WHERE namespace = ? AND mem_key = ? LIMIT 1",
                         (ns, mem_key),
                     ).fetchone()
+                elif dedup_threshold and float(dedup_threshold) > 0:
+                    thresh = min(1.0, max(0.5, float(dedup_threshold)))
+                    new_toks = _tokenize(text)
+                    if new_toks:
+                        cand_rows = conn.execute(
+                            "SELECT * FROM memories WHERE namespace = ? ORDER BY updated_at DESC LIMIT 200",
+                            (ns,),
+                        ).fetchall()
+                        best_sim = 0.0
+                        best_row = None
+                        for cr in cand_rows:
+                            old_toks = _tokenize(cr["content"])
+                            if not old_toks:
+                                continue
+                            sim = len(new_toks & old_toks) / max(1, len(new_toks | old_toks))
+                            if sim >= thresh and sim > best_sim:
+                                best_sim = sim
+                                best_row = cr
+                        if best_row is not None:
+                            existing = best_row
+                            deduped = True
+                            old_item = self._row_to_dict(best_row)
+                            norm_tags = list(dict.fromkeys([*old_item["tags"], *norm_tags]))
+
                 if existing is not None:
                     mem_id = existing["id"]
+                    eff_key = mem_key or existing["mem_key"]
                     conn.execute(
                         """
                         UPDATE memories
@@ -155,9 +271,12 @@ class HarnessMemoryStore:
                         """,
                         (text, json.dumps(norm_tags, ensure_ascii=False), imp, now, mem_id),
                     )
+                    self._sync_fts_upsert(conn, mem_id, ns, eff_key, norm_tags, text)
                     row = conn.execute("SELECT * FROM memories WHERE id = ?", (mem_id,)).fetchone()
                     out = self._row_to_dict(row)
                     out["updated"] = True
+                    if deduped:
+                        out["deduped"] = True
                     return out
 
                 mem_id = f"mem_{uuid.uuid4().hex[:12]}"
@@ -168,6 +287,7 @@ class HarnessMemoryStore:
                     """,
                     (mem_id, ns, mem_key, text, json.dumps(norm_tags, ensure_ascii=False), imp, now, now),
                 )
+                self._sync_fts_upsert(conn, mem_id, ns, mem_key, norm_tags, text)
                 row = conn.execute("SELECT * FROM memories WHERE id = ?", (mem_id,)).fetchone()
                 out = self._row_to_dict(row)
                 out["updated"] = False
@@ -213,9 +333,31 @@ class HarnessMemoryStore:
         k = max(1, min(50, int(top_k or 5)))
         q_raw = str(query or "").strip().lower()
         q_tokens = _tokenize(q_raw)
+        fts_scores: dict[str, float] = {}
 
         with self._lock:
             with self._connect() as conn:
+                if self._fts_enabled and q_raw:
+                    fts_q = _build_fts_query(q_raw)
+                    if fts_q:
+                        try:
+                            if ns == "*":
+                                frows = conn.execute(
+                                    "SELECT mem_id, bm25(memories_fts) AS rank FROM memories_fts WHERE memories_fts MATCH ? ORDER BY rank LIMIT 200",
+                                    (fts_q,),
+                                ).fetchall()
+                            else:
+                                frows = conn.execute(
+                                    "SELECT mem_id, bm25(memories_fts) AS rank FROM memories_fts WHERE namespace = ? AND memories_fts MATCH ? ORDER BY rank LIMIT 200",
+                                    (ns, fts_q),
+                                ).fetchall()
+                            for fr in frows:
+                                # sqlite bm25() 越小（越负）相关性越高，归一化为正分 (0, 1.5]
+                                raw_r = float(fr["rank"])
+                                fts_scores[str(fr["mem_id"])] = 1.5 / (1.0 + max(0.0, 1.0 + raw_r))
+                        except sqlite3.OperationalError:
+                            fts_scores = {}
+
                 if ns == "*":
                     rows = conn.execute(
                         "SELECT * FROM memories ORDER BY updated_at DESC LIMIT 1000"
@@ -238,12 +380,13 @@ class HarnessMemoryStore:
                         doc_text = f"{item['key']} {' '.join(item['tags'])} {item['content']}".lower()
                         doc_tokens = _tokenize(doc_text)
                         overlap = len(q_tokens & doc_tokens)
-                        if overlap == 0 and q_raw not in doc_text:
+                        bm25_bonus = fts_scores.get(item["id"], 0.0)
+                        if overlap == 0 and bm25_bonus == 0.0 and q_raw not in doc_text:
                             continue
                         ratio = overlap / max(1, len(q_tokens))
                         exact_bonus = 0.6 if (q_raw and q_raw in doc_text) else 0.0
                         tag_bonus = 0.3 if (q_tokens & _tokenize(" ".join(item["tags"]))) else 0.0
-                        score = (ratio + exact_bonus + tag_bonus) * (0.7 + 0.3 * item["importance"])
+                        score = (ratio + bm25_bonus + exact_bonus + tag_bonus) * (0.7 + 0.3 * item["importance"])
                     item["score"] = round(score, 4)
                     scored.append((score, item))
 
@@ -273,12 +416,21 @@ class HarnessMemoryStore:
         with self._lock:
             with self._connect() as conn:
                 if mid:
+                    ids = [r["id"] for r in conn.execute("SELECT id FROM memories WHERE id = ?", (mid,)).fetchall()]
                     cur = conn.execute("DELETE FROM memories WHERE id = ?", (mid,))
                 else:
+                    ids = [
+                        r["id"]
+                        for r in conn.execute(
+                            "SELECT id FROM memories WHERE id = ? OR (namespace = ? AND mem_key = ?)",
+                            (mkey, ns, mkey),
+                        ).fetchall()
+                    ]
                     cur = conn.execute(
                         "DELETE FROM memories WHERE id = ? OR (namespace = ? AND mem_key = ?)",
                         (mkey, ns, mkey),
                     )
+                self._sync_fts_delete(conn, ids)
                 return int(cur.rowcount or 0)
 
 

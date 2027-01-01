@@ -13,11 +13,12 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import flow_store
+from .workspace import flow_store
 from .api import configure_api_deps, mount_core_routers
 from .api.deps import safe_project_enabled
-from .core import JobManager, default_root_dir, get_default_registry
-from .core.triggers import TriggerStore, ensure_scheduler
+from .core import default_root_dir, get_default_registry
+from .runtime import JobManager
+from .runtime.triggers import TriggerStore, ensure_scheduler
 
 DIST_DIR = Path(__file__).resolve().parent / "web" / "dist"
 
@@ -60,7 +61,7 @@ configure_api_deps(
 )
 mount_core_routers(app)
 
-get_default_registry().mount_routers(
+get_default_registry().catalog.mount_routers(
     app,
     {
         "registry": get_default_registry(),

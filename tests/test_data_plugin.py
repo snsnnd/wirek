@@ -15,7 +15,7 @@ from wirek.core.registry import PluginRegistry, get_default_registry
 class TestDataPlugin(unittest.TestCase):
     def test_pack_registered(self) -> None:
         reg = get_default_registry()
-        pack_ids = {p["id"] for p in reg.list_packs()}
+        pack_ids = {p["id"] for p in reg.catalog.list_packs()}
         self.assertIn("data", pack_ids)
         for act in ("data.load_file", "data.write_file", "data.filter_rows"):
             self.assertTrue(reg.has_step(act), f"missing {act}")

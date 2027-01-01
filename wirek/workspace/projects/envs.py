@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""项目级环境配置与密钥脱敏存储（wirek.core.projects.envs）。"""
+"""项目级环境配置与密钥脱敏存储（wirek.workspace.projects.envs）。"""
 from __future__ import annotations
 
 import json

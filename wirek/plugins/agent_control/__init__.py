@@ -85,7 +85,7 @@ def _load_skill_docs(skill_names: list[str], root_dir: Path) -> tuple[list[dict[
         name = str(raw_name or "").strip()
         if not name:
             continue
-        found = reg.get_skill(name)
+        found = reg.catalog.get_skill(name)
         if found and found.get("content"):
             loaded.append({
                 "name": name,
@@ -345,7 +345,7 @@ def _collect_cap_attachments(
 def _build_prompt_mcp_fallback(root_dir: Path, project_id: str) -> str:
     """对不支持 --mcp-config 的 CLI（如 gemini / codex），把可用 MCP 工具清单以提示词方式注入。"""
     reg = get_default_registry(auto_discover=True, root_dir=root_dir)
-    tools = reg.list_mcp_tools()
+    tools = reg.catalog.list_mcp_tools()
     lines = [
         "## wirek 项目能力提示（MCP 提示词降级注入）",
         f"- 当前项目 ID：`{project_id or 'default'}`，工作区根路径：`{root_dir}`",
@@ -1252,7 +1252,7 @@ class AgentControlRunStep(StepPlugin):
                     acp_mcp_servers.append({
                         "name": "wirek",
                         "command": sys.executable if "sys" in globals() else __import__("sys").executable,
-                        "args": ["-m", "wirek.core.mcp_server"],
+                        "args": ["-m", "wirek.adapters.mcp_server"],
                         "env": [
                             {"name": "WIREK_ROOT", "value": str(root_dir)},
                             *([{"name": "WIREK_PROJECT_ID", "value": str(project_id)}] if project_id else []),

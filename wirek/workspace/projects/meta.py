@@ -19,16 +19,16 @@ from typing import Any
 
 import yaml
 
-from ..context import _VAR_RE
-from ..storage import _safe_child
+from ...core.context import _VAR_RE
+from ...core.storage import _safe_child
 
 _SECRET_KEY_RE = re.compile(r"(password|passwd|secret|token|api[_-]?key|authorization|cookie|private[_-]?key)", re.I)
 
 
 def get_plugin_packs() -> list[dict[str, Any]]:
     """动态从 PluginRegistry 获取全部已发现插件包元数据（零硬编码表）。"""
-    from ..registry import get_default_registry
-    return get_default_registry().list_packs()
+    from ...core.registry import get_default_registry
+    return get_default_registry().catalog.list_packs()
 
 
 def _locked_pack_ids(packs: list[dict[str, Any]]) -> frozenset[str]:
@@ -123,7 +123,7 @@ def build_project_registry(
     base_registry: Any | None = None,
 ) -> Any:
     """构建项目隔离的 PluginRegistry：若项目存在 scripts/*.py 则 fork 基础注册表并自动加载 @action。"""
-    from ..registry import get_default_registry
+    from ...core.registry import get_default_registry
 
     base = base_registry if base_registry is not None else get_default_registry()
     pid = str(project_id or "").strip()
@@ -139,7 +139,7 @@ def build_project_registry(
     try:
         from ...plugins.logic.decorator import load_project_scripts
     except Exception as exc:
-        reg.record_load_error("project_scripts", f"{type(exc).__name__}: {exc}")
+        reg.catalog.record_load_error("project_scripts", f"{type(exc).__name__}: {exc}")
         return reg
     load_project_scripts(sdir, reg)
     return reg

@@ -9,11 +9,11 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-from wirek.core.mcp_server import WirekMCPServer
-from wirek.core.projects import save_project
+from wirek.adapters.mcp_server import WirekMCPServer
+from wirek.workspace.projects import save_project
 from wirek.core.registry import PluginRegistry
-from wirek.core.triggers import TriggerScheduler, TriggerStore
-from wirek.flow_store import save_flow
+from wirek.runtime.triggers import TriggerScheduler, TriggerStore
+from wirek.workspace.flow_store import save_flow
 from wirek.plugins import control as control_plugin
 
 

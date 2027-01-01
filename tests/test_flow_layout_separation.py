@@ -9,8 +9,9 @@ from pathlib import Path
 import yaml
 from fastapi.testclient import TestClient
 
-from wirek import flow_store, ui_server
-from wirek.core import save_project
+from wirek import ui_server
+from wirek.workspace import flow_store
+from wirek.workspace import save_project
 
 
 class TestFlowLayoutSeparation(unittest.TestCase):

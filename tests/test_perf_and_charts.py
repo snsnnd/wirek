@@ -36,7 +36,7 @@ class TestPerfAndCharts(unittest.TestCase):
     def test_registry_discovers_perf_without_errors(self) -> None:
         reg = PluginRegistry()
         reg.discover_package("wirek.plugins")
-        self.assertEqual(reg.list_load_errors(), [])
+        self.assertEqual(reg.catalog.list_load_errors(), [])
         expected = {
             "perf.host_monitor_start",
             "perf.host_monitor_stop",

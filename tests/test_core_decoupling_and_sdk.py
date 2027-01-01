@@ -9,8 +9,10 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from wirek import flow_store, ui_server
-from wirek.core import GenericEngine, JobManager, PluginRegistry, get_default_registry
+from wirek import ui_server
+from wirek.workspace import flow_store
+from wirek.core import GenericEngine, PluginRegistry, get_default_registry
+from wirek.runtime import JobManager
 from wirek.sdk import (
     CancelToken,
     RunContext,
@@ -149,11 +151,11 @@ class TestCoreDecouplingAndSdk(unittest.TestCase):
 
         # Default registry merges plugin port labels & watch dirs
         reg = get_default_registry()
-        self.assertEqual(reg.get_port_labels().get("cap"), "能力")
-        self.assertEqual(reg.get_port_labels().get("hook"), "钩子")
-        watch_dirs = reg.list_watch_dirs(enabled_plugins={"harness"})
+        self.assertEqual(reg.catalog.get_port_labels().get("cap"), "能力")
+        self.assertEqual(reg.catalog.get_port_labels().get("hook"), "钩子")
+        watch_dirs = reg.catalog.list_watch_dirs(enabled_plugins={"harness"})
         self.assertTrue(any(w["rel_path"] == ".harness/sessions" for w in watch_dirs))
-        self.assertEqual(reg.list_watch_dirs(enabled_plugins={"control"}), [])
+        self.assertEqual(reg.catalog.list_watch_dirs(enabled_plugins={"control"}), [])
 
         # Mounted routes via router hooks still serve /api/flow/meta, /api/openapi/draft, and harness sessions
         route_paths = set(ui_server.app.openapi()["paths"].keys())

@@ -356,7 +356,7 @@ PACK_META = {
 def register(registry: PluginRegistry) -> None:
     from .extensions import build_reporters_router, register_reporters_cli
 
-    registry.register_listener_factory("repro_bundle", ReproBundleListener, auto_attach=True, order=10)
-    registry.register_listener_factory("html_report", HtmlReportListener, auto_attach=True, order=20)
-    registry.register_cli_hook("reporters_cli", register_reporters_cli)
-    registry.register_router_hook("reporters_api", build_reporters_router)
+    registry.catalog.register_listener_factory("repro_bundle", ReproBundleListener, auto_attach=True, order=10)
+    registry.catalog.register_listener_factory("html_report", HtmlReportListener, auto_attach=True, order=20)
+    registry.catalog.register_cli_hook("reporters_cli", register_reporters_cli)
+    registry.catalog.register_router_hook("reporters_api", build_reporters_router)

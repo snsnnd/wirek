@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-嵌入式 SQLite 运行时持久化存储（wirek.core.runtime_db）
+嵌入式 SQLite 运行时持久化存储（wirek.runtime.runtime_db）
 
 零外部依赖（仅使用 Python 标准库 sqlite3），支持：
   - jobs 表：记录任务状态、Plan 快照、waiting_input 挂起弹窗载荷、错误与时间戳
@@ -14,6 +14,8 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
+
+from ..core.utils import redact_sensitive
 
 
 def _safe_json_dumps(obj: Any) -> str:
@@ -44,7 +46,7 @@ def _sanitize_vars_for_checkpoint(vars_map: dict[str, Any]) -> dict[str, Any]:
             out[ks] = v
         except (TypeError, ValueError):
             out[ks] = str(v)
-    return out
+    return redact_sensitive(out)
 
 
 class RuntimeStore:

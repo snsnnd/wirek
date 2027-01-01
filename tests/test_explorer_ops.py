@@ -8,8 +8,8 @@ from pathlib import Path
 
 import yaml
 
-from wirek import flow_store
-from wirek.core.projects import (
+from wirek.workspace import flow_store
+from wirek.workspace.projects import (
     delete_project_script_folder,
     save_project,
     save_project_script,

@@ -497,7 +497,7 @@ class MailboxTransport(NotifyTransport):
         root_dir = config.get("root_dir")
         if root_dir:
             try:
-                from ...core.triggers import emit_trigger_event
+                from ...runtime.triggers import emit_trigger_event
 
                 pid = str(config.get("project_id") or "")
                 ev_depth = int(config.get("event_depth") or 0)

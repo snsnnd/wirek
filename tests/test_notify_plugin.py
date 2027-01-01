@@ -136,15 +136,15 @@ class TestNotifyPlugin(unittest.TestCase):
     def test_discovery_metadata_mcp_and_skill(self) -> None:
         reg = PluginRegistry()
         reg.discover_package("wirek.plugins")
-        self.assertEqual(reg.list_load_errors(), [])
-        pack_ids = {p["id"] for p in reg.list_packs()}
+        self.assertEqual(reg.catalog.list_load_errors(), [])
+        pack_ids = {p["id"] for p in reg.catalog.list_packs()}
         self.assertIn("notify", pack_ids)
         self.assertIsNotNone(reg.get_step("notify.send"))
         self.assertIsNotNone(reg.get_step("notify.channels"))
         self.assertIn("notify", reg._resources)
-        mcp_tools = {t["name"] for t in reg.list_mcp_tools()}
+        mcp_tools = {t["name"] for t in reg.catalog.list_mcp_tools()}
         self.assertIn("notify_list_channels", mcp_tools)
-        skills = {s["name"] for s in reg.list_skills()}
+        skills = {s["name"] for s in reg.catalog.list_skills()}
         self.assertIn("notify-bridge", skills)
 
     def test_smtp_transport_success_refused_auth_fail_and_cancel(self) -> None:

@@ -17,8 +17,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .engine import GenericEngine
-from .projects import (
+from ..core.engine import GenericEngine
+from ..workspace.projects import (
     build_project_registry,
     list_envs,
     list_project_scripts,
@@ -29,9 +29,10 @@ from .projects import (
     save_env,
     save_project_script,
 )
-from .registry import PluginRegistry, get_default_registry
-from .storage import LocalFileStorage, _safe_child
-from .utils import default_root_dir
+from ..core.registry import PluginRegistry, get_default_registry
+from .studio_catalog import StudioCatalog
+from ..core.storage import LocalFileStorage, _safe_child
+from ..core.utils import default_root_dir
 
 PROTOCOL_VERSION = "2024-11-05"
 
@@ -422,7 +423,7 @@ class WirekMCPServer:
 
     def _make_listeners(self, project_id: str) -> list[Any]:
         enabled = self._safe_project_enabled(project_id)
-        return self.registry.create_listeners_for_packs(
+        return self.registry.catalog.create_listeners_for_packs(
             enabled,
             storage=self.storage,
             project_id=project_id,
@@ -440,7 +441,7 @@ class WirekMCPServer:
                 raw = skill_md.read_text(encoding="utf-8-sig")
             except Exception:
                 continue
-            parsed_name, parsed_desc = PluginRegistry._parse_skill_frontmatter(raw)
+            parsed_name, parsed_desc = StudioCatalog._parse_skill_frontmatter(raw)
             out.append({
                 "name": parsed_name or skill_md.parent.name,
                 "description": parsed_desc,
@@ -469,7 +470,7 @@ class WirekMCPServer:
                 raw = skill_md.read_text(encoding="utf-8-sig")
             except Exception:
                 continue
-            parsed_name, parsed_desc = PluginRegistry._parse_skill_frontmatter(raw)
+            parsed_name, parsed_desc = StudioCatalog._parse_skill_frontmatter(raw)
             out.append({
                 "name": parsed_name or skill_md.parent.name,
                 "description": parsed_desc,
@@ -485,7 +486,7 @@ class WirekMCPServer:
         return proj_dir / ".wirek_backups" / "flows" / safe_fid
 
     def _backup_flow_if_exists(self, project_id: str, flow_id: str) -> dict[str, str] | None:
-        from ..flow_store import load_flow
+        from ..workspace.flow_store import load_flow
 
         try:
             existing = load_flow(flow_id, project_id=project_id, root_dir=self.root_dir)
@@ -511,7 +512,7 @@ class WirekMCPServer:
             allowed = None
         proj_skills = self._collect_project_skills(project_id)
         core_skills = self._collect_core_skills()
-        plugin_skills = self.registry.list_skills(pack_ids=allowed)
+        plugin_skills = self.registry.catalog.list_skills(pack_ids=allowed)
         seen: set[str] = set()
         merged: list[dict[str, Any]] = []
         for item in proj_skills + core_skills + plugin_skills:
@@ -528,7 +529,7 @@ class WirekMCPServer:
         if allowed is not None and len(allowed) == 0:
             allowed = None
         extra: list[dict[str, Any]] = []
-        for t in self.registry.list_mcp_tools(pack_ids=allowed):
+        for t in self.registry.catalog.list_mcp_tools(pack_ids=allowed):
             if t["name"] in builtin_names:
                 continue
             extra.append({
@@ -551,7 +552,7 @@ class WirekMCPServer:
         max_depth: int = 2,
     ) -> dict[str, Any]:
         import contextvars
-        from ..flow_store import load_flow
+        from ..workspace.flow_store import load_flow
 
         # ── 护栏 1：嵌套 depth 熔断（线程/协程安全 ContextVar）──
         global _MCP_FLOW_DEPTH_VAR, _MCP_FLOW_READONLY_VAR
@@ -706,7 +707,7 @@ class WirekMCPServer:
             return {"projects": list_projects(self.root_dir)}
 
         if name == "get_project_tree":
-            from ..flow_store import list_flow_folders, list_flows
+            from ..workspace.flow_store import list_flow_folders, list_flows
 
             pid = str(args.get("project_id") or "").strip()
             if not pid:
@@ -766,7 +767,7 @@ class WirekMCPServer:
             return full
 
         if name == "read_flow":
-            from ..flow_store import load_flow
+            from ..workspace.flow_store import load_flow
 
             pid = str(args.get("project_id") or "").strip()
             fid = str(args.get("flow_id") or "").strip()
@@ -775,7 +776,7 @@ class WirekMCPServer:
             return load_flow(fid, project_id=pid, root_dir=self.root_dir)
 
         if name == "write_flow":
-            from ..flow_store import save_flow
+            from ..workspace.flow_store import save_flow
 
             pid = str(args.get("project_id") or "").strip()
             fid = str(args.get("flow_id") or "").strip()
@@ -807,7 +808,7 @@ class WirekMCPServer:
             return resp
 
         if name == "run_flow":
-            from ..flow_store import load_flow
+            from ..workspace.flow_store import load_flow
 
             pid = str(args.get("project_id") or "").strip()
             fid = str(args.get("flow_id") or "").strip()
@@ -963,7 +964,7 @@ class WirekMCPServer:
             allowed = set(self._safe_project_enabled(pid) or []) if pid else None
             if allowed is not None and len(allowed) == 0:
                 allowed = None
-            found = self.registry.get_skill(sname, pack_ids=allowed)
+            found = self.registry.catalog.get_skill(sname, pack_ids=allowed)
             if found is not None:
                 return found
             raise FileNotFoundError(f"未找到 Skill: {sname}")
@@ -998,7 +999,7 @@ class WirekMCPServer:
             }
 
         if name == "rollback_flow":
-            from ..flow_store import save_flow
+            from ..workspace.flow_store import save_flow
 
             pid = str(args.get("project_id") or "").strip()
             fid = str(args.get("flow_id") or "").strip()
@@ -1027,7 +1028,7 @@ class WirekMCPServer:
             }
 
         if name == "list_interfaces":
-            from .projects.interfaces import list_project_interfaces
+            from ..workspace.projects.interfaces import list_project_interfaces
 
             pid = str(args.get("project_id") or "").strip()
             if not pid:
@@ -1035,7 +1036,7 @@ class WirekMCPServer:
             return {"project_id": pid, "interfaces": list_project_interfaces(self.root_dir, pid)}
 
         if name == "read_interface":
-            from .projects.interfaces import load_project_interface
+            from ..workspace.projects.interfaces import load_project_interface
 
             pid = str(args.get("project_id") or "").strip()
             iname = str(args.get("name") or "").strip()
@@ -1045,7 +1046,7 @@ class WirekMCPServer:
             return load_project_interface(self.root_dir, pid, iname, source=src)
 
         if name == "list_datasets":
-            from .env_data import list_dataset_extensions
+            from ..core.env_data import list_dataset_extensions
 
             pid = str(args.get("project_id") or "").strip()
             if not pid:
@@ -1073,7 +1074,7 @@ class WirekMCPServer:
             return {"project_id": pid, "datasets": items}
 
         if name == "read_dataset":
-            from .env_data import load_dataset_file
+            from ..core.env_data import load_dataset_file
 
             pid = str(args.get("project_id") or "").strip()
             rel_path = str(args.get("path") or "").strip()
@@ -1092,7 +1093,7 @@ class WirekMCPServer:
             }
 
         if name == "schedule_flow":
-            from .triggers import TriggerStore, get_active_scheduler
+            from ..runtime.triggers import TriggerStore, get_active_scheduler
 
             pid = str(args.get("project_id") or "").strip()
             fid = str(args.get("flow_id") or "").strip()
@@ -1129,7 +1130,7 @@ class WirekMCPServer:
             return {"ok": True, "trigger": trig, "host_active": sched is not None}
 
         if name == "list_triggers":
-            from .triggers import TriggerStore
+            from ..runtime.triggers import TriggerStore
 
             sched = getattr(self, "trigger_scheduler", None)
             store = sched.store if sched is not None else TriggerStore(self.root_dir / ".wirek_triggers.sqlite3")
@@ -1141,7 +1142,7 @@ class WirekMCPServer:
             return {"triggers": items}
 
         if name == "cancel_trigger":
-            from .triggers import TriggerStore
+            from ..runtime.triggers import TriggerStore
 
             tid = str(args.get("trigger_id") or "").strip()
             if not tid:
@@ -1156,7 +1157,7 @@ class WirekMCPServer:
                 raise FileNotFoundError(f"未找到 Trigger: {tid}")
             return {"ok": True, "trigger": res}
 
-        plugin_tool = self.registry.get_mcp_tool(name)
+        plugin_tool = self.registry.catalog.get_mcp_tool(name)
         if plugin_tool is not None:
             mcp_ctx = {
                 "registry": self.registry,
@@ -1255,7 +1256,7 @@ def register_builtin_mcp_tools(registry: PluginRegistry, *, pack_id: str = "wire
     registered = 0
     for spec in TOOLS:
         tname = str(spec.get("name") or "").strip()
-        if not tname or registry.get_mcp_tool(tname) is not None:
+        if not tname or registry.catalog.get_mcp_tool(tname) is not None:
             continue
 
         def _make_handler(tool_name: str):
@@ -1277,7 +1278,7 @@ def register_builtin_mcp_tools(registry: PluginRegistry, *, pack_id: str = "wire
 
             return _handler
 
-        registry.register_mcp_tool(
+        registry.catalog.register_mcp_tool(
             name=tname,
             description=str(spec.get("description") or ""),
             input_schema=spec.get("inputSchema") or {"type": "object", "properties": {}},

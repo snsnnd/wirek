@@ -338,7 +338,7 @@ def register(registry: PluginRegistry) -> None:
     registry.register_step(WebSearchStep())
     registry.register_step(WebFetchStep())
     registry.register_step(WebProvidersStep())
-    registry.register_mcp_tool(
+    registry.catalog.register_mcp_tool(
         "web_list_providers",
         "列出已注册的联网搜索提供方及是否已配置 API Key（不返回密钥）",
         {"type": "object", "properties": {}},
@@ -354,7 +354,7 @@ def register(registry: PluginRegistry) -> None:
     )
     skill_path = Path(__file__).parent / "skills" / "web-research" / "SKILL.md"
     if skill_path.is_file():
-        registry.register_skill(
+        registry.catalog.register_skill(
             "web-research",
             path=skill_path,
             content=skill_path.read_text(encoding="utf-8"),

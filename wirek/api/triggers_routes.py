@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from ..core.triggers import TriggerStore, emit_trigger_event, ensure_scheduler
+from ..runtime.triggers import TriggerStore, emit_trigger_event, ensure_scheduler
 from . import deps
 
 router = APIRouter()

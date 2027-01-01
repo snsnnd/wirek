@@ -62,7 +62,7 @@ def load_project_scripts(
                 sys.modules.pop(mod_name, None)
                 if not ignore_errors:
                     raise
-                registry.record_load_error(f"project_script:{rel_posix}", f"{type(exc).__name__}: {exc}")
+                registry.catalog.record_load_error(f"project_script:{rel_posix}", f"{type(exc).__name__}: {exc}")
                 continue
             for obj in vars(mod).values():
                 step_obj = getattr(obj, "_wirek_step", None)
@@ -73,7 +73,7 @@ def load_project_scripts(
             if err:
                 if not ignore_errors:
                     raise ValueError(f"{rel_posix}: {err}")
-                registry.record_load_error(f"project_script:{rel_posix}", err)
+                registry.catalog.record_load_error(f"project_script:{rel_posix}", err)
                 continue
             file_steps.extend(steps)
 

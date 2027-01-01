@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import unittest
 
-from wirek.core import GenericEngine, PluginRegistry, annotate_plugins_meta
+from wirek.core import GenericEngine, PluginRegistry
+from wirek.workspace import annotate_plugins_meta
 
 
 class TestTestingPluginExtraction(unittest.TestCase):
     def test_testing_pack_discovered_and_separated_from_control(self) -> None:
         reg = PluginRegistry()
         reg.discover_package("wirek.plugins")
-        self.assertEqual(reg.list_load_errors(), [])
+        self.assertEqual(reg.catalog.list_load_errors(), [])
 
-        packs = {p["id"]: p for p in reg.list_packs()}
+        packs = {p["id"]: p for p in reg.catalog.list_packs()}
         self.assertIn("testing", packs)
         self.assertIn("control", packs)
         self.assertFalse(packs["testing"]["locked"])

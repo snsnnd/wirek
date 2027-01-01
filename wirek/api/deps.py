@@ -7,14 +7,9 @@ from typing import Any, Callable
 
 from pydantic import BaseModel
 
-from ..core import (
-    JobManager,
-    LocalFileStorage,
-    build_project_registry,
-    default_root_dir,
-    get_default_registry,
-    load_project,
-)
+from ..core import LocalFileStorage, default_root_dir, get_default_registry
+from ..runtime import JobManager
+from ..workspace import build_project_registry, load_project
 
 _root_fn: Callable[[], Path] = default_root_dir
 _job_manager_fn: Callable[[], JobManager] | None = None
@@ -58,7 +53,7 @@ def make_listeners(project_id: str) -> list[Any]:
     st = LocalFileStorage(get_root())
     reg = get_default_registry()
     enabled = safe_project_enabled(project_id)
-    return reg.create_listeners_for_packs(enabled, storage=st, project_id=project_id)
+    return reg.catalog.create_listeners_for_packs(enabled, storage=st, project_id=project_id)
 
 
 class RunPlanReq(BaseModel):

@@ -13,11 +13,11 @@ from pathlib import Path
 from typing import Any
 
 from wirek.core.engine import GenericEngine
-from wirek.core.mcp_server import WirekMCPServer
-from wirek.core.projects import save_project
-from wirek.core.projects.interfaces import save_project_interface
+from wirek.adapters.mcp_server import WirekMCPServer
+from wirek.workspace.projects import save_project
+from wirek.workspace.projects.interfaces import save_project_interface
 from wirek.core.registry import PluginRegistry
-from wirek.flow_store import load_flow, save_flow
+from wirek.workspace.flow_store import load_flow, save_flow
 from wirek.plugins import control as control_plugin
 from wirek.plugins import harness as harness_plugin
 
@@ -188,10 +188,10 @@ class TestAgentSelfArming(unittest.TestCase):
             control_plugin.register(reg)
             harness_plugin.register(reg)
 
-            mcp_names = {t["name"] for t in reg.list_mcp_tools()}
+            mcp_names = {t["name"] for t in reg.catalog.list_mcp_tools()}
             self.assertTrue({"list_plugins", "write_flow", "rollback_flow", "get_project_tree", "list_skills"}.issubset(mcp_names))
 
-            lp_meta = reg.get_mcp_tool("list_plugins")
+            lp_meta = reg.catalog.get_mcp_tool("list_plugins")
             assert lp_meta is not None
             compact_res = lp_meta["handler"]({}, {"root_dir": str(root), "project_id": "demo", "registry": reg})
             self.assertIn("_hint", compact_res)

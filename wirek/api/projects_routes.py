@@ -9,32 +9,9 @@ from typing import Any
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 
-from .. import flow_store
-from ..core import (
-    annotate_plugins_meta,
-    create_project_script_folder,
-    delete_env,
-    delete_project,
-    delete_project_interface,
-    delete_project_script,
-    delete_project_script_folder,
-    get_default_registry,
-    list_envs,
-    list_project_interfaces,
-    list_project_script_folders,
-    list_project_scripts,
-    list_projects,
-    load_env,
-    load_project,
-    load_project_interface,
-    load_project_script,
-    normalize_enabled_plugins,
-    project_subdir,
-    save_env,
-    save_project,
-    save_project_interface,
-    save_project_script,
-)
+from ..workspace import flow_store
+from ..core import get_default_registry
+from ..workspace import annotate_plugins_meta, create_project_script_folder, delete_env, delete_project, delete_project_interface, delete_project_script, delete_project_script_folder, list_envs, list_project_interfaces, list_project_script_folders, list_project_scripts, list_projects, load_env, load_project, load_project_interface, load_project_script, normalize_enabled_plugins, project_subdir, save_env, save_project, save_project_interface, save_project_script
 from ..core.storage import _safe_child
 from .deps import (
     CreateFolderReq,
@@ -363,7 +340,7 @@ def api_project_tree(project_id: str):
             enabled_set = set(proj.get("enabled_plugins") or [])
         except Exception:
             enabled_set = None
-        extras = get_default_registry().collect_project_tree_extras(
+        extras = get_default_registry().catalog.collect_project_tree_extras(
             get_root(),
             project_id,
             enabled_plugins=enabled_set,

@@ -28,13 +28,13 @@ class TestWebPlugin(unittest.TestCase):
     def test_discovery_metadata_mcp_and_skill(self) -> None:
         reg = PluginRegistry()
         reg.discover_package("wirek.plugins")
-        self.assertEqual(reg.list_load_errors(), [])
-        self.assertIn("web", {p["id"] for p in reg.list_packs()})
+        self.assertEqual(reg.catalog.list_load_errors(), [])
+        self.assertIn("web", {p["id"] for p in reg.catalog.list_packs()})
         self.assertIsNotNone(reg.get_step("web.search"))
         self.assertIsNotNone(reg.get_step("web.fetch"))
         self.assertIsNotNone(reg.get_step("web.providers"))
-        self.assertIn("web_list_providers", {t["name"] for t in reg.list_mcp_tools()})
-        self.assertIn("web-research", {s["name"] for s in reg.list_skills()})
+        self.assertIn("web_list_providers", {t["name"] for t in reg.catalog.list_mcp_tools()})
+        self.assertIn("web-research", {s["name"] for s in reg.catalog.list_skills()})
 
     def test_ssrf_guard_blocks_private_and_local_hosts(self) -> None:
         for bad in (

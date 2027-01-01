@@ -21,7 +21,7 @@ from wirek.core.contracts import StepResult
 
 from .flow_runner import run_flow_by_id
 
-VALID_HOOK_EVENTS = ("before_model", "before_tool", "after_tool", "finish", "task_completed")
+VALID_HOOK_EVENTS = ("before_model", "before_tool", "after_tool", "finish", "task_completed", "before_memory_write")
 _HOOK_META_KEYS = frozenset({"hook_event", "match_tools"})
 
 
@@ -234,6 +234,10 @@ def execute_hook_chain(
             merged_patch["modified_args"] = actual_dict["modified_args"]
         if isinstance(actual_dict.get("modified_output"), str):
             merged_patch["modified_output"] = actual_dict["modified_output"]
+        if event == "before_memory_write":
+            for _mk in ("content", "key", "tags", "importance"):
+                if _mk in actual_dict and actual_dict[_mk] is not None:
+                    merged_patch[_mk] = actual_dict[_mk]
         if rejected:
             return False, reason, merged_patch
 

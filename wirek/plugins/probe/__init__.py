@@ -731,7 +731,7 @@ class ProbeUpdateInterfaceStep(StepPlugin):
     }
 
     def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
-        from ...core.projects import load_project_interface, save_project_interface
+        from ...workspace.projects import load_project_interface, save_project_interface
 
         t0 = time.perf_counter()
         pid = str(params.get("project_id") or "").strip()

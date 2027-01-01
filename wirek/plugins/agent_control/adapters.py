@@ -85,7 +85,7 @@ def diagnose_cli_error(harness: str, exit_code: int, stderr_text: str, stdout_te
 
 def build_wirek_mcp_config(root_dir: Path | None, project_id: str = "") -> dict[str, Any]:
     """生成指向当前 wirek MCP Server 的标准 mcpServers 配置字典。"""
-    args = ["-m", "wirek.core.mcp_server"]
+    args = ["-m", "wirek.adapters.mcp_server"]
     env: dict[str, str] = {}
     if root_dir is not None:
         env["WIREK_ROOT"] = str(root_dir)

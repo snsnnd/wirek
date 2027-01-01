@@ -73,9 +73,9 @@ class TestLogicPluginAndBus(unittest.TestCase):
     def test_registry_discovers_logic_pack_without_errors(self) -> None:
         reg = get_default_registry()
         self.assertTrue(reg.has_step("logic.script"))
-        pack_ids = [p["id"] for p in reg.list_packs()]
+        pack_ids = [p["id"] for p in reg.catalog.list_packs()]
         self.assertIn("logic", pack_ids)
-        self.assertEqual(reg.list_load_errors(), [])
+        self.assertEqual(reg.catalog.list_load_errors(), [])
 
     def test_ctx_call_and_ops_validation_redaction_and_depth_guard(self) -> None:
         reg = PluginRegistry()
@@ -260,7 +260,7 @@ class TestLogicPluginAndBus(unittest.TestCase):
 
 
     def test_build_project_registry_isolation_and_error_quarantine(self) -> None:
-        from wirek.core import build_project_registry, save_project
+        from wirek.workspace import build_project_registry, save_project
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -287,7 +287,7 @@ class TestLogicPluginAndBus(unittest.TestCase):
             self.assertFalse(base.has_step("proj_a.double"))
             self.assertFalse(reg_b.has_step("proj_a.double"))
             self.assertIs(reg_b, base)
-            errs = reg_a.list_load_errors()
+            errs = reg_a.catalog.list_load_errors()
             self.assertTrue(any("project_script:broken.py" in e["source"] for e in errs))
 
     def test_ui_cli_and_mcp_auto_load_project_scripts(self) -> None:
@@ -298,9 +298,10 @@ class TestLogicPluginAndBus(unittest.TestCase):
 
         from fastapi.testclient import TestClient
 
-        from wirek import cli, flow_store, ui_server
-        from wirek.core import save_project
-        from wirek.core.mcp_server import WirekMCPServer
+        from wirek import cli, ui_server
+        from wirek.workspace import flow_store
+        from wirek.workspace import save_project
+        from wirek.adapters.mcp_server import WirekMCPServer
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -401,8 +402,9 @@ class TestLogicPluginAndBus(unittest.TestCase):
 
         from fastapi.testclient import TestClient
 
-        from wirek import flow_store, ui_server
-        from wirek.core import save_project
+        from wirek import ui_server
+        from wirek.workspace import flow_store
+        from wirek.workspace import save_project
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

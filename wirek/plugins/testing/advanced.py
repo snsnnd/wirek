@@ -559,7 +559,7 @@ class EvalSuiteStep(StepPlugin):
     def execute(self, ctx: Any, params: dict[str, Any]) -> StepResult:
         from ...core.engine import GenericEngine
         from ...core.registry import get_default_registry
-        from ...flow_store import load_flow
+        from ...workspace.flow_store import load_flow
 
         fid = str(params.get("flow_id") or "").strip()
         ds_arg = params.get("dataset")

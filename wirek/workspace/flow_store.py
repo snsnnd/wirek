@@ -14,7 +14,8 @@ from typing import Any
 
 import yaml
 
-from .core import default_root_dir, normalize_graph, project_subdir
+from ..core import default_root_dir, normalize_graph
+from .projects import project_subdir
 
 ROOT_DIR = default_root_dir()
 

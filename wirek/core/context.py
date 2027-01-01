@@ -16,7 +16,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from .contracts import Attachment, Metric, ResourcePlugin, ResultListener, StepResult
+from .contracts import Actor, Attachment, InputHandler, Metric, ResourcePlugin, ResultListener, StepResult
 from .expr import safe_eval_expr
 from .utils import redact_sensitive, validate_params
 
@@ -187,6 +187,8 @@ class RunContext:
         strict_vars: bool = False,
         env: str = "",
         registry: Any | None = None,
+        actor: Actor | None = None,
+        input_handler: InputHandler | None = None,
     ) -> None:
         self.run_id = run_id
         self.env = str(env or "").strip()
@@ -208,6 +210,8 @@ class RunContext:
         self.cancel_token = cancel_token or CancelToken()
         self.on_progress = on_progress
         self.strict_vars = strict_vars
+        self.actor: Actor = actor if actor is not None else Actor()
+        self.input_handler: InputHandler | None = input_handler
         self.listener_errors: list[str] = []
         self._emit_lock = threading.RLock()
         self._events_cond = threading.Condition()
@@ -241,6 +245,8 @@ class RunContext:
             strict_vars=self.strict_vars,
             env=self.env,
             registry=self.registry,
+            actor=self.actor,
+            input_handler=self.input_handler,
         )
         child.resource_locks = self.resource_locks
         child.snapshots = self.snapshots
@@ -518,13 +524,15 @@ class RunContext:
         *,
         timeout_s: float = 0.0,
     ) -> dict[str, Any]:
-        """通用节点级人工交互挂起接口：由步骤插件调用以唤起 Web 工作台弹窗并等待提交。"""
-        req_fn = getattr(self.cancel_token, "_request_input", None)
-        if not callable(req_fn):
-            return {"unsupported": True}
+        """通用节点级人工交互挂起接口：优先走显式注入的 InputHandler，兼容历史 cancel_token 挂载。"""
         data = dict(payload or {})
         if self.current_node_id and not data.get("node_id"):
             data["node_id"] = self.current_node_id
+        if callable(self.input_handler):
+            return self.input_handler(data, timeout_s=float(timeout_s or 0.0))
+        req_fn = getattr(self.cancel_token, "_request_input", None)
+        if not callable(req_fn):
+            return {"unsupported": True}
         return req_fn(data, timeout_s=float(timeout_s or 0.0))
 
     def emit_stream(

@@ -210,7 +210,7 @@ class TestProbePlugin(unittest.TestCase):
 
     def test_update_interface_batch_and_type_inference(self) -> None:
         from unittest.mock import patch
-        from wirek.core import load_project_interface, save_project_interface
+        from wirek.workspace import load_project_interface, save_project_interface
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
