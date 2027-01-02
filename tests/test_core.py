@@ -1972,6 +1972,45 @@ class KernelRegressionTests(unittest.TestCase):
             self.assertFalse(res_miss["summary"]["ok"])
             self.assertIn("未生成", res_miss["steps"][1]["error"])
 
+    def test_shell_output_var_captures_stderr(self) -> None:
+        """save_as 必须同时捕获 stderr（如 python -m unittest -q 结果只写 stderr）。"""
+        import sys, tempfile
+        from pathlib import Path
+        from wirek.core import GenericEngine, get_default_registry
+
+        eng = GenericEngine(get_default_registry())
+        with tempfile.TemporaryDirectory() as td:
+            only_err = f'"{sys.executable}" -c "import sys; sys.stderr.write(\'STDERR_ONLY_OK\\n\')"'
+            res = eng.run(
+                {
+                    "id": "p_shell_stderr_only",
+                    "steps": [
+                        {"id": "s1", "action": "shell.exec", "params": {"command": only_err}, "save_as": "err_out"},
+                        {"id": "s2", "action": "testing.assert_many", "params": {"rules": [
+                            {"name": "stderr 可见", "actual": "{{err_out}}", "op": "contains", "expected": "STDERR_ONLY_OK"},
+                        ]}},
+                    ],
+                },
+                root_dir=Path(td),
+            )
+            self.assertTrue(res["summary"]["ok"], res["steps"])
+
+            both = f'"{sys.executable}" -c "import sys; sys.stdout.write(\'OUT_PART\'); sys.stderr.write(\'ERR_PART\')"'
+            res2 = eng.run(
+                {
+                    "id": "p_shell_both_streams",
+                    "steps": [
+                        {"id": "s1", "action": "shell.exec", "params": {"command": both}, "save_as": "both_out"},
+                        {"id": "s2", "action": "testing.assert_many", "params": {"rules": [
+                            {"name": "stdout 可见", "actual": "{{both_out}}", "op": "contains", "expected": "OUT_PART"},
+                            {"name": "stderr 可见", "actual": "{{both_out}}", "op": "contains", "expected": "ERR_PART"},
+                        ]}},
+                    ],
+                },
+                root_dir=Path(td),
+            )
+            self.assertTrue(res2["summary"]["ok"], res2["steps"])
+
     def test_control_restore_snapshot_and_desktop_registry(self) -> None:
         from wirek.core import ResourcePlugin, get_default_registry
         from wirek.plugins.desktop import DesktopResource

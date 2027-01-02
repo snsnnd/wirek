@@ -232,6 +232,13 @@ class ShellExecStep(StepPlugin):
                         passed = False
                         err_parts.append("结构化结果 JSON 顶层必须是对象")
 
+            # 结果变量合并 stdout 与 stderr（等价终端 2>&1）：部分命令只写 stderr
+            # （如 python -m unittest -q），只取 stdout 会让 save_as 得到空串。
+            if stdout and stderr:
+                merged_output = f"{stdout}\n{stderr}"
+            else:
+                merged_output = stdout or stderr
+
             views = [
                 kv_view([
                     {"label": "exit_code", "value": proc.returncode, "tone": "emerald" if proc.returncode == 0 else "rose"},
@@ -247,7 +254,7 @@ class ShellExecStep(StepPlugin):
                 actual=actual_val,
                 error="; ".join(err_parts),
                 duration_ms=dt,
-                output_var=actual_val if result_path is not None else stdout,
+                output_var=actual_val if result_path is not None else merged_output,
                 metrics=metrics,
                 measurements=measurements,
                 attachments=attachments,
