@@ -52,7 +52,13 @@ uv run wirek plugin check <pack_dir> --json
 
 # 流程
 uv run wirek flow list --project <project_id> --json
+uv run wirek flow new <flow_id> --project <project_id> --template while-fix --json
+uv run wirek flow validate <flow_id> --project <project_id> --env <env> --json
 uv run wirek flow run <flow_id> --project <project_id> --env <env> --json
+
+# 环境配置（environments/<env>.yaml）
+uv run wirek env init <env> --project <project_id> --json
+uv run wirek env set <env> host=192.168.1.10 port=8080 --project <project_id> --json
 
 # 报告
 uv run wirek report list --project <project_id> --json

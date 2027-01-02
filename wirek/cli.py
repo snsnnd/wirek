@@ -39,6 +39,8 @@ def _emit(payload: dict[str, Any], as_json: bool) -> None:
             print(f"  report_html: {payload['report_html']}")
         if payload.get("error"):
             print(f"  error:       {payload['error']}")
+        for item in payload.get("errors") or []:
+            print(f"  error:       {item}")
         for item in payload.get("naming_guidelines") or []:
             print(f"  guideline:   {item}")
         for item in payload.get("warnings") or []:
@@ -47,6 +49,28 @@ def _emit(payload: dict[str, Any], as_json: bool) -> None:
 
 def _cmdline() -> str:
     return "wirek " + " ".join(shlex.quote(a) for a in sys.argv[1:])
+
+
+def _command_name(args: Any) -> str:
+    cmd = str(getattr(args, "cmd", "") or "cli")
+    action = str(getattr(args, "action", "") or "")
+    return f"{cmd} {action}".strip()
+
+
+def _parse_env_value(raw: str) -> Any:
+    """把命令行 key=value 的 value 按 YAML 解析（字符串请加引号；空值写成 key=）。"""
+    s = str(raw)
+    if s == "":
+        return ""
+    try:
+        parsed = yaml.safe_load(s)
+    except Exception:
+        return s
+    if parsed is None:
+        return ""
+    if isinstance(parsed, (str, int, float, bool)):
+        return parsed
+    return s
 
 
 def _exit_code(res: dict[str, Any]) -> int:
@@ -109,6 +133,18 @@ def build_parser(registry: Any | None = None) -> argparse.ArgumentParser:
     p_fl_run.add_argument("--env", default="", help="环境配置名")
     p_fl_run.add_argument("--resources-json", default="", help="可选：覆盖资源配置的 JSON 对象（如 '{\"default\": {\"host\": \"...\"}}'）")
     p_fl_run.add_argument("--json", action="store_true", dest="as_json")
+    p_fl_new = fl_sub.add_parser("new", help="从模板生成 Flow 骨架 YAML")
+    p_fl_new.add_argument("flow_id", help="流程 ID（可含目录，如 demo/demo_flow）")
+    p_fl_new.add_argument("--project", default="hub", help="项目 ID")
+    p_fl_new.add_argument("--template", default="basic", choices=["basic", "gate", "while-fix"], help="模板名")
+    p_fl_new.add_argument("--force", action="store_true", help="覆盖已存在的流程")
+    p_fl_new.add_argument("--json", action="store_true", dest="as_json")
+    p_fl_val = fl_sub.add_parser("validate", help="静态校验 Flow（拓扑/端口/参数/插件开关/模板变量）")
+    p_fl_val.add_argument("file", help="流程 ID 或 YAML 路径")
+    p_fl_val.add_argument("--project", default="hub", help="项目 ID")
+    p_fl_val.add_argument("--env", default="", help="环境配置名（补全变量定义并检查资源）")
+    p_fl_val.add_argument("--strict-vars", action="store_true", help="把未定义变量也视为错误")
+    p_fl_val.add_argument("--json", action="store_true", dest="as_json")
     p_fl_exp = fl_sub.add_parser("export", help="将 Flow 及其子流程/脚本/数据集/Skill/环境模板导出为 .zip 分享包")
     p_fl_exp.add_argument("file", help="流程 ID")
     p_fl_exp.add_argument("--project", default="hub", help="项目 ID")
@@ -120,6 +156,20 @@ def build_parser(registry: Any | None = None) -> argparse.ArgumentParser:
     p_fl_imp.add_argument("--env", default="", help="用于检查缺失变量的环境名")
     p_fl_imp.add_argument("--no-overwrite", action="store_true", help="跳过已存在的文件")
     p_fl_imp.add_argument("--json", action="store_true", dest="as_json")
+
+    # env (项目环境配置)
+    p_env = sub.add_parser("env", help="管理 environments/<env>.yaml 环境配置")
+    ev_sub = p_env.add_subparsers(dest="action", required=True)
+    p_ev_init = ev_sub.add_parser("init", help="创建环境配置骨架")
+    p_ev_init.add_argument("env_name", help="环境名（如 dev / staging.local）")
+    p_ev_init.add_argument("--project", default="hub", help="项目 ID")
+    p_ev_init.add_argument("--force", action="store_true", help="覆盖已存在的环境配置")
+    p_ev_init.add_argument("--json", action="store_true", dest="as_json")
+    p_ev_set = ev_sub.add_parser("set", help="写入/更新环境变量（key=value，值按 YAML 解析）")
+    p_ev_set.add_argument("env_name", help="环境名")
+    p_ev_set.add_argument("assignments", nargs="+", metavar="key=value", help="要写入的变量，如 host=192.168.1.10 port=8080")
+    p_ev_set.add_argument("--project", default="hub", help="项目 ID")
+    p_ev_set.add_argument("--json", action="store_true", dest="as_json")
 
     # ui
     p_ui = sub.add_parser("ui", help="启动 Web 工作台")
@@ -275,6 +325,31 @@ def main() -> None:
                     flows = [f for f in flows if f.get("category") == args.category]
                 _emit({"command_name": "flow list", "exit_code": 0, "project_id": pid, "count": len(flows), "flows": flows}, as_json)
                 sys.exit(0)
+            if args.action == "new":
+                from .workspace.flow_authoring import create_flow_scaffold
+                res = create_flow_scaffold(
+                    args.flow_id,
+                    project_id=pid,
+                    template=args.template,
+                    root_dir=ROOT_DIR,
+                    overwrite=bool(args.force),
+                )
+                code = 0 if res.get("ok") else 1
+                _emit({"command_name": "flow new", "exit_code": code, **res}, as_json)
+                sys.exit(code)
+            if args.action == "validate":
+                from .workspace.flow_authoring import validate_flow_ref
+                res = validate_flow_ref(
+                    args.file,
+                    project_id=pid,
+                    env=args.env,
+                    root_dir=ROOT_DIR,
+                    strict_vars=bool(args.strict_vars),
+                    registry=reg,
+                )
+                code = 0 if res.get("ok") else 1
+                _emit({"command_name": "flow validate", "exit_code": code, **res}, as_json)
+                sys.exit(code)
             if args.action == "export":
                 from .workspace.bundle import export_flow_bundle
                 fid = Path(args.file).stem if args.file.endswith(".yaml") else args.file
@@ -335,6 +410,83 @@ def main() -> None:
             }, as_json)
             sys.exit(code)
 
+        if args.cmd == "env":
+            from .workspace import list_envs, load_env, project_subdir, save_env
+            pid = args.project
+            if args.action == "init":
+                existing = {str(e.get("name") or "") for e in list_envs(ROOT_DIR, pid)}
+                if args.env_name in existing and not args.force:
+                    _emit(
+                        {
+                            "command_name": "env init",
+                            "exit_code": 1,
+                            "ok": False,
+                            "error": f"环境配置已存在: {args.env_name}（加 --force 覆盖）",
+                        },
+                        as_json,
+                    )
+                    sys.exit(1)
+                saved = save_env(ROOT_DIR, pid, args.env_name, {"vars": {}, "resources": {}})
+                env_name = str(saved.get("name") or args.env_name)
+                env_path = project_subdir(ROOT_DIR, pid, "environments") / f"{env_name}.yaml"
+                _emit(
+                    {
+                        "command_name": "env init",
+                        "exit_code": 0,
+                        "ok": True,
+                        "project_id": pid,
+                        "env": env_name,
+                        "path": str(env_path),
+                    },
+                    as_json,
+                )
+                sys.exit(0)
+            # env set
+            try:
+                existing_data = load_env(ROOT_DIR, pid, args.env_name, reveal_secrets=False)
+                created = False
+            except FileNotFoundError:
+                existing_data = {"vars": {}, "resources": {}, "description": ""}
+                created = True
+            updates: dict[str, Any] = {}
+            for item in args.assignments:
+                if "=" not in item:
+                    raise ValueError(f"参数必须为 key=value 形式: {item!r}")
+                k, v = item.split("=", 1)
+                k = k.strip()
+                if not k:
+                    raise ValueError(f"变量名不能为空: {item!r}")
+                updates[k] = _parse_env_value(v)
+            vars_map = dict(existing_data.get("vars") or {})
+            vars_map.update(updates)
+            saved = save_env(
+                ROOT_DIR,
+                pid,
+                args.env_name,
+                {
+                    "vars": vars_map,
+                    "resources": existing_data.get("resources") or {},
+                    "description": existing_data.get("description") or "",
+                },
+            )
+            display_vars = {
+                k: ("***" if v == "__KEEP_SECRET__" else v) for k, v in (saved.get("vars") or {}).items()
+            }
+            _emit(
+                {
+                    "command_name": "env set",
+                    "exit_code": 0,
+                    "ok": True,
+                    "project_id": pid,
+                    "env": str(saved.get("name") or args.env_name),
+                    "created": created,
+                    "updated": sorted(updates.keys()),
+                    "vars": display_vars,
+                },
+                as_json,
+            )
+            sys.exit(0)
+
         if args.cmd == "ui":
             import uvicorn
             print(f"启动 wirek 统一工作台: http://{args.host}:{args.port}")
@@ -344,7 +496,7 @@ def main() -> None:
         raise ValueError(f"未知命令: {args.cmd}")
 
     except Exception as e:
-        _emit({"command_name": getattr(args, "cmd", "cli"), "exit_code": 2, "error": str(e)}, as_json)
+        _emit({"command_name": _command_name(args), "exit_code": 2, "error": str(e)}, as_json)
         sys.exit(2)
 
 

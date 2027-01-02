@@ -58,7 +58,10 @@ Returning structured outputs from nodes unlocks native Studio visualizations aut
 - **CLI** (always pass `--json`; exit codes `0`=OK, `1`=FAIL, `2`=ENV/ARG ERROR):
   - `uv run wirek plugin list --project <id> --json`
   - `uv run wirek flow list --project <id> --json`
+  - `uv run wirek flow new <flow_id> --project <id> [--template basic|gate|while-fix] --json`
+  - `uv run wirek flow validate <flow_id> --project <id> [--env <env>] [--strict-vars] --json`
   - `uv run wirek flow run <flow_id> --project <id> [--env <env>] --json`
+  - `uv run wirek env init <env> --project <id> --json` / `uv run wirek env set <env> key=value ... --project <id> --json`
 
 ## 5. White-Box Flow Composition Rules
 
